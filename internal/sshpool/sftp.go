@@ -16,7 +16,28 @@ import (
 	"github.com/pkg/sftp"
 )
 
-const MaxEditableFileBytes = 2 * 1024 * 1024 // 2 MB
+const (
+	MaxEditableFileBytes = 2 * 1024 * 1024 // 2 MB
+	DefaultLogFetchLines = 120
+	MaxLogFetchLines     = 1000
+)
+
+type FileLogChunk struct {
+	Content    string `json:"content"`
+	TotalLines int    `json:"totalLines"`
+	StartLine  int    `json:"startLine"`
+	EndLine    int    `json:"endLine"`
+}
+
+func ClampLogLines(lines int) int {
+	if lines <= 0 {
+		return DefaultLogFetchLines
+	}
+	if lines > MaxLogFetchLines {
+		return MaxLogFetchLines
+	}
+	return lines
+}
 
 var (
 	ErrFileTooLarge = errors.New("FILE_TOO_LARGE")
@@ -161,10 +182,59 @@ func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (str
 }
 
 func (p *Pool) TailFile(ctx context.Context, hostID, remotePath string, lines int) (string, error) {
-	if lines <= 0 {
-		lines = 200
+	n := ClampLogLines(lines)
+	return p.Exec(ctx, hostID, "", fmt.Sprintf("tail -n %d -- %s", n, ShellQuote(remotePath)))
+}
+
+// ReadFileLineRange reads lines [startLine, endLine] (1-based inclusive) from a remote file,
+// enforcing a strict max span of MaxLogFetchLines (1000) to avoid blocking SSH or UI rendering.
+func (p *Pool) ReadFileLineRange(ctx context.Context, hostID, remotePath string, startLine, endLine int) (FileLogChunk, error) {
+	if startLine < 1 {
+		startLine = 1
 	}
-	return p.Exec(ctx, hostID, "", fmt.Sprintf("tail -n %d -- %s", lines, ShellQuote(remotePath)))
+	if endLine < startLine {
+		return FileLogChunk{}, errors.New("结束行号不能小于起始行号")
+	}
+	if endLine-startLine+1 > MaxLogFetchLines {
+		return FileLogChunk{}, fmt.Errorf("单次最多加载 %d 行，请缩小行号区间", MaxLogFetchLines)
+	}
+	qPath := ShellQuote(remotePath)
+	cmd := fmt.Sprintf(
+		`echo "===TOTAL==="; wc -l < %s 2>/dev/null || echo 0; echo "===DATA==="; sed -n '%d,%dp;%dq' -- %s`,
+		qPath, startLine, endLine, endLine, qPath,
+	)
+	out, err := p.Exec(ctx, hostID, "", cmd)
+	if err != nil && out == "" {
+		return FileLogChunk{}, err
+	}
+	total, content := parseFileLineRangeOutput(out)
+	actualEnd := endLine
+	if total > 0 && actualEnd > total {
+		actualEnd = total
+	}
+	return FileLogChunk{
+		Content:    content,
+		TotalLines: total,
+		StartLine:  startLine,
+		EndLine:    actualEnd,
+	}, nil
+}
+
+func parseFileLineRangeOutput(out string) (int, string) {
+	total := 0
+	const totalMarker = "===TOTAL===\n"
+	const dataMarker = "===DATA===\n"
+	tIdx := strings.Index(out, totalMarker)
+	dIdx := strings.Index(out, dataMarker)
+	if tIdx >= 0 && dIdx > tIdx {
+		totalStr := strings.TrimSpace(out[tIdx+len(totalMarker) : dIdx])
+		_, _ = fmt.Sscanf(totalStr, "%d", &total)
+		return total, out[dIdx+len(dataMarker):]
+	}
+	if dIdx >= 0 {
+		return 0, out[dIdx+len(dataMarker):]
+	}
+	return 0, out
 }
 
 func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content string) error {

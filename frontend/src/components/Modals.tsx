@@ -389,8 +389,9 @@ export const SmartServiceWizardModal: React.FC<{
   const [restartCmd, setRestartCmd] = useState('');
   const [statusCmd, setStatusCmd] = useState('');
   const [logPath, setLogPath] = useState('');
+  const [configPath, setConfigPath] = useState('');
   const [saving, setSaving] = useState(false);
-  const [pickerTarget, setPickerTarget] = useState<null | 'dir' | 'log'>(null);
+  const [pickerTarget, setPickerTarget] = useState<null | 'dir' | 'log' | 'config'>(null);
 
   useEffect(() => {
     if (!hostId) return;
@@ -449,6 +450,7 @@ export const SmartServiceWizardModal: React.FC<{
         setStatusCmd('');
       }
       setLogPath(res.logs[0] || '');
+      setConfigPath(res.configs?.[0]?.path || '');
     } catch {
       setScan(null);
     } finally {
@@ -480,6 +482,7 @@ export const SmartServiceWizardModal: React.FC<{
         target: title.trim(),
         workdir: selectedDir || '/',
         endpoint: startCmd,
+        configPath: configPath.trim(),
         note: logPath,
         customCmds: {
           statusCmd,
@@ -515,6 +518,11 @@ export const SmartServiceWizardModal: React.FC<{
           if (ctx.webUrl) webUrl = ctx.webUrl;
           if (ctx.configPath) configPath = ctx.configPath;
           if (ctx.suggestedActions?.length) quickActions = ctx.suggestedActions;
+        } catch {}
+      } else if (d.kind === 'pm2' && workdir && workdir !== '/') {
+        try {
+          const dirScan = await api.scanDirScripts(hostId, workdir);
+          if (dirScan.configs?.length) configPath = dirScan.configs[0].path;
         } catch {}
       }
 
@@ -750,6 +758,15 @@ export const SmartServiceWizardModal: React.FC<{
               />
             </div>
             <div>
+              <label className="label">重启命令（配置后改配置支持联动重启）</label>
+              <input
+                className="field mono"
+                value={restartCmd}
+                onChange={(e) => setRestartCmd(e.target.value)}
+                placeholder="留空则修改配置时提示无法确定是否生效"
+              />
+            </div>
+            <div>
               <label className="label">状态检测命令（退出码 0 视为运行中）</label>
               <input
                 className="field mono"
@@ -759,7 +776,26 @@ export const SmartServiceWizardModal: React.FC<{
               />
             </div>
             <div>
-              <label className="label">日志路径</label>
+              <label className="label">配置文件路径（支持 JSON / YAML / INI / .env 图形化）</label>
+              <div className="flex gap-1.5">
+                <input
+                  className="field mono"
+                  value={configPath}
+                  onChange={(e) => setConfigPath(e.target.value)}
+                  placeholder="可选，如 /opt/app/config.yaml"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPickerTarget('config')}
+                  className="btn btn-secondary shrink-0"
+                  title="浏览远程配置文件"
+                >
+                  <Icon name="folder" className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <label className="label">日志路径（支持 JSON 日志自动解析）</label>
               <div className="flex gap-1.5">
                 <input
                   className="field mono"
@@ -777,6 +813,25 @@ export const SmartServiceWizardModal: React.FC<{
               </div>
             </div>
           </div>
+
+          {scan && scan.configs && scan.configs.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[12px] text-[var(--mut)]">发现配置</span>
+              {scan.configs.map((cf) => (
+                <button
+                  key={cf.path}
+                  type="button"
+                  onClick={() => setConfigPath(cf.path)}
+                  className={`chipbtn ${configPath === cf.path ? 'on' : ''}`}
+                >
+                  <span className="pill pill-acc" style={{ height: 18, fontSize: 10, padding: '0 5px' }}>
+                    {cf.format.toUpperCase()}
+                  </span>
+                  <span className="mono">{cf.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {scan && scan.logs.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
@@ -850,15 +905,29 @@ export const SmartServiceWizardModal: React.FC<{
           hostId={hostId}
           hostName={hosts.find((h) => h.id === hostId)?.name}
           bookmarks={hosts.find((h) => h.id === hostId)?.bookmarks}
-          initialPath={pickerTarget === 'dir' ? selectedDir || '/' : logPath || selectedDir || '/'}
+          initialPath={
+            pickerTarget === 'dir'
+              ? selectedDir || '/'
+              : pickerTarget === 'config'
+              ? configPath || selectedDir || '/'
+              : logPath || selectedDir || '/'
+          }
           mode={pickerTarget === 'dir' ? 'dir' : 'file'}
-          title={pickerTarget === 'dir' ? '选择项目目录' : '选择日志文件'}
+          title={
+            pickerTarget === 'dir'
+              ? '选择项目目录'
+              : pickerTarget === 'config'
+              ? '选择配置文件'
+              : '选择日志文件'
+          }
           onClose={() => setPickerTarget(null)}
           onSelect={(p) => {
             const t = pickerTarget;
             setPickerTarget(null);
             if (t === 'dir') {
               handlePickDir(p);
+            } else if (t === 'config') {
+              setConfigPath(p);
             } else {
               setLogPath(p);
             }
@@ -874,8 +943,9 @@ export const GitCredModal: React.FC<{
   creds: GitCredMeta[];
   onClose: () => void;
   onChanged: () => void;
+  onRequestDelete?: (cred: GitCredMeta, doDelete: () => Promise<void>) => void;
   onToast: (msg: string) => void;
-}> = ({ creds, onClose, onChanged, onToast }) => {
+}> = ({ creds, onClose, onChanged, onRequestDelete, onToast }) => {
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState<'ssh_key' | 'https_token'>('ssh_key');
   const [username, setUsername] = useState('x-access-token');
@@ -906,10 +976,17 @@ export const GitCredModal: React.FC<{
     }
   };
 
-  const handleDelete = async (id: string) => {
-    await api.deleteGitCred(id);
-    onChanged();
-    onToast('已删除 Git 凭据');
+  const handleDelete = async (cred: GitCredMeta) => {
+    const run = async () => {
+      await api.deleteGitCred(cred.id);
+      onChanged();
+      onToast('已删除 Git 凭据');
+    };
+    if (onRequestDelete) {
+      onRequestDelete(cred, run);
+      return;
+    }
+    await run();
   };
 
   return (
@@ -932,7 +1009,7 @@ export const GitCredModal: React.FC<{
               </div>
               <button
                 type="button"
-                onClick={() => handleDelete(c.id)}
+                onClick={() => handleDelete(c)}
                 className="btn btn-danger btn-sm btn-icon"
               >
                 <Icon name="trash" className="w-3.5 h-3.5" />
@@ -1160,81 +1237,7 @@ export const BindGitRepoModal: React.FC<{
   );
 };
 
-// ==================== SIMPLE TEXT / FILE / LOG / SYSTEMD MODALS ====================
-export const FileEditorModal: React.FC<{
-  hostId: string;
-  filePath: string;
-  initialContent: string;
-  readOnly?: boolean;
-  onClose: () => void;
-  onSaved: () => void;
-  onToast: (msg: string) => void;
-}> = ({ hostId, filePath, initialContent, readOnly, onClose, onSaved, onToast }) => {
-  const [content, setContent] = useState(initialContent);
-  const [saving, setSaving] = useState(false);
-
-  const save = async () => {
-    setSaving(true);
-    try {
-      await api.writeTextFile(hostId, filePath, content);
-      onToast(`已保存 ${filePath.split('/').pop()}`);
-      onSaved();
-    } catch (err: any) {
-      onToast(`保存失败：${err?.message || err}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <ModalShell
-      title={filePath.split('/').pop() || filePath}
-      sub={<span className="mono">{filePath}</span>}
-      wide
-      closeOnBackdrop={Boolean(readOnly)}
-      onClose={onClose}
-      footer={
-        readOnly ? (
-          <button type="button" onClick={onClose} className="btn btn-primary">
-            关闭
-          </button>
-        ) : (
-          <>
-            <button type="button" onClick={onClose} className="btn btn-ghost">
-              取消
-            </button>
-            <button type="button" disabled={saving} onClick={save} className="btn btn-primary">
-              <Icon name="check" className="w-4 h-4" />
-              {saving ? '保存中…' : '保存'}
-            </button>
-          </>
-        )
-      }
-    >
-      <textarea
-        className="code"
-        rows={16}
-        spellCheck={false}
-        readOnly={readOnly}
-        value={content}
-        onChange={(e) => setContent(e.target.value)}
-      />
-    </ModalShell>
-  );
-};
-
-export const LogViewerModal: React.FC<{
-  title: string;
-  content: string;
-  onClose: () => void;
-}> = ({ title, content, onClose }) => (
-  <ModalShell title={title} wide onClose={onClose}>
-    <pre className="code p-4 m-0 max-h-[55vh] overflow-auto whitespace-pre-wrap selectable">
-      {content || '（暂无日志输出）'}
-    </pre>
-  </ModalShell>
-);
-
+// ==================== SYSTEMD BLOCKS & PROMPT MODALS ====================
 export const SystemdBlocksModal: React.FC<{
   unitName: string;
   blocks: SystemdUnitBlock[];
@@ -1327,11 +1330,16 @@ export const WorkbenchEditModal: React.FC<{
   const [webUrl, setWebUrl] = useState(item.webUrl || '');
   const [configPath, setConfigPath] = useState(item.configPath || '');
   const [note, setNote] = useState(item.note || '');
+  const [startCmd, setStartCmd] = useState(item.customCmds?.startCmd || '');
+  const [stopCmd, setStopCmd] = useState(item.customCmds?.stopCmd || '');
+  const [restartCmd, setRestartCmd] = useState(item.customCmds?.restartCmd || '');
+  const [statusCmd, setStatusCmd] = useState(item.customCmds?.statusCmd || '');
+  const [logPath, setLogPath] = useState(item.customCmds?.logPath || '');
   const [actions, setActions] = useState<QuickAction[]>(item.quickActions || []);
   const [newLabel, setNewLabel] = useState('');
   const [newCmd, setNewCmd] = useState('');
   const [saving, setSaving] = useState(false);
-  const [pickerTarget, setPickerTarget] = useState<null | 'dir' | 'config'>(null);
+  const [pickerTarget, setPickerTarget] = useState<null | 'dir' | 'config' | 'log'>(null);
 
   const addAction = () => {
     if (!newLabel.trim() || !newCmd.trim()) return;
@@ -1361,6 +1369,17 @@ export const WorkbenchEditModal: React.FC<{
         configPath: configPath.trim(),
         note: note.trim(),
         quickActions: actions,
+        ...(item.kind === 'custom'
+          ? {
+              customCmds: {
+                startCmd: startCmd.trim(),
+                stopCmd: stopCmd.trim(),
+                restartCmd: restartCmd.trim(),
+                statusCmd: statusCmd.trim(),
+                logPath: logPath.trim(),
+              },
+            }
+          : {}),
       });
       onToast(`已更新「${updated.title}」`);
       onSaved(updated);
@@ -1377,7 +1396,7 @@ export const WorkbenchEditModal: React.FC<{
     <form onSubmit={handleSave}>
       <ModalShell
         title={`编辑卡片 · ${item.title}`}
-        sub="挂接访问网址、核心配置文件（支持 INI 分块）及常用一键命令按钮。"
+        sub="挂接访问网址、核心配置文件（支持 JSON / YAML / INI / .env 图形化）及常用一键命令按钮。"
         wide
         closeOnBackdrop={false}
         onClose={onClose}
@@ -1446,13 +1465,13 @@ export const WorkbenchEditModal: React.FC<{
             />
           </div>
           <div>
-            <label className="label">核心配置文件路径（.ini 自动支持分块编辑）</label>
+            <label className="label">核心配置文件路径（JSON / YAML / INI / .env 自动图形化）</label>
             <div className="flex gap-1.5">
               <input
                 className="field mono"
                 value={configPath}
                 onChange={(e) => setConfigPath(e.target.value)}
-                placeholder="/etc/gitea/app.ini"
+                placeholder="/etc/app/config.yaml"
               />
               <button
                 type="button"
@@ -1475,6 +1494,67 @@ export const WorkbenchEditModal: React.FC<{
             placeholder="记录该服务的用途、数据路径等"
           />
         </div>
+
+        {item.kind === 'custom' && (
+          <div className="space-y-2.5 pt-2 border-t hair">
+            <div className="text-[12px] font-medium text-[var(--mut)]">
+              自定义启停与日志命令（填写重启命令后，改配置支持一键重启）
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="label">启动命令</label>
+                <input
+                  className="field mono"
+                  value={startCmd}
+                  onChange={(e) => setStartCmd(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">停止命令</label>
+                <input
+                  className="field mono"
+                  value={stopCmd}
+                  onChange={(e) => setStopCmd(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">重启命令</label>
+                <input
+                  className="field mono"
+                  value={restartCmd}
+                  onChange={(e) => setRestartCmd(e.target.value)}
+                  placeholder="留空则改配置后不自动重启"
+                />
+              </div>
+              <div>
+                <label className="label">状态检测命令</label>
+                <input
+                  className="field mono"
+                  value={statusCmd}
+                  onChange={(e) => setStatusCmd(e.target.value)}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="label">日志文件路径</label>
+                <div className="flex gap-1.5">
+                  <input
+                    className="field mono"
+                    value={logPath}
+                    onChange={(e) => setLogPath(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setPickerTarget('log')}
+                    className="btn btn-secondary shrink-0"
+                    title="浏览远程日志文件"
+                  >
+                    <Icon name="folder" className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Custom Quick Action Buttons */}
         <div className="space-y-2.5 pt-2 border-t hair">
@@ -1571,180 +1651,30 @@ export const WorkbenchEditModal: React.FC<{
           <RemoteFilePickerModal
             hostId={item.hostId}
             initialPath={
-              pickerTarget === 'dir' ? workdir || '/' : configPath || workdir || '/etc'
+              pickerTarget === 'dir'
+                ? workdir || '/'
+                : pickerTarget === 'config'
+                ? configPath || workdir || '/etc'
+                : logPath || workdir || '/var/log'
             }
             mode={pickerTarget === 'dir' ? 'dir' : 'file'}
-            title={pickerTarget === 'dir' ? '选择服务工作目录' : '选择核心配置文件'}
+            title={
+              pickerTarget === 'dir'
+                ? '选择服务工作目录'
+                : pickerTarget === 'config'
+                ? '选择核心配置文件'
+                : '选择日志文件'
+            }
             onClose={() => setPickerTarget(null)}
             onSelect={(p) => {
               if (pickerTarget === 'dir') setWorkdir(p);
-              else setConfigPath(p);
+              else if (pickerTarget === 'config') setConfigPath(p);
+              else setLogPath(p);
               setPickerTarget(null);
             }}
           />
         )}
       </ModalShell>
     </form>
-  );
-};
-
-// ==================== INI BLOCK CONFIG EDITOR MODAL (e.g. Gitea app.ini) ====================
-export const IniConfigEditorModal: React.FC<{
-  hostId: string;
-  filePath: string;
-  initialBlocks: SystemdUnitBlock[];
-  initialRaw: string;
-  onClose: () => void;
-  onSaved: () => void;
-  onToast: (msg: string) => void;
-}> = ({ hostId, filePath, initialBlocks, initialRaw, onClose, onSaved, onToast }) => {
-  const [mode, setMode] = useState<'blocks' | 'raw'>(initialBlocks.length > 0 ? 'blocks' : 'raw');
-  const [blocks, setBlocks] = useState<SystemdUnitBlock[]>(initialBlocks);
-  const [raw, setRaw] = useState(initialRaw);
-  const [query, setQuery] = useState('');
-  const [expanded, setExpanded] = useState<Record<number, boolean>>({ 0: true, 1: true });
-  const [saving, setSaving] = useState(false);
-
-  const compileLocal = (bs: SystemdUnitBlock[]) =>
-    bs
-      .map((b) =>
-        b.section === '[全局配置]' || !b.section ? b.body : `${b.section}\n${b.body}`,
-      )
-      .join('\n\n') + '\n';
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      if (mode === 'blocks') {
-        await api.saveINIConfig(hostId, filePath, blocks);
-      } else {
-        await api.writeTextFile(hostId, filePath, raw);
-      }
-      onToast(`已保存配置 ${filePath.split('/').pop()}（重启服务后生效）`);
-      onSaved();
-    } catch (err: any) {
-      onToast(`保存失败：${err?.message || err}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const filteredIdx = blocks
-    .map((b, i) => ({ b, i }))
-    .filter(
-      ({ b }) =>
-        !query ||
-        b.section.toLowerCase().includes(query.toLowerCase()) ||
-        b.body.toLowerCase().includes(query.toLowerCase()),
-    );
-
-  return (
-    <ModalShell
-      title={filePath.split('/').pop() || '配置文件'}
-      sub={<span className="mono">{filePath}</span>}
-      wide
-      closeOnBackdrop={false}
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" onClick={onClose} className="btn btn-ghost">
-            取消
-          </button>
-          <button type="button" disabled={saving} onClick={handleSave} className="btn btn-primary">
-            <Icon name="check" className="w-4 h-4" />
-            {saving ? '保存中…' : '保存写回服务器'}
-          </button>
-        </>
-      }
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="seg">
-          <button
-            type="button"
-            className={mode === 'blocks' ? 'on' : ''}
-            onClick={() => setMode('blocks')}
-          >
-            <Icon name="blocks" className="w-3.5 h-3.5" />
-            分块 ({blocks.length})
-          </button>
-          <button
-            type="button"
-            className={mode === 'raw' ? 'on' : ''}
-            onClick={() => {
-              setRaw(compileLocal(blocks));
-              setMode('raw');
-            }}
-          >
-            <Icon name="code" className="w-3.5 h-3.5" />
-            源码
-          </button>
-        </div>
-
-        {mode === 'blocks' && (
-          <div className="relative w-56">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--mut)]">
-              <Icon name="search" className="w-3.5 h-3.5" />
-            </span>
-            <input
-              className="field"
-              style={{ paddingLeft: 32, height: 32 }}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索配置段或键名…"
-            />
-          </div>
-        )}
-      </div>
-
-      {mode === 'blocks' ? (
-        <div className="space-y-2.5 max-h-[54vh] overflow-y-auto scroll pr-1">
-          {filteredIdx.map(({ b, i }) => {
-            const isExp = !!expanded[i] || Boolean(query);
-            return (
-              <div key={b.section + i} className="rounded-[14px] border hair bg-[var(--s1)] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setExpanded((p) => ({ ...p, [i]: !p[i] }))}
-                  className="w-full flex items-center justify-between px-3.5 py-2.5 text-left cursor-pointer"
-                >
-                  <span className="mono text-[13px] font-semibold text-[var(--acc)]">
-                    {b.section}
-                  </span>
-                  <Icon
-                    name={isExp ? 'chevronUp' : 'chevronDown'}
-                    className="w-3.5 h-3.5 text-[var(--mut)]"
-                  />
-                </button>
-                {isExp && (
-                  <div className="px-3.5 pb-3.5">
-                    <textarea
-                      className="code"
-                      spellCheck={false}
-                      rows={Math.min(14, Math.max(3, b.body.split('\n').length + 1))}
-                      value={b.body}
-                      onChange={(e) =>
-                        setBlocks((prev) =>
-                          prev.map((item, idx) =>
-                            idx === i ? { ...item, body: e.target.value } : item,
-                          ),
-                        )
-                      }
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <textarea
-          className="code"
-          rows={18}
-          spellCheck={false}
-          value={raw}
-          onChange={(e) => setRaw(e.target.value)}
-        />
-      )}
-    </ModalShell>
   );
 };

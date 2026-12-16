@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { api, onEvent } from '../api/backend';
 import type {
   FileEntry,
+  FileLogChunk,
   GitCredMeta,
   GitPullStep,
   GitRepoBinding,
@@ -19,6 +20,8 @@ import type {
 import { Icon, Tile } from '../components/Icons';
 import { NginxEditorPanel } from '../components/NginxEditorPanel';
 import { RemoteFilePickerModal } from '../components/RemoteFilePickerModal';
+import { ConfigDiffConfirmModal } from '../components/ConfigDiffConfirmModal';
+import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 
 export type HostTab = 'files' | 'nginx' | 'systemd' | 'pm2' | 'git' | 'planned';
 
@@ -37,11 +40,17 @@ interface Props {
   onOpenTerminal: (hostId: string, cwd: string) => void;
   onQuickPin: (kind: 'systemd' | 'pm2' | 'nginx' | 'git', target: string, label: string, workdir: string) => void;
   onOpenFileEditor: (hostId: string, path: string, content: string, readOnly?: boolean) => void;
-  onOpenLogModal: (title: string, content: string) => void;
+  onOpenLogModal: (
+    title: string,
+    content: string,
+    onRefresh?: (lines: number) => Promise<string>,
+    onFetchRange?: (startLine: number, endLine: number) => Promise<FileLogChunk>,
+  ) => void;
   onOpenSystemdBlocks: (unit: string, blocks: SystemdUnitBlock[]) => void;
   onOpenGitCreds: () => void;
   onOpenBindGit: () => void;
   onOpenNewFolder: (cwd: string, onDone: () => void) => void;
+  onRequestConfirm: (spec: ConfirmActionSpec) => void;
   onToast: (msg: string) => void;
 }
 
@@ -127,6 +136,7 @@ export const HostDetailView: React.FC<Props> = ({
   onOpenGitCreds,
   onOpenBindGit,
   onOpenNewFolder,
+  onRequestConfirm,
   onToast,
 }) => {
   const [latencyHist, setLatencyHist] = useState<number[]>([]);
@@ -149,6 +159,7 @@ export const HostDetailView: React.FC<Props> = ({
   const [nginxBanner, setNginxBanner] = useState<NginxSaveResult | null>(null);
   const [loadingNginx, setLoadingNginx] = useState(false);
   const [savingNginx, setSavingNginx] = useState(false);
+  const [nginxDiff, setNginxDiff] = useState<{ oldText: string; newText: string } | null>(null);
 
   // Systemd state
   const [units, setUnits] = useState<SystemdUnit[]>([]);
@@ -186,7 +197,7 @@ export const HostDetailView: React.FC<Props> = ({
     api.collectHostMetrics(host.id).catch(() => {});
     const timer = setInterval(() => {
       api.collectHostMetrics(host.id).catch(() => {});
-    }, 5000);
+    }, 15000);
     return () => clearInterval(timer);
   }, [host.id]);
 
@@ -350,23 +361,31 @@ export const HostDetailView: React.FC<Props> = ({
       setCwd(entry.path);
       return;
     }
-    try {
-      const content = await api.readTextFile(host.id, entry.path);
-      onOpenFileEditor(host.id, entry.path, content, false);
-    } catch (err: any) {
-      const msg = String(err?.message || err);
-      if (msg.includes('FILE_TOO_LARGE')) {
-        onToast('文件超过 2 MB，已自动加载末尾 500 行只读查看');
-        try {
-          const tail = await api.tailFile(host.id, entry.path, 500);
-          onOpenFileEditor(host.id, entry.path, tail, true);
-        } catch (terr: any) {
-          onToast(String(terr?.message || terr));
-        }
-      } else {
-        onToast(msg);
+    const isLogFile = /\.(log|out|ndjson|jsonl)$/i.test(entry.name);
+    if (isLogFile) {
+      const fetchTail = (lines: number) => api.tailFile(host.id, entry.path, lines);
+      const fetchRange = (startLine: number, endLine: number) =>
+        api.readFileLineRange(host.id, entry.path, startLine, endLine);
+      try {
+        const tail = await fetchTail(120);
+        onOpenLogModal(`${entry.name} 日志`, tail, fetchTail, fetchRange);
+      } catch (err: any) {
+        onToast(String(err?.message || err));
       }
+      return;
     }
+    if (entry.size > 2 * 1024 * 1024) {
+      onToast('文件超过 2 MB，已自动加载末尾 500 行只读查看');
+      try {
+        const tail = await api.tailFile(host.id, entry.path, 500);
+        onOpenFileEditor(host.id, entry.path, tail, true);
+      } catch (terr: any) {
+        onToast(String(terr?.message || terr));
+      }
+      return;
+    }
+    // Delegate editable text/config files directly to ConfigEditorModal (auto-detects JSON/YAML/INI/.env)
+    onOpenFileEditor(host.id, entry.path, '', false);
   };
 
   const handleUpload = async () => {
@@ -390,17 +409,30 @@ export const HostDetailView: React.FC<Props> = ({
     }
   };
 
-  const handleDeleteFile = async (entry: FileEntry) => {
-    try {
-      await api.deletePath(host.id, entry.path);
-      onToast(`已删除 ${entry.name}`);
-      loadFiles(cwd);
-    } catch (err: any) {
-      onToast(`删除失败：${err?.message || err}`);
-    }
+  const handleDeleteFile = (entry: FileEntry) => {
+    onRequestConfirm({
+      title: `确认删除${entry.isDir ? '目录' : '文件'}「${entry.name}」？`,
+      description: entry.isDir
+        ? '该操作将递归强制删除此目录及其所有子文件，删除后无法恢复！'
+        : '删除远程文件后无法恢复，请确认路径无误。',
+      risk: 'danger',
+      hostLabel: `${host.name} (${host.host})`,
+      targetLabel: entry.path,
+      commandPreview: entry.isDir ? `rm -rf -- '${entry.path}'` : `rm -- '${entry.path}'`,
+      confirmLabel: entry.isDir ? '确认删除目录' : '确认删除文件',
+      onConfirm: async () => {
+        try {
+          await api.deletePath(host.id, entry.path);
+          onToast(`已删除 ${entry.name}`);
+          loadFiles(cwd);
+        } catch (err: any) {
+          onToast(`删除失败：${err?.message || err}`);
+        }
+      },
+    });
   };
 
-  // Nginx mode switch & save
+  // Nginx mode switch & save (opens Diff confirmation first)
   const switchNginxMode = async (m: 'blocks' | 'raw') => {
     if (m === 'raw' && nginxDoc) {
       try {
@@ -411,20 +443,42 @@ export const HostDetailView: React.FC<Props> = ({
     setNginxMode(m);
   };
 
-  const handleSaveNginx = async (doReload: boolean) => {
+  const handleRequestSaveNginx = async () => {
     if (!nginxDoc) return;
+    let nextText = nginxRawPreview;
+    if (nginxMode === 'blocks') {
+      try {
+        nextText = await api.compileNginxPreview(nginxDoc);
+      } catch (err: any) {
+        onToast(`生成 Nginx 预览失败：${err?.message || err}`);
+        return;
+      }
+    }
+    if (nextText === nginxDoc.raw) {
+      onToast('Nginx 配置未发生变化');
+      return;
+    }
+    setNginxDiff({ oldText: nginxDoc.raw, newText: nextText });
+  };
+
+  const executeSaveNginx = async (doReload: boolean) => {
+    if (!nginxDoc || !nginxDiff) return;
     setSavingNginx(true);
     setNginxBanner(null);
     try {
       const payload: NginxDoc =
         nginxMode === 'raw'
-          ? { ...nginxDoc, fallbackRaw: true, raw: nginxRawPreview }
+          ? { ...nginxDoc, fallbackRaw: true, raw: nginxDiff.newText }
           : nginxDoc;
       const res = await api.saveAndReloadNginx(host.id, payload, doReload);
       setNginxBanner(res);
       if (res.ok) {
+        setNginxDoc((prev) => (prev ? { ...prev, raw: nginxDiff.newText } : prev));
+        setNginxRawPreview(nginxDiff.newText);
+        setNginxDiff(null);
         onToast(res.reloaded ? '校验通过，已平滑重载 Nginx' : '校验通过，配置已保存');
       } else if (res.rolledBack) {
+        setNginxDiff(null);
         onToast('语法检查未通过，已自动回滚线上原配置');
       }
     } catch (err: any) {
@@ -439,27 +493,48 @@ export const HostDetailView: React.FC<Props> = ({
     setNginxBanner(res);
   };
 
-  // Git actions
-  const handlePullGit = async (binding: GitRepoBinding, withRestart: boolean) => {
+  // Git actions (with confirmation)
+  const handlePullGit = (binding: GitRepoBinding, withRestart: boolean) => {
     const st = gitStatuses[binding.id];
-    setPullingRepo(binding.id);
-    setGitPullSteps((prev) => ({ ...prev, [binding.id]: [] }));
-    try {
-      const steps = await api.pullGitRepo(binding.id, {
-        authMode: binding.authMode,
-        branch: st?.branch || binding.branch || 'main',
-        pullStrategy: binding.pullStrategy || 'ff-only',
-        withRestart,
-      });
-      setGitPullSteps((prev) => ({ ...prev, [binding.id]: steps }));
-      onToast(withRestart ? `已拉取并重启 ${binding.linkedService}` : `${binding.name} 拉取成功`);
-      const nextSt = await api.inspectGitRepo(binding.id);
-      setGitStatuses((prev) => ({ ...prev, [binding.id]: nextSt }));
-    } catch (err: any) {
-      onToast(`拉取失败：${err?.message || err}`);
-    } finally {
-      setPullingRepo('');
-    }
+    const branch = st?.branch || binding.branch || 'main';
+    const strategy = binding.pullStrategy || 'ff-only';
+    const isReset = strategy === 'reset';
+
+    onRequestConfirm({
+      title: withRestart ? `确认拉取并重启「${binding.name}」？` : `确认拉取代码「${binding.name}」？`,
+      description: isReset
+        ? '当前合并策略为「强制对齐 (reset --hard)」，将丢弃服务器上未提交的本地改动！'
+        : withRestart
+        ? '将拉取远端最新代码并执行关联的重启/构建命令。'
+        : '将从远端仓库拉取最新提交到服务器目录。',
+      risk: isReset ? 'danger' : 'warning',
+      hostLabel: `${host.name} (${host.host})`,
+      targetLabel: `${binding.path} (${branch})`,
+      commandPreview: withRestart && binding.postPullCmd
+        ? `git pull (${strategy}, branch=${branch}) && ${binding.postPullCmd}`
+        : `git pull (${strategy}, branch=${branch})`,
+      confirmLabel: withRestart ? '确认拉取并重启' : '确认拉取',
+      onConfirm: async () => {
+        setPullingRepo(binding.id);
+        setGitPullSteps((prev) => ({ ...prev, [binding.id]: [] }));
+        try {
+          const steps = await api.pullGitRepo(binding.id, {
+            authMode: binding.authMode,
+            branch,
+            pullStrategy: strategy,
+            withRestart,
+          });
+          setGitPullSteps((prev) => ({ ...prev, [binding.id]: steps }));
+          onToast(withRestart ? `已拉取并重启 ${binding.linkedService}` : `${binding.name} 拉取成功`);
+          const nextSt = await api.inspectGitRepo(binding.id);
+          setGitStatuses((prev) => ({ ...prev, [binding.id]: nextSt }));
+        } catch (err: any) {
+          onToast(`拉取失败：${err?.message || err}`);
+        } finally {
+          setPullingRepo('');
+        }
+      },
+    });
   };
 
   const updateGitBindingField = async (
@@ -838,9 +913,29 @@ export const HostDetailView: React.FC<Props> = ({
             onChangeDoc={setNginxDoc}
             onChangeRaw={setNginxRawPreview}
             onTest={handleTestNginx}
-            onSaveAndReload={() => handleSaveNginx(true)}
+            onSaveAndReload={handleRequestSaveNginx}
             onPin={(p, domain) => onQuickPin('nginx', p, domain, host.nginxDir)}
           />
+          {nginxDiff && nginxDoc && (
+            <ConfigDiffConfirmModal
+              hostLabel={`${host.name} (${host.host})`}
+              filePath={nginxDoc.path}
+              oldText={nginxDiff.oldText}
+              newText={nginxDiff.newText}
+              writeCommandPreview={`cp -p '${nginxDoc.path}' '/tmp/.sshpanel_nginx.bak' && write '${nginxDoc.path}' && nginx -t`}
+              reloadCapability={{
+                supported: true,
+                serviceName: `Nginx (${nginxDoc.domain || nginxDoc.name})`,
+                serviceKind: 'nginx',
+                restartCmd: 'nginx -t && nginx -s reload',
+              }}
+              saveOnlyLabel="仅保存并校验 (nginx -t)"
+              saveAndRestartLabel="校验并重载 Nginx"
+              busy={savingNginx}
+              onClose={() => setNginxDiff(null)}
+              onConfirm={({ doRestart }) => executeSaveNginx(doRestart)}
+            />
+          )}
           {nginxPickerOpen && (
             <RemoteFilePickerModal
               hostId={host.id}
@@ -945,9 +1040,10 @@ export const HostDetailView: React.FC<Props> = ({
                         </button>
                         <button
                           onClick={async () => {
+                            const fetchLog = (lines: number) => api.tailSystemdLog(host.id, u.name, lines);
                             try {
-                              const log = await api.tailSystemdLog(host.id, u.name, 120);
-                              onOpenLogModal(`${u.name} 日志`, log);
+                              const log = await fetchLog(120);
+                              onOpenLogModal(`${u.name} 日志`, log, fetchLog);
                             } catch (e: any) {
                               onToast(String(e?.message || e));
                             }
@@ -968,11 +1064,26 @@ export const HostDetailView: React.FC<Props> = ({
                         </button>
                         {u.activeState === 'active' && (
                           <button
-                            onClick={async () => {
-                              await api.controlSystemd(host.id, u.name, 'stop');
-                              onToast(`已停止 ${u.name}`);
-                              loadSystemd();
-                            }}
+                            onClick={() =>
+                              onRequestConfirm({
+                                title: `确认停止 Systemd 服务「${u.name}」？`,
+                                description: '停止系统服务可能导致依赖该服务的业务中断。',
+                                risk: 'danger',
+                                hostLabel: `${host.name} (${host.host})`,
+                                targetLabel: u.name,
+                                commandPreview: `systemctl stop ${u.name}`,
+                                confirmLabel: '确认停止',
+                                onConfirm: async () => {
+                                  try {
+                                    await api.controlSystemd(host.id, u.name, 'stop');
+                                    onToast(`已停止 ${u.name}`);
+                                    loadSystemd();
+                                  } catch (e: any) {
+                                    onToast(`停止失败：${e?.message || e}`);
+                                  }
+                                },
+                              })
+                            }
                             className="btn btn-danger btn-sm btn-icon"
                             title="停止"
                           >
@@ -982,11 +1093,26 @@ export const HostDetailView: React.FC<Props> = ({
                       </div>
                       {u.activeState === 'active' ? (
                         <button
-                          onClick={async () => {
-                            await api.controlSystemd(host.id, u.name, 'restart');
-                            onToast(`已重启 ${u.name}`);
-                            loadSystemd();
-                          }}
+                          onClick={() =>
+                            onRequestConfirm({
+                              title: `确认重启 Systemd 服务「${u.name}」？`,
+                              description: '重启期间该服务将短暂中断连接。',
+                              risk: 'warning',
+                              hostLabel: `${host.name} (${host.host})`,
+                              targetLabel: u.name,
+                              commandPreview: `systemctl restart ${u.name}`,
+                              confirmLabel: '确认重启',
+                              onConfirm: async () => {
+                                try {
+                                  await api.controlSystemd(host.id, u.name, 'restart');
+                                  onToast(`已重启 ${u.name}`);
+                                  loadSystemd();
+                                } catch (e: any) {
+                                  onToast(`重启失败：${e?.message || e}`);
+                                }
+                              },
+                            })
+                          }
                           className="btn btn-secondary btn-sm"
                         >
                           <Icon name="refresh" className="w-3.5 h-3.5" />
@@ -994,11 +1120,26 @@ export const HostDetailView: React.FC<Props> = ({
                         </button>
                       ) : (
                         <button
-                          onClick={async () => {
-                            await api.controlSystemd(host.id, u.name, 'start');
-                            onToast(`已启动 ${u.name}`);
-                            loadSystemd();
-                          }}
+                          onClick={() =>
+                            onRequestConfirm({
+                              title: `确认启动 Systemd 服务「${u.name}」？`,
+                              description: '将在目标主机启动该 Systemd 服务。',
+                              risk: 'warning',
+                              hostLabel: `${host.name} (${host.host})`,
+                              targetLabel: u.name,
+                              commandPreview: `systemctl start ${u.name}`,
+                              confirmLabel: '确认启动',
+                              onConfirm: async () => {
+                                try {
+                                  await api.controlSystemd(host.id, u.name, 'start');
+                                  onToast(`已启动 ${u.name}`);
+                                  loadSystemd();
+                                } catch (e: any) {
+                                  onToast(`启动失败：${e?.message || e}`);
+                                }
+                              },
+                            })
+                          }
                           className="btn btn-primary btn-sm"
                         >
                           <Icon name="play" className="w-3.5 h-3.5" />
@@ -1066,8 +1207,13 @@ export const HostDetailView: React.FC<Props> = ({
                   <div className="reveal flex items-center">
                     <button
                       onClick={async () => {
-                        const log = await api.tailPm2Log(host.id, p.name, 120);
-                        onOpenLogModal(`${p.name} 日志`, log);
+                        const fetchLog = (lines: number) => api.tailPm2Log(host.id, p.name, lines);
+                        try {
+                          const log = await fetchLog(120);
+                          onOpenLogModal(`${p.name} 日志`, log, fetchLog);
+                        } catch (e: any) {
+                          onToast(String(e?.message || e));
+                        }
                       }}
                       className="btn btn-ghost btn-sm btn-icon"
                       title="日志"
@@ -1083,11 +1229,26 @@ export const HostDetailView: React.FC<Props> = ({
                     </button>
                     {p.status === 'online' && (
                       <button
-                        onClick={async () => {
-                          await api.controlPm2(host.id, p.name, 'stop');
-                          onToast(`已停止 ${p.name}`);
-                          loadPm2();
-                        }}
+                        onClick={() =>
+                          onRequestConfirm({
+                            title: `确认停止 PM2 进程「${p.name}」？`,
+                            description: '停止进程将中断其对外服务。',
+                            risk: 'danger',
+                            hostLabel: `${host.name} (${host.host})`,
+                            targetLabel: p.name,
+                            commandPreview: `pm2 stop ${p.name}`,
+                            confirmLabel: '确认停止',
+                            onConfirm: async () => {
+                              try {
+                                await api.controlPm2(host.id, p.name, 'stop');
+                                onToast(`已停止 ${p.name}`);
+                                loadPm2();
+                              } catch (e: any) {
+                                onToast(`停止失败：${e?.message || e}`);
+                              }
+                            },
+                          })
+                        }
                         className="btn btn-danger btn-sm btn-icon"
                         title="停止"
                       >
@@ -1097,11 +1258,26 @@ export const HostDetailView: React.FC<Props> = ({
                   </div>
                   {p.status === 'online' ? (
                     <button
-                      onClick={async () => {
-                        await api.controlPm2(host.id, p.name, 'reload');
-                        onToast(`已平滑重载 ${p.name}`);
-                        loadPm2();
-                      }}
+                      onClick={() =>
+                        onRequestConfirm({
+                          title: `确认重载 PM2 进程「${p.name}」？`,
+                          description: '将平滑重载该 PM2 进程以应用最新配置或代码。',
+                          risk: 'warning',
+                          hostLabel: `${host.name} (${host.host})`,
+                          targetLabel: p.name,
+                          commandPreview: `pm2 reload ${p.name}`,
+                          confirmLabel: '确认重载',
+                          onConfirm: async () => {
+                            try {
+                              await api.controlPm2(host.id, p.name, 'reload');
+                              onToast(`已平滑重载 ${p.name}`);
+                              loadPm2();
+                            } catch (e: any) {
+                              onToast(`重载失败：${e?.message || e}`);
+                            }
+                          },
+                        })
+                      }
                       className="btn btn-secondary btn-sm"
                     >
                       <Icon name="refresh" className="w-3.5 h-3.5" />
@@ -1109,11 +1285,26 @@ export const HostDetailView: React.FC<Props> = ({
                     </button>
                   ) : (
                     <button
-                      onClick={async () => {
-                        await api.controlPm2(host.id, p.name, 'start');
-                        onToast(`已启动 ${p.name}`);
-                        loadPm2();
-                      }}
+                      onClick={() =>
+                        onRequestConfirm({
+                          title: `确认启动 PM2 进程「${p.name}」？`,
+                          description: '将在目标主机启动该 PM2 进程。',
+                          risk: 'warning',
+                          hostLabel: `${host.name} (${host.host})`,
+                          targetLabel: p.name,
+                          commandPreview: `pm2 start ${p.name}`,
+                          confirmLabel: '确认启动',
+                          onConfirm: async () => {
+                            try {
+                              await api.controlPm2(host.id, p.name, 'start');
+                              onToast(`已启动 ${p.name}`);
+                              loadPm2();
+                            } catch (e: any) {
+                              onToast(`启动失败：${e?.message || e}`);
+                            }
+                          },
+                        })
+                      }
                       className="btn btn-primary btn-sm"
                     >
                       <Icon name="play" className="w-3.5 h-3.5" />

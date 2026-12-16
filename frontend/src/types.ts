@@ -112,6 +112,13 @@ export interface FileEntry {
   isSymlink: boolean;
 }
 
+export interface FileLogChunk {
+  content: string;
+  totalLines: number;
+  startLine: number;
+  endLine: number;
+}
+
 export interface TransferProgress {
   taskId: string;
   filename: string;
@@ -273,10 +280,86 @@ export interface ScriptCandidate {
   statusCmd: string;
 }
 
+export interface ConfigCandidate {
+  path: string;
+  name: string;
+  format: 'json' | 'yaml' | 'ini' | 'env';
+}
+
 export interface DirScanResult {
   dir: string;
   scripts: ScriptCandidate[];
   logs: string[];
+  configs: ConfigCandidate[];
+}
+
+export type ConfigFormat = 'json' | 'yaml' | 'ini' | 'env' | 'raw';
+export type ConfigValueType = 'string' | 'number' | 'bool' | 'null' | 'object' | 'array';
+
+export interface ConfigNode {
+  path: string[];
+  key: string;
+  valueType: ConfigValueType;
+  value: string;
+  comment?: string;
+  children?: ConfigNode[];
+}
+
+export interface ConfigPatch {
+  op: 'set' | 'add' | 'delete';
+  path: string[];
+  valueType?: ConfigValueType;
+  value?: string;
+}
+
+export interface ConfigDoc {
+  path: string;
+  name: string;
+  format: ConfigFormat;
+  supported: boolean;
+  fallbackReason?: string;
+  raw: string;
+  hash: string;
+  nodes: ConfigNode[];
+}
+
+export interface ReloadCapability {
+  supported: boolean;
+  serviceId?: string;
+  serviceName?: string;
+  serviceKind?: string;
+  restartCmd?: string;
+  warning?: string;
+}
+
+export interface ConfigInspectResult {
+  doc: ConfigDoc;
+  reloadCapability: ReloadCapability;
+  writeCmdPreview: string;
+}
+
+export interface ConfigApplyRequest {
+  hostId: string;
+  filePath: string;
+  itemId?: string;
+  newContent: string;
+  expectedHash?: string;
+  force?: boolean;
+  doRestart: boolean;
+}
+
+export interface ConfigApplyResult {
+  ok: boolean;
+  conflict?: boolean;
+  written: boolean;
+  restarted: boolean;
+  restartAttempt: boolean;
+  backupPath?: string;
+  writeCommand: string;
+  restartCommand?: string;
+  restartOutput?: string;
+  warning?: string;
+  error?: string;
 }
 
 export interface AgentLog {

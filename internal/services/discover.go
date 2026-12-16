@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path"
 	"strings"
 	"sync"
@@ -37,16 +38,41 @@ type ScriptCandidate struct {
 	StatusCmd  string `json:"statusCmd"`
 }
 
+type ConfigCandidate struct {
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Format string `json:"format"` // "json" | "yaml" | "ini" | "env"
+}
+
 type DirScanResult struct {
 	Dir     string            `json:"dir"`
 	Scripts []ScriptCandidate `json:"scripts"`
 	Logs    []string          `json:"logs"`
+	Configs []ConfigCandidate `json:"configs"`
 }
 
 type WorkbenchLiveStatus struct {
 	ItemID string `json:"itemId"`
 	Status string `json:"status"` // "running" | "stopped" | "attention" | "offline"
 	Detail string `json:"detail"`
+}
+
+// ProbeConfirmConfig controls rapid confirmation probing when a normal check detects an anomaly.
+// Under healthy conditions only 1 probe runs; once an anomaly is seen, up to ConfirmRetries
+// additional probes run spaced by RetryInterval before reporting an abnormal status.
+type ProbeConfirmConfig struct {
+	ConfirmRetries int
+	RetryInterval  time.Duration
+}
+
+var DefaultProbeConfirm = ProbeConfirmConfig{
+	ConfirmRetries: 3, // 1 initial + 3 rapid retries = 4 consecutive checks
+	RetryInterval:  1500 * time.Millisecond,
+}
+
+type RefreshOptions struct {
+	Confirm            ProbeConfirmConfig
+	SkipConfirmItemIDs map[string]bool
 }
 
 func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) ([]DiscoveredItem, error) {
@@ -154,8 +180,9 @@ func ScanDirScripts(ctx context.Context, pool *sshpool.Pool, hostID, dir string)
 		Dir:     dir,
 		Scripts: []ScriptCandidate{},
 		Logs:    []string{},
+		Configs: []ConfigCandidate{},
 	}
-	cmd := `echo "===SH==="; for f in *.sh; do [ -f "$f" ] || continue; has_case=0; grep -qE 'start\)|stop\)' "$f" 2>/dev/null && has_case=1; echo "$f|$has_case"; done; echo "===PKG==="; [ -f package.json ] && cat package.json 2>/dev/null; echo "===ECO==="; ls ecosystem.config.* 2>/dev/null; echo "===PY==="; ls main.py app.py server.py *_main.py 2>/dev/null; echo "===LOGS==="; ls *.log logs/*.log 2>/dev/null | head -n 8`
+	cmd := `echo "===SH==="; for f in *.sh; do [ -f "$f" ] || continue; has_case=0; grep -qE 'start\)|stop\)' "$f" 2>/dev/null && has_case=1; echo "$f|$has_case"; done; echo "===PKG==="; [ -f package.json ] && cat package.json 2>/dev/null; echo "===ECO==="; ls ecosystem.config.* 2>/dev/null; echo "===PY==="; ls main.py app.py server.py *_main.py 2>/dev/null; echo "===LOGS==="; ls *.log logs/*.log 2>/dev/null | head -n 8; echo "===CFGS==="; find . -maxdepth 2 -type f \( -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.ini' -o -name '.env' -o -name '.env.*' -o -name '*.properties' \) ! -path '*/node_modules/*' ! -path '*/.git/*' ! -path '*/dist/*' ! -path '*/build/*' ! -path '*/venv/*' 2>/dev/null | head -n 24`
 	out, err := pool.Exec(ctx, hostID, dir, cmd)
 	if err != nil && out == "" {
 		return res, err
@@ -251,12 +278,89 @@ func ScanDirScripts(ctx context.Context, pool *sshpool.Pool, hostID, dir string)
 			res.Logs = append(res.Logs, path.Join(dir, lf))
 		}
 	}
+
+	// 6. Config files (filter out build/dependency manifests)
+	res.Configs = filterConfigCandidates(dir, strings.Split(sec["CFGS"], "\n"))
 	return res, nil
+}
+
+var ignoredConfigNames = map[string]bool{
+	"package.json":            true,
+	"package-lock.json":       true,
+	"pnpm-lock.yaml":          true,
+	"yarn.lock":               true,
+	"tsconfig.json":           true,
+	"jsconfig.json":           true,
+	"composer.json":           true,
+	"composer.lock":           true,
+	".eslintrc.json":          true,
+	".prettierrc.json":        true,
+	"components.json":         true,
+	"manifest.json":           true,
+	"launch.json":             true,
+	"extensions.json":         true,
+}
+
+func filterConfigCandidates(dir string, rawLines []string) []ConfigCandidate {
+	seen := make(map[string]bool)
+	var out []ConfigCandidate
+	for _, raw := range rawLines {
+		rel := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "./"))
+		if rel == "" {
+			continue
+		}
+		base := strings.ToLower(path.Base(rel))
+		if ignoredConfigNames[base] || strings.HasSuffix(base, ".lock") || strings.HasPrefix(base, "tsconfig.") {
+			continue
+		}
+		fmtKind := detectFormatCandidate(base, "")
+		if fmtKind == "raw" {
+			continue
+		}
+		full := path.Join(dir, rel)
+		if seen[full] {
+			continue
+		}
+		seen[full] = true
+		out = append(out, ConfigCandidate{
+			Path:   full,
+			Name:   rel,
+			Format: fmtKind,
+		})
+		if len(out) >= 10 {
+			break
+		}
+	}
+	if out == nil {
+		return []ConfigCandidate{}
+	}
+	return out
 }
 
 // RefreshAllStatus concurrently probes every host so offline hosts never block online ones,
 // streaming metrics and per-card live workbench statuses via callbacks.
+// When an anomaly is detected, it automatically performs rapid confirmation retries before
+// emitting an abnormal state so transient blips never cause false alarms.
 func RefreshAllStatus(ctx context.Context, st *store.Store, pool *sshpool.Pool, emitMetrics func(sshpool.HostMetrics), emitWb func(WorkbenchLiveStatus)) {
+	RefreshAllStatusWithOptions(ctx, st, pool, RefreshOptions{Confirm: DefaultProbeConfirm}, emitMetrics, emitWb)
+}
+
+func RefreshAllStatusWithOptions(
+	ctx context.Context,
+	st *store.Store,
+	pool *sshpool.Pool,
+	opts RefreshOptions,
+	emitMetrics func(sshpool.HostMetrics),
+	emitWb func(WorkbenchLiveStatus),
+) {
+	cfg := opts.Confirm
+	if cfg.ConfirmRetries < 0 {
+		cfg.ConfirmRetries = 0
+	}
+	if cfg.RetryInterval <= 0 {
+		cfg.RetryInterval = DefaultProbeConfirm.RetryInterval
+	}
+
 	hosts := st.ListHosts()
 	wbItems := st.ListWorkbench()
 	byHost := make(map[string][]store.WorkbenchItem)
@@ -270,104 +374,74 @@ func RefreshAllStatus(ctx context.Context, st *store.Store, pool *sshpool.Pool, 
 		go func(host store.HostMeta) {
 			defer wg.Done()
 
-			// Give metrics collection its own timeout budget so slow initial dial/handshake
-			// never starves subsequent workbench item probes on the same host.
-			mctx, mcancel := context.WithTimeout(ctx, 8*time.Second)
-			metrics := pool.CollectMetrics(mctx, host.ID)
-			mcancel()
+			// Confirm host connectivity before declaring offline (rapid retries only on failure).
+			metrics, hostAttempts := confirmProbe(
+				ctx,
+				cfg,
+				func(pctx context.Context, attempt int) sshpool.HostMetrics {
+					timeout := 8 * time.Second
+					if attempt > 0 {
+						timeout = 5 * time.Second
+					}
+					mctx, mcancel := context.WithTimeout(pctx, timeout)
+					defer mcancel()
+					return pool.CollectMetrics(mctx, host.ID)
+				},
+				func(m sshpool.HostMetrics) bool { return m.Online },
+			)
 			if emitMetrics != nil {
 				emitMetrics(metrics)
 			}
 
 			items := byHost[host.ID]
 			if !metrics.Online {
+				detail := "主机离线"
+				if hostAttempts > 1 {
+					detail = fmt.Sprintf("主机离线（已连测 %d 次确认）", hostAttempts)
+				}
 				for _, it := range items {
 					if emitWb != nil {
-						emitWb(WorkbenchLiveStatus{ItemID: it.ID, Status: "offline", Detail: "主机离线"})
+						emitWb(WorkbenchLiveStatus{ItemID: it.ID, Status: "offline", Detail: detail})
 					}
 				}
 				return
 			}
 
-			// Probe all pinned workbench items on this host with independent per-item timeouts
+			// Probe all pinned workbench items on this host with independent per-item timeouts.
+			// Healthy items run only once; abnormal items trigger rapid confirmation retries.
 			var pm2Cache []Pm2Process
 			var pm2Err error
 			pm2Loaded := false
 			for _, it := range items {
-				itemCtx, itemCancel := context.WithTimeout(ctx, 6*time.Second)
-				var status WorkbenchLiveStatus
-				status.ItemID = it.ID
-				switch it.Kind {
-				case "systemd":
-					out, err := pool.Exec(itemCtx, host.ID, "", "systemctl is-active "+sshpool.ShellQuote(it.Target)+" 2>/dev/null")
-					status.Status, status.Detail = classifySystemdStatus(out, err)
-				case "pm2":
-					if !pm2Loaded {
-						pm2Cache, pm2Err = ListPm2(itemCtx, pool, host.ID)
-						pm2Loaded = true
-					}
-					if pm2Err != nil && len(pm2Cache) == 0 {
-						status.Status = "attention"
-						status.Detail = "PM2 状态检测超时或连接异常"
-					} else {
-						found := false
-						for _, p := range pm2Cache {
-							if p.Name == it.Target {
-								found = true
-								if p.Status == "online" {
-									status.Status = "running"
-									status.Detail = fmt.Sprintf("%d MB · 已运行 %s", p.MemMB, p.Uptime)
-								} else {
-									status.Status = "stopped"
-									status.Detail = "PM2 " + p.Status
-								}
-								break
-							}
-						}
-						if !found {
-							status.Status = "stopped"
-							status.Detail = "未在 PM2 列表中找到"
-						}
-					}
-				case "nginx":
-					ok, _ := TestNginx(itemCtx, pool, host.ID)
-					if ok {
-						status.Status = "running"
-						status.Detail = "Nginx 配置正常"
-					} else {
-						status.Status = "attention"
-						status.Detail = "nginx -t 存在告警"
-					}
-				case "git":
-					if repo, ok := st.GetGitRepo(it.Target); ok {
-						gs := InspectGitRepo(itemCtx, pool, repo)
-						if gs.Error != "" {
-							status.Status = "attention"
-							status.Detail = "仓库检测超时或异常"
-						} else if gs.Behind > 0 {
-							status.Status = "attention"
-							status.Detail = fmt.Sprintf("分支 %s · 落后 %d 个提交", gs.Branch, gs.Behind)
-						} else if !gs.Clean {
-							status.Status = "attention"
-							status.Detail = fmt.Sprintf("分支 %s · 工作区有修改", gs.Branch)
-						} else {
-							status.Status = "running"
-							status.Detail = fmt.Sprintf("分支 %s · 已是最新", gs.Branch)
-						}
-					} else {
-						status.Status = "attention"
-						status.Detail = "未找到绑定仓库"
-					}
-				case "custom":
-					if it.CustomCmds != nil && strings.TrimSpace(it.CustomCmds.StatusCmd) != "" {
-						_, cerr := pool.Exec(itemCtx, host.ID, it.Workdir, it.CustomCmds.StatusCmd)
-						status.Status, status.Detail = classifyCustomStatus(cerr)
-					} else {
-						status.Status = "running"
-						status.Detail = "已挂载（未配置状态检测命令）"
-					}
+				itemCfg := cfg
+				if opts.SkipConfirmItemIDs[it.ID] {
+					itemCfg.ConfirmRetries = 0
 				}
-				itemCancel()
+
+				status, attempts := confirmProbe(
+					ctx,
+					itemCfg,
+					func(pctx context.Context, attempt int) WorkbenchLiveStatus {
+						if attempt > 0 && it.Kind == "pm2" {
+							// Force a fresh PM2 query on retry instead of reusing the failed cache.
+							pm2Loaded = false
+						}
+						itemCtx, itemCancel := context.WithTimeout(pctx, 6*time.Second)
+						defer itemCancel()
+						return probeWorkbenchItem(itemCtx, st, pool, host, it, &pm2Cache, &pm2Err, &pm2Loaded)
+					},
+					func(s WorkbenchLiveStatus) bool {
+						if it.Kind == "git" {
+							// For git repos, only retry on actual probe/transport errors, not dirty/behind states.
+							return s.Status == "running" || !strings.Contains(s.Detail, "超时或异常")
+						}
+						return s.Status == "running"
+					},
+				)
+
+				if status.Status != "running" && attempts > 1 {
+					status.Detail = fmt.Sprintf("%s · 已连测 %d 次确认", status.Detail, attempts)
+				}
 				if emitWb != nil {
 					emitWb(status)
 				}
@@ -375,6 +449,144 @@ func RefreshAllStatus(ctx context.Context, st *store.Store, pool *sshpool.Pool, 
 		}(h)
 	}
 	wg.Wait()
+}
+
+// confirmProbe runs probe once; if isHealthy returns true, it finishes immediately in 1 attempt.
+// If the first probe is unhealthy, it runs up to cfg.ConfirmRetries additional rapid probes
+// spaced by cfg.RetryInterval, short-circuiting as soon as any retry reports healthy.
+func confirmProbe[T any](
+	ctx context.Context,
+	cfg ProbeConfirmConfig,
+	probe func(ctx context.Context, attempt int) T,
+	isHealthy func(T) bool,
+) (T, int) {
+	res := probe(ctx, 0)
+	if isHealthy(res) || cfg.ConfirmRetries <= 0 {
+		return res, 1
+	}
+
+	attempts := 1
+	for i := 1; i <= cfg.ConfirmRetries; i++ {
+		if !sleepWithContext(ctx, cfg.RetryInterval) {
+			return res, attempts
+		}
+		res = probe(ctx, i)
+		attempts++
+		if isHealthy(res) {
+			return res, attempts
+		}
+	}
+	return res, attempts
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func probeWorkbenchItem(
+	itemCtx context.Context,
+	st *store.Store,
+	pool *sshpool.Pool,
+	host store.HostMeta,
+	it store.WorkbenchItem,
+	pm2Cache *[]Pm2Process,
+	pm2Err *error,
+	pm2Loaded *bool,
+) WorkbenchLiveStatus {
+	var status WorkbenchLiveStatus
+	status.ItemID = it.ID
+	switch it.Kind {
+	case "systemd":
+		unit := strings.TrimSpace(it.Target)
+		if unit == "" {
+			unit = strings.TrimSpace(it.Title)
+		}
+		probeCmd := fmt.Sprintf(
+			`_u=%s; echo "===ACTIVE==="; systemctl is-active "$_u" 2>&1; echo "===SHOW==="; systemctl show --no-pager -p LoadState,ActiveState,SubState "$_u" 2>&1`,
+			sshpool.ShellQuote(unit),
+		)
+		out, err := pool.Exec(itemCtx, host.ID, "", probeCmd)
+		status.Status, status.Detail = classifySystemdProbe(unit, out, err)
+		if status.Status == "attention" && strings.HasPrefix(status.Detail, "状态检测") {
+			log.Printf("[workbench] systemd probe attention host=%s unit=%q err=%v out=%q", host.Alias, unit, err, strings.TrimSpace(out))
+		}
+	case "pm2":
+		if !*pm2Loaded {
+			*pm2Cache, *pm2Err = ListPm2(itemCtx, pool, host.ID)
+			*pm2Loaded = true
+		}
+		if *pm2Err != nil && len(*pm2Cache) == 0 {
+			status.Status = "attention"
+			status.Detail = "PM2 状态检测超时或连接异常"
+		} else {
+			found := false
+			for _, p := range *pm2Cache {
+				if p.Name == it.Target {
+					found = true
+					if p.Status == "online" {
+						status.Status = "running"
+						status.Detail = fmt.Sprintf("%d MB · 已运行 %s", p.MemMB, p.Uptime)
+					} else {
+						status.Status = "stopped"
+						status.Detail = "PM2 " + p.Status
+					}
+					break
+				}
+			}
+			if !found {
+				status.Status = "stopped"
+				status.Detail = "未在 PM2 列表中找到"
+			}
+		}
+	case "nginx":
+		ok, _ := TestNginx(itemCtx, pool, host.ID)
+		if ok {
+			status.Status = "running"
+			status.Detail = "Nginx 配置正常"
+		} else {
+			status.Status = "attention"
+			status.Detail = "nginx -t 存在告警"
+		}
+	case "git":
+		if repo, ok := st.GetGitRepo(it.Target); ok {
+			gs := InspectGitRepo(itemCtx, pool, repo)
+			if gs.Error != "" {
+				status.Status = "attention"
+				status.Detail = "仓库检测超时或异常"
+			} else if gs.Behind > 0 {
+				status.Status = "attention"
+				status.Detail = fmt.Sprintf("分支 %s · 落后 %d 个提交", gs.Branch, gs.Behind)
+			} else if !gs.Clean {
+				status.Status = "attention"
+				status.Detail = fmt.Sprintf("分支 %s · 工作区有修改", gs.Branch)
+			} else {
+				status.Status = "running"
+				status.Detail = fmt.Sprintf("分支 %s · 已是最新", gs.Branch)
+			}
+		} else {
+			status.Status = "attention"
+			status.Detail = "未找到绑定仓库"
+		}
+	case "custom":
+		if it.CustomCmds != nil && strings.TrimSpace(it.CustomCmds.StatusCmd) != "" {
+			_, cerr := pool.Exec(itemCtx, host.ID, it.Workdir, it.CustomCmds.StatusCmd)
+			status.Status, status.Detail = classifyCustomStatus(cerr)
+		} else {
+			status.Status = "running"
+			status.Detail = "已挂载（未配置状态检测命令）"
+		}
+	}
+	return status
 }
 
 func lastNonEmptyLine(s string) string {
@@ -387,8 +599,87 @@ func lastNonEmptyLine(s string) string {
 	return ""
 }
 
+// classifySystemdProbe parses the combined `systemctl is-active` + `systemctl show` output,
+// falling back cleanly across both sources and surfacing actual diagnostics on failure.
+func classifySystemdProbe(unit, out string, err error) (string, string) {
+	if strings.TrimSpace(unit) == "" {
+		return "attention", "服务名为空（请编辑卡片）"
+	}
+	sec := splitMarkerSections(out)
+	if showBlock, ok := sec["SHOW"]; ok {
+		var loadState, activeState, subState string
+		for _, line := range strings.Split(showBlock, "\n") {
+			line = strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(line, "LoadState="):
+				loadState = strings.TrimSpace(strings.TrimPrefix(line, "LoadState="))
+			case strings.HasPrefix(line, "ActiveState="):
+				activeState = strings.TrimSpace(strings.TrimPrefix(line, "ActiveState="))
+			case strings.HasPrefix(line, "SubState="):
+				subState = strings.TrimSpace(strings.TrimPrefix(line, "SubState="))
+			}
+		}
+		if loadState == "not-found" {
+			return "attention", fmt.Sprintf("未找到服务 (%s)", unit)
+		}
+		switch activeState {
+		case "active":
+			if subState != "" {
+				return "running", fmt.Sprintf("active (%s)", subState)
+			}
+			return "running", "active (running)"
+		case "reloading":
+			return "running", "正在重载 (reloading)"
+		case "activating":
+			return "attention", "正在启动 (activating)"
+		case "deactivating":
+			return "attention", "正在停止 (deactivating)"
+		case "failed":
+			return "attention", "启动失败"
+		case "inactive":
+			return "stopped", "已停止 (inactive)"
+		}
+	}
+
+	if activeBlock, ok := sec["ACTIVE"]; ok {
+		st, detail := classifySystemdStatus(activeBlock, err)
+		if st != "attention" || !strings.HasPrefix(detail, "状态检测") {
+			return st, detail
+		}
+		if msg := firstDiagnosticLine(activeBlock); msg != "" {
+			return "attention", "状态检测异常: " + msg
+		}
+	}
+
+	st, detail := classifySystemdStatus(out, err)
+	if st == "attention" && detail == "状态检测无返回" {
+		if msg := firstDiagnosticLine(sec["SHOW"]); msg != "" {
+			return "attention", "状态检测异常: " + msg
+		}
+		if msg := firstDiagnosticLine(out); msg != "" {
+			return "attention", "状态检测异常: " + msg
+		}
+	}
+	return st, detail
+}
+
+func firstDiagnosticLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "===") {
+			continue
+		}
+		runes := []rune(t)
+		if len(runes) > 64 {
+			return string(runes[:64]) + "…"
+		}
+		return t
+	}
+	return ""
+}
+
 // classifySystemdStatus parses `systemctl is-active` output while distinguishing genuine
-// stopped units from SSH timeouts / transport errors so transient probe errors never falsely report "stopped".
+// stopped units from SSH timeouts / transport errors / stderr error text so probe errors never falsely report "stopped".
 func classifySystemdStatus(out string, err error) (string, string) {
 	state := lastNonEmptyLine(out)
 	switch state {
@@ -402,8 +693,8 @@ func classifySystemdStatus(out string, err error) (string, string) {
 		return "attention", "正在停止 (deactivating)"
 	case "failed":
 		return "attention", "启动失败"
-	case "inactive":
-		return "stopped", "已停止 (inactive)"
+	case "inactive", "dead", "maintenance":
+		return "stopped", "已停止 (" + state + ")"
 	}
 	if err != nil {
 		var exitErr *ssh.ExitError
@@ -414,7 +705,10 @@ func classifySystemdStatus(out string, err error) (string, string) {
 	if state == "" {
 		return "attention", "状态检测无返回"
 	}
-	return "stopped", "已停止 (" + state + ")"
+	if msg := firstDiagnosticLine(out); msg != "" {
+		return "attention", "状态检测异常: " + msg
+	}
+	return "attention", "状态检测异常: " + state
 }
 
 // classifyCustomStatus distinguishes a non-zero exit code (process not running) from

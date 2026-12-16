@@ -87,10 +87,8 @@ func ControlPm2(ctx context.Context, pool *sshpool.Pool, hostID, name, action st
 }
 
 func TailPm2Log(ctx context.Context, pool *sshpool.Pool, hostID, name string, lines int) (string, error) {
-	if lines <= 0 {
-		lines = 100
-	}
-	return pool.Exec(ctx, hostID, "", fmt.Sprintf("pm2 logs %s --lines %d --nostream 2>&1", sshpool.ShellQuote(name), lines))
+	n := sshpool.ClampLogLines(lines)
+	return pool.Exec(ctx, hostID, "", fmt.Sprintf("pm2 logs %s --lines %d --nostream 2>&1", sshpool.ShellQuote(name), n))
 }
 
 func formatDurationBrief(d time.Duration) string {

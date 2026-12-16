@@ -2,9 +2,14 @@ import type {
   AgentApprovalRequest,
   AgentLog,
   CandidateDir,
+  ConfigApplyRequest,
+  ConfigApplyResult,
+  ConfigInspectResult,
+  ConfigPatch,
   DirScanResult,
   DiscoveredItem,
   FileEntry,
+  FileLogChunk,
   GitCredMeta,
   GitCredSecretInput,
   GitPullOptions,
@@ -101,6 +106,8 @@ export const api = {
   listDir: (hostId: string, path: string) => appMethod<FileEntry[]>('ListDir', hostId, path),
   readTextFile: (hostId: string, path: string) => appMethod<string>('ReadTextFile', hostId, path),
   tailFile: (hostId: string, path: string, lines: number) => appMethod<string>('TailFile', hostId, path, lines),
+  readFileLineRange: (hostId: string, path: string, startLine: number, endLine: number) =>
+    appMethod<FileLogChunk>('ReadFileLineRange', hostId, path, startLine, endLine),
   writeTextFile: (hostId: string, path: string, content: string) => appMethod<void>('WriteTextFile', hostId, path, content),
   mkdir: (hostId: string, path: string) => appMethod<void>('Mkdir', hostId, path),
   deletePath: (hostId: string, path: string) => appMethod<void>('DeletePath', hostId, path),
@@ -114,6 +121,14 @@ export const api = {
   inspectSystemdContext: (hostId: string, unit: string) => appMethod<SystemdContext>('InspectSystemdContext', hostId, unit),
   parseINIConfig: (hostId: string, path: string) => appMethod<SystemdUnitBlock[]>('ParseINIConfig', hostId, path),
   saveINIConfig: (hostId: string, path: string, blocks: SystemdUnitBlock[]) => appMethod<void>('SaveINIConfig', hostId, path, blocks),
+  inspectConfigFile: (hostId: string, path: string, itemId = '') =>
+    appMethod<ConfigInspectResult>('InspectConfigFile', hostId, path, itemId),
+  previewConfigPatches: (filePath: string, origRaw: string, format: string, patches: ConfigPatch[]) =>
+    appMethod<string>('PreviewConfigPatches', filePath, origRaw, format, patches),
+  applyConfigUpdate: (req: ConfigApplyRequest) =>
+    appMethod<ConfigApplyResult>('ApplyConfigUpdate', req),
+  rollbackConfigBackup: (hostId: string, remotePath: string, bakPath: string) =>
+    appMethod<void>('RollbackConfigBackup', hostId, remotePath, bakPath),
   tailSystemdLog: (hostId: string, unit: string, lines: number) => appMethod<string>('TailSystemdLog', hostId, unit, lines),
 
   listPm2: (hostId: string) => appMethod<Pm2Process[]>('ListPm2', hostId),

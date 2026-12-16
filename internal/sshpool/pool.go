@@ -94,7 +94,7 @@ func ShellQuote(s string) string {
 }
 
 func wrapLoginPathCmd(workdir, cmd string) string {
-	prelude := `export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/local/nginx/sbin:/usr/local/openresty/nginx/sbin:$HOME/.local/bin:$HOME/.volta/bin"; if [ -d "$HOME/.nvm/versions/node" ]; then _NVM_BIN="$(ls -d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | tail -n 1)"; [ -n "$_NVM_BIN" ] && export PATH="$_NVM_BIN:$PATH"; fi; `
+	prelude := `export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/nginx/sbin:/usr/local/openresty/nginx/sbin:$HOME/.local/bin:$HOME/.volta/bin"; if [ -d "$HOME/.nvm/versions/node" ]; then _NVM_BIN="$(ls -d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | tail -n 1)"; [ -n "$_NVM_BIN" ] && export PATH="$_NVM_BIN:$PATH"; fi; `
 	if workdir != "" {
 		return prelude + "cd " + ShellQuote(workdir) + " && " + cmd
 	}
@@ -398,8 +398,25 @@ func (p *Pool) OpenSession(ctx context.Context, hostID string) (*ssh.Session, er
 	return nil, errors.New("SSH 会话创建失败")
 }
 
+type backgroundProbeKey struct{}
+
+// WithBackgroundProbe marks a context as passive status polling so it does not reset Vault idle auto-lock.
+func WithBackgroundProbe(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundProbeKey{}, true)
+}
+
+func isBackgroundProbe(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(backgroundProbeKey{}).(bool)
+	return v
+}
+
 func (p *Pool) ExecWithStdin(ctx context.Context, hostID, workdir, cmd string, stdinData []byte) (string, error) {
-	p.vault.TouchActivity()
+	if !isBackgroundProbe(ctx) {
+		p.vault.TouchActivity()
+	}
 	fullCmd := wrapLoginPathCmd(workdir, cmd)
 	for attempt := 0; attempt < 2; attempt++ {
 		pc, err := p.getOrConnect(ctx, hostID)
@@ -455,8 +472,25 @@ func (p *Pool) ExecWithGitAgent(ctx context.Context, hostID, workdir, cmd string
 	return runSessionWithContext(ctx, sess, fullCmd, nil)
 }
 
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 func runSessionWithContext(ctx context.Context, sess *ssh.Session, cmd string, stdinData []byte) (string, error) {
-	var buf bytes.Buffer
+	var buf syncBuffer
 	sess.Stdout = &buf
 	sess.Stderr = &buf
 

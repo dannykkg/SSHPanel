@@ -133,6 +133,237 @@ export namespace services {
 	        this.tag = source["tag"];
 	    }
 	}
+	export class ConfigApplyRequest {
+	    hostId: string;
+	    filePath: string;
+	    itemId?: string;
+	    newContent: string;
+	    expectedHash?: string;
+	    force?: boolean;
+	    doRestart: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigApplyRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hostId = source["hostId"];
+	        this.filePath = source["filePath"];
+	        this.itemId = source["itemId"];
+	        this.newContent = source["newContent"];
+	        this.expectedHash = source["expectedHash"];
+	        this.force = source["force"];
+	        this.doRestart = source["doRestart"];
+	    }
+	}
+	export class ConfigApplyResult {
+	    ok: boolean;
+	    conflict?: boolean;
+	    written: boolean;
+	    restarted: boolean;
+	    restartAttempt: boolean;
+	    backupPath?: string;
+	    writeCommand: string;
+	    restartCommand?: string;
+	    restartOutput?: string;
+	    warning?: string;
+	    error?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigApplyResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.conflict = source["conflict"];
+	        this.written = source["written"];
+	        this.restarted = source["restarted"];
+	        this.restartAttempt = source["restartAttempt"];
+	        this.backupPath = source["backupPath"];
+	        this.writeCommand = source["writeCommand"];
+	        this.restartCommand = source["restartCommand"];
+	        this.restartOutput = source["restartOutput"];
+	        this.warning = source["warning"];
+	        this.error = source["error"];
+	    }
+	}
+	export class ConfigCandidate {
+	    path: string;
+	    name: string;
+	    format: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.format = source["format"];
+	    }
+	}
+	export class ConfigNode {
+	    path: string[];
+	    key: string;
+	    valueType: string;
+	    value: string;
+	    comment?: string;
+	    children?: ConfigNode[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigNode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.key = source["key"];
+	        this.valueType = source["valueType"];
+	        this.value = source["value"];
+	        this.comment = source["comment"];
+	        this.children = this.convertValues(source["children"], ConfigNode);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ConfigDoc {
+	    path: string;
+	    name: string;
+	    format: string;
+	    supported: boolean;
+	    fallbackReason?: string;
+	    raw: string;
+	    hash: string;
+	    nodes: ConfigNode[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigDoc(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.name = source["name"];
+	        this.format = source["format"];
+	        this.supported = source["supported"];
+	        this.fallbackReason = source["fallbackReason"];
+	        this.raw = source["raw"];
+	        this.hash = source["hash"];
+	        this.nodes = this.convertValues(source["nodes"], ConfigNode);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ReloadCapability {
+	    supported: boolean;
+	    serviceId?: string;
+	    serviceName?: string;
+	    serviceKind?: string;
+	    restartCmd?: string;
+	    warning?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReloadCapability(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.serviceId = source["serviceId"];
+	        this.serviceName = source["serviceName"];
+	        this.serviceKind = source["serviceKind"];
+	        this.restartCmd = source["restartCmd"];
+	        this.warning = source["warning"];
+	    }
+	}
+	export class ConfigInspectResult {
+	    doc: ConfigDoc;
+	    reloadCapability: ReloadCapability;
+	    writeCmdPreview: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigInspectResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.doc = this.convertValues(source["doc"], ConfigDoc);
+	        this.reloadCapability = this.convertValues(source["reloadCapability"], ReloadCapability);
+	        this.writeCmdPreview = source["writeCmdPreview"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class ConfigPatch {
+	    op: string;
+	    path: string[];
+	    valueType?: string;
+	    value?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ConfigPatch(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.op = source["op"];
+	        this.path = source["path"];
+	        this.valueType = source["valueType"];
+	        this.value = source["value"];
+	    }
+	}
 	export class ScriptCandidate {
 	    label: string;
 	    startCmd: string;
@@ -157,6 +388,7 @@ export namespace services {
 	    dir: string;
 	    scripts: ScriptCandidate[];
 	    logs: string[];
+	    configs: ConfigCandidate[];
 	
 	    static createFrom(source: any = {}) {
 	        return new DirScanResult(source);
@@ -167,6 +399,7 @@ export namespace services {
 	        this.dir = source["dir"];
 	        this.scripts = this.convertValues(source["scripts"], ScriptCandidate);
 	        this.logs = source["logs"];
+	        this.configs = this.convertValues(source["configs"], ConfigCandidate);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -459,6 +692,7 @@ export namespace services {
 	    }
 	}
 	
+	
 	export class SystemdContext {
 	    unit: string;
 	    workdir: string;
@@ -564,6 +798,24 @@ export namespace sshpool {
 	        this.modified = source["modified"];
 	        this.perms = source["perms"];
 	        this.isSymlink = source["isSymlink"];
+	    }
+	}
+	export class FileLogChunk {
+	    content: string;
+	    totalLines: number;
+	    startLine: number;
+	    endLine: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileLogChunk(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.content = source["content"];
+	        this.totalLines = source["totalLines"];
+	        this.startLine = source["startLine"];
+	        this.endLine = source["endLine"];
 	    }
 	}
 	export class HostMetrics {

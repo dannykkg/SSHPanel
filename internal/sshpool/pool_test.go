@@ -246,3 +246,31 @@ func TestScopedAgentRouterRSASHA2SignWithFlags(t *testing.T) {
 		t.Fatalf("expected %q, got %q", ssh.KeyAlgoRSASHA256, sig.Format)
 	}
 }
+
+func TestClampLogLinesAndRangeGuards(t *testing.T) {
+	if got := ClampLogLines(0); got != DefaultLogFetchLines {
+		t.Fatalf("ClampLogLines(0) = %d, want %d", got, DefaultLogFetchLines)
+	}
+	if got := ClampLogLines(-5); got != DefaultLogFetchLines {
+		t.Fatalf("ClampLogLines(-5) = %d, want %d", got, DefaultLogFetchLines)
+	}
+	if got := ClampLogLines(500); got != 500 {
+		t.Fatalf("ClampLogLines(500) = %d, want 500", got)
+	}
+	if got := ClampLogLines(5000); got != MaxLogFetchLines {
+		t.Fatalf("ClampLogLines(5000) = %d, want %d", got, MaxLogFetchLines)
+	}
+
+	var p Pool
+	if _, err := p.ReadFileLineRange(context.Background(), "h1", "/var/log/app.log", 1, 1001); err == nil || !strings.Contains(err.Error(), "1000") {
+		t.Fatalf("expected 1000-line cap error, got %v", err)
+	}
+	if _, err := p.ReadFileLineRange(context.Background(), "h1", "/var/log/app.log", 50, 10); err == nil {
+		t.Fatalf("expected invalid range error when end < start")
+	}
+
+	total, body := parseFileLineRangeOutput("===TOTAL===\n  4820\n===DATA===\nline-10\nline-11\n")
+	if total != 4820 || body != "line-10\nline-11\n" {
+		t.Fatalf("parseFileLineRangeOutput mismatch: total=%d body=%q", total, body)
+	}
+}

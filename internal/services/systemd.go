@@ -188,7 +188,7 @@ func InspectSystemdContext(ctx context.Context, pool *sshpool.Pool, hostID, host
 
 	cmd := fmt.Sprintf(`
 echo "===SHOW==="
-systemctl show %s -p WorkingDirectory,ExecStart,MainPID,Environment --no-pager 2>/dev/null
+systemctl show %s -p WorkingDirectory,ExecStart,MainPID,Environment,EnvironmentFiles --no-pager 2>/dev/null
 pid="$(systemctl show %s -p MainPID --value 2>/dev/null)"
 echo "===PORTS==="
 if [ -n "$pid" ] && [ "$pid" != "0" ]; then
@@ -202,7 +202,7 @@ fi
 	}
 
 	sec := splitMarkerSections(out)
-	var execStart, envLine, workdir string
+	var execStart, envLine, envFiles, workdir string
 	for _, line := range strings.Split(sec["SHOW"], "\n") {
 		if strings.HasPrefix(line, "WorkingDirectory=") {
 			workdir = strings.TrimSpace(strings.TrimPrefix(line, "WorkingDirectory="))
@@ -210,6 +210,8 @@ fi
 			execStart = strings.TrimSpace(strings.TrimPrefix(line, "ExecStart="))
 		} else if strings.HasPrefix(line, "Environment=") {
 			envLine = strings.TrimSpace(strings.TrimPrefix(line, "Environment="))
+		} else if strings.HasPrefix(line, "EnvironmentFiles=") {
+			envFiles = strings.TrimSpace(strings.TrimPrefix(line, "EnvironmentFiles="))
 		}
 	}
 
@@ -227,6 +229,16 @@ fi
 
 	// Extract config file path from ExecStart (e.g. -c /etc/gitea/app.ini or --config=/path)
 	res.ConfigPath = extractConfigPathFromExec(execStart)
+	if res.ConfigPath == "" && envFiles != "" {
+		// Parse EnvironmentFiles format: "/etc/app/.env (ignore_errors=no)"
+		for _, tok := range strings.Fields(envFiles) {
+			clean := strings.TrimPrefix(strings.Trim(tok, `"'`), "-")
+			if strings.HasPrefix(clean, "/") {
+				res.ConfigPath = clean
+				break
+			}
+		}
+	}
 	if res.Workdir == "/etc/systemd/system" && res.ConfigPath != "" {
 		res.Workdir = path.Dir(res.ConfigPath)
 	}
@@ -323,8 +335,6 @@ func TailSystemdLog(ctx context.Context, pool *sshpool.Pool, hostID, unit string
 	if !safeUnitRegex.MatchString(unit) {
 		return "", fmt.Errorf("非法的服务名: %s", unit)
 	}
-	if lines <= 0 {
-		lines = 100
-	}
-	return pool.Exec(ctx, hostID, "", fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", sshpool.ShellQuote(unit), lines))
+	n := sshpool.ClampLogLines(lines)
+	return pool.Exec(ctx, hostID, "", fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", sshpool.ShellQuote(unit), n))
 }

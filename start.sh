@@ -22,6 +22,16 @@ require_wails() {
   fi
 }
 
+refresh_mac_icon_cache() {
+  local bundle="$1"
+  [[ -d "$bundle" ]] || return 0
+  touch "$bundle" "$bundle/Contents/Info.plist" 2>/dev/null || true
+  local lsreg="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  if [[ -x "$lsreg" ]]; then
+    "$lsreg" -f "$bundle" >/dev/null 2>&1 || true
+  fi
+}
+
 do_build() {
   require_wails
   echo "==> 编译 SSHPanel.app ..."
@@ -31,6 +41,7 @@ do_build() {
   (cd "$ROOT_DIR" && go build -o "$SP_BIN" ./cmd/sp)
   cp "$SP_BIN" "$APP_PATH/Contents/MacOS/sp"
   chmod +x "$APP_PATH/Contents/MacOS/sp"
+  refresh_mac_icon_cache "$APP_PATH"
   echo "==> 构建完成："
   echo "    应用: $APP_PATH"
   echo "    CLI : $SP_BIN"
@@ -67,6 +78,7 @@ do_install() {
   echo "==> 安装 SSHPanel.app 到 /Applications ..."
   rm -rf /Applications/SSHPanel.app
   cp -R "$APP_PATH" /Applications/SSHPanel.app
+  refresh_mac_icon_cache /Applications/SSHPanel.app
 
   SP_TARGET="/usr/local/bin/sp"
   if ln -sf "/Applications/SSHPanel.app/Contents/MacOS/sp" "$SP_TARGET" 2>/dev/null; then

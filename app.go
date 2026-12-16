@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,13 +33,15 @@ type GitCredSecretInput struct {
 }
 
 type App struct {
-	ctx            context.Context
-	store          *store.Store
-	vault          *vault.Vault
-	pool           *sshpool.Pool
-	agentSrv       *agentvault.Server
-	refreshing     atomic.Bool
-	refreshPending atomic.Bool
+	ctx              context.Context
+	store            *store.Store
+	vault            *vault.Vault
+	pool             *sshpool.Pool
+	agentSrv         *agentvault.Server
+	refreshing       atomic.Bool
+	refreshPending   atomic.Bool
+	skipConfirmMu    sync.Mutex
+	skipConfirmUntil map[string]time.Time
 }
 
 func NewApp() *App {
@@ -360,6 +363,33 @@ func (a *App) RemoveWorkbenchItem(id string) error {
 	return a.store.RemoveWorkbenchItem(id)
 }
 
+func (a *App) markSkipConfirm(itemID string) {
+	a.skipConfirmMu.Lock()
+	defer a.skipConfirmMu.Unlock()
+	if a.skipConfirmUntil == nil {
+		a.skipConfirmUntil = make(map[string]time.Time)
+	}
+	a.skipConfirmUntil[itemID] = time.Now().Add(15 * time.Second)
+}
+
+func (a *App) activeSkipConfirmIDs() map[string]bool {
+	a.skipConfirmMu.Lock()
+	defer a.skipConfirmMu.Unlock()
+	if len(a.skipConfirmUntil) == 0 {
+		return nil
+	}
+	now := time.Now()
+	out := make(map[string]bool)
+	for id, exp := range a.skipConfirmUntil {
+		if now.Before(exp) {
+			out[id] = true
+		} else {
+			delete(a.skipConfirmUntil, id)
+		}
+	}
+	return out
+}
+
 func (a *App) RefreshAllStatus() {
 	if a.vault.RequireUnlocked() != nil {
 		return
@@ -375,9 +405,13 @@ func (a *App) RefreshAllStatus() {
 				a.RefreshAllStatus()
 			}
 		}()
-		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(sshpool.WithBackgroundProbe(a.ctx), 60*time.Second)
 		defer cancel()
-		services.RefreshAllStatus(ctx, a.store, a.pool,
+		opts := services.RefreshOptions{
+			Confirm:            services.DefaultProbeConfirm,
+			SkipConfirmItemIDs: a.activeSkipConfirmIDs(),
+		}
+		services.RefreshAllStatusWithOptions(ctx, a.store, a.pool, opts,
 			func(m sshpool.HostMetrics) {
 				if a.ctx != nil {
 					wailsRuntime.EventsEmit(a.ctx, "host:metrics", m)
@@ -413,9 +447,17 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 
 	switch item.Kind {
 	case "systemd":
-		return services.ControlSystemd(ctx, a.pool, item.HostID, item.Target, action)
+		out, err := services.ControlSystemd(ctx, a.pool, item.HostID, item.Target, action)
+		if err == nil && action == "stop" {
+			a.markSkipConfirm(item.ID)
+		}
+		return out, err
 	case "pm2":
-		return services.ControlPm2(ctx, a.pool, item.HostID, item.Target, action)
+		out, err := services.ControlPm2(ctx, a.pool, item.HostID, item.Target, action)
+		if err == nil && action == "stop" {
+			a.markSkipConfirm(item.ID)
+		}
+		return out, err
 	case "nginx":
 		if action == "reload" {
 			ok, out := services.TestNginx(ctx, a.pool, item.HostID)
@@ -444,12 +486,16 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 			if item.CustomCmds.LogPath == "" {
 				return "", errors.New("未配置日志文件路径")
 			}
-			return a.pool.TailFile(ctx, item.HostID, item.CustomCmds.LogPath, 150)
+			return a.pool.TailFile(ctx, item.HostID, item.CustomCmds.LogPath, sshpool.DefaultLogFetchLines)
 		}
 		if strings.TrimSpace(cmd) == "" {
 			return "", errors.New("对应命令为空")
 		}
-		return a.pool.Exec(ctx, item.HostID, item.Workdir, cmd+" 2>&1")
+		out, err := a.pool.Exec(ctx, item.HostID, item.Workdir, cmd+" 2>&1")
+		if err == nil && action == "stop" {
+			a.markSkipConfirm(item.ID)
+		}
+		return out, err
 	}
 	return "", errors.New("不支持的操作类型")
 }
@@ -491,6 +537,12 @@ func (a *App) TailFile(hostID, remotePath string, lines int) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 	defer cancel()
 	return a.pool.TailFile(ctx, hostID, remotePath, lines)
+}
+
+func (a *App) ReadFileLineRange(hostID, remotePath string, startLine, endLine int) (sshpool.FileLogChunk, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return a.pool.ReadFileLineRange(ctx, hostID, remotePath, startLine, endLine)
 }
 
 func (a *App) WriteTextFile(hostID, remotePath, content string) error {
@@ -594,6 +646,39 @@ func (a *App) SaveINIConfig(hostID, filePath string, blocks []services.SystemdUn
 	defer cancel()
 	compiled := services.CompileINISections(blocks)
 	return a.pool.WriteTextFile(ctx, hostID, filePath, compiled)
+}
+
+// --- Structured Config Inspect / Patch / Atomic Command Apply ---
+
+func (a *App) InspectConfigFile(hostID, filePath, itemID string) (services.ConfigInspectResult, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return services.ConfigInspectResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.InspectConfigFile(ctx, a.store, a.pool, hostID, filePath, itemID)
+}
+
+func (a *App) PreviewConfigPatches(filePath, origRaw, format string, patches []services.ConfigPatch) (string, error) {
+	return services.ApplyConfigPatches(filePath, origRaw, format, patches)
+}
+
+func (a *App) ApplyConfigUpdate(req services.ConfigApplyRequest) (services.ConfigApplyResult, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return services.ConfigApplyResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 35*time.Second)
+	defer cancel()
+	return services.ApplyConfigWithCommand(ctx, a.store, a.pool, req)
+}
+
+func (a *App) RollbackConfigBackup(hostID, remotePath, bakPath string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.RollbackConfigBackup(ctx, a.pool, hostID, remotePath, bakPath)
 }
 
 func (a *App) TailSystemdLog(hostID, unit string, lines int) (string, error) {

@@ -3,6 +3,7 @@ import { api, onEvent } from './api/backend';
 import type {
   AgentApprovalRequest,
   AgentLog,
+  FileLogChunk,
   GitCredMeta,
   HostMeta,
   HostMetrics,
@@ -20,13 +21,13 @@ import { VaultLockScreen } from './components/VaultLockScreen';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { AgentApprovalModal } from './components/AgentApprovalModal';
+import { ConfirmActionModal, type ConfirmActionSpec } from './components/ConfirmActionModal';
+import { ConfigEditorModal } from './components/ConfigEditorModal';
+import { LogViewerModal } from './components/LogViewerModal';
 import {
   BindGitRepoModal,
-  FileEditorModal,
   GitCredModal,
   HostModal,
-  IniConfigEditorModal,
-  LogViewerModal,
   PromptInputModal,
   SmartServiceWizardModal,
   SystemdBlocksModal,
@@ -42,10 +43,22 @@ type ModalState =
   | { type: 'wizard' }
   | { type: 'new_group' }
   | { type: 'new_folder'; cwd: string; onDone: () => void }
-  | { type: 'file_editor'; hostId: string; path: string; content: string; readOnly?: boolean }
-  | { type: 'ini_editor'; hostId: string; path: string; blocks: SystemdUnitBlock[]; raw: string }
+  | {
+      type: 'config_editor';
+      hostId: string;
+      path: string;
+      itemId?: string;
+      readOnly?: boolean;
+      initialRawReadOnly?: string;
+    }
   | { type: 'wb_edit'; item: WorkbenchItem }
-  | { type: 'logs'; title: string; content: string }
+  | {
+      type: 'logs';
+      title: string;
+      content: string;
+      onRefresh?: (lines: number) => Promise<string>;
+      onFetchRange?: (startLine: number, endLine: number) => Promise<FileLogChunk>;
+    }
   | { type: 'systemd_blocks'; unit: string; blocks: SystemdUnitBlock[] }
   | { type: 'git_creds' }
   | { type: 'bind_git'; hostId: string };
@@ -82,9 +95,10 @@ export const App: React.FC = () => {
   const [termCwd, setTermCwd] = useState('/');
   const [termNonce, setTermNonce] = useState(0);
 
-  // Palette, Modal, Toast
+  // Palette, Modal, Confirm, Toast
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
+  const [confirmSpec, setConfirmSpec] = useState<ConfirmActionSpec | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | null>(null);
 
@@ -193,6 +207,17 @@ export const App: React.FC = () => {
     return () => offs.forEach((off) => off());
   }, [showToast]);
 
+  // Low-frequency background patrol every 5 minutes while unlocked
+  // (anomalies automatically trigger rapid multi-attempt confirmation on the backend).
+  useEffect(() => {
+    if (vaultState !== 'unlocked') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      api.refreshAllStatus().catch(() => {});
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [vaultState]);
+
   // Throttled user activity touch for 15-min auto-lock
   useEffect(() => {
     let last = 0;
@@ -269,6 +294,32 @@ export const App: React.FC = () => {
     }
   };
 
+  const getHostLabel = useCallback(
+    (hostId: string) => {
+      const h = hosts.find((x) => x.id === hostId);
+      return h ? `${h.name} (${h.host})` : hostId;
+    },
+    [hosts],
+  );
+
+  const describeWorkbenchCommand = (item: WorkbenchItem, action: string): string => {
+    if (item.kind === 'systemd') return `systemctl ${action} ${item.target}`;
+    if (item.kind === 'pm2') return `pm2 ${action} ${item.target}`;
+    if (item.kind === 'nginx' && action === 'reload') return 'nginx -t && nginx -s reload';
+    if (item.kind === 'custom' && item.customCmds) {
+      if (action === 'start') return item.customCmds.startCmd || '（未配置启动命令）';
+      if (action === 'stop') return item.customCmds.stopCmd || '（未配置停止命令）';
+      if (action === 'restart') {
+        return (
+          item.customCmds.restartCmd ||
+          [item.customCmds.stopCmd, item.customCmds.startCmd].filter(Boolean).join('; ') ||
+          '（未配置重启命令）'
+        );
+      }
+    }
+    return `${item.kind} ${action} ${item.target}`;
+  };
+
   const handleWorkbenchAction = async (item: WorkbenchItem, action: string) => {
     if (action === 'edit' && item.kind === 'nginx') {
       setHostInitNginx(item.target);
@@ -279,31 +330,90 @@ export const App: React.FC = () => {
       selectHost(item.hostId, 'git');
       return;
     }
-    try {
-      if (action === 'log') {
-        let logText = '';
+    if (action === 'log') {
+      const fetchLogs = async (lines: number) => {
         if (item.kind === 'systemd') {
-          logText = await api.tailSystemdLog(item.hostId, item.target, 120);
-        } else if (item.kind === 'pm2') {
-          logText = await api.tailPm2Log(item.hostId, item.target, 120);
-        } else {
-          logText = await api.runWorkbenchAction(item.id, 'log');
+          return api.tailSystemdLog(item.hostId, item.target, lines);
         }
-        setModal({ type: 'logs', title: `${item.title} 日志`, content: logText });
-        return;
-      }
-      await api.runWorkbenchAction(item.id, action);
-      const verbs: Record<string, string> = {
-        start: '已启动',
-        stop: '已停止',
-        restart: '已重启',
-        reload: '已校验并重载',
+        if (item.kind === 'pm2') {
+          return api.tailPm2Log(item.hostId, item.target, lines);
+        }
+        if (item.kind === 'custom' && item.customCmds?.logPath) {
+          return api.tailFile(item.hostId, item.customCmds.logPath, lines);
+        }
+        return api.runWorkbenchAction(item.id, 'log');
       };
-      showToast(`${verbs[action] || '已执行'} ${item.title}`);
-      api.refreshAllStatus().catch(() => {});
-    } catch (err: any) {
-      showToast(`操作失败：${err?.message || err}`);
+      const fetchRange =
+        item.kind === 'custom' && item.customCmds?.logPath
+          ? (startLine: number, endLine: number) =>
+              api.readFileLineRange(item.hostId, item.customCmds!.logPath, startLine, endLine)
+          : undefined;
+      try {
+        const logText = await fetchLogs(120);
+        setModal({
+          type: 'logs',
+          title: `${item.title} 日志`,
+          content: logText,
+          onRefresh: fetchLogs,
+          onFetchRange: fetchRange,
+        });
+      } catch (err: any) {
+        showToast(`读取日志失败：${err?.message || err}`);
+      }
+      return;
     }
+
+    const actionLabels: Record<string, { title: string; verb: string; risk: 'danger' | 'warning'; desc: string }> = {
+      stop: {
+        title: `确认停止「${item.title}」？`,
+        verb: '已停止',
+        risk: 'danger',
+        desc: '停止服务可能导致线上业务中断，请确认目标主机与服务无误。',
+      },
+      restart: {
+        title: `确认重启「${item.title}」？`,
+        verb: '已重启',
+        risk: 'warning',
+        desc: '重启期间服务可能会短暂不可用，请确认后执行。',
+      },
+      reload: {
+        title: `确认重载「${item.title}」？`,
+        verb: '已校验并重载',
+        risk: 'warning',
+        desc: '将重新加载服务配置使其生效，请确认后执行。',
+      },
+      start: {
+        title: `确认启动「${item.title}」？`,
+        verb: '已启动',
+        risk: 'warning',
+        desc: '将在目标主机启动该服务。',
+      },
+    };
+    const meta = actionLabels[action] || {
+      title: `确认执行「${action}」？`,
+      verb: '已执行',
+      risk: 'warning' as const,
+      desc: '将在目标主机执行该服务操作。',
+    };
+
+    setConfirmSpec({
+      title: meta.title,
+      description: meta.desc,
+      risk: meta.risk,
+      hostLabel: getHostLabel(item.hostId),
+      targetLabel: item.title,
+      commandPreview: describeWorkbenchCommand(item, action),
+      confirmLabel: action === 'stop' ? '确认停止' : action === 'restart' ? '确认重启' : action === 'reload' ? '确认重载' : '确认启动',
+      onConfirm: async () => {
+        try {
+          await api.runWorkbenchAction(item.id, action);
+          showToast(`${meta.verb} ${item.title}`);
+          api.refreshAllStatus().catch(() => {});
+        } catch (err: any) {
+          showToast(`操作失败：${err?.message || err}`);
+        }
+      },
+    });
   };
 
   const activeHost = hosts.find((h) => h.id === activeHostId) || hosts[0];
@@ -489,46 +599,37 @@ export const App: React.FC = () => {
               netStatus={netStatus}
               onSelectGroup={setActiveGroupId}
               onNewGroup={() => setModal({ type: 'new_group' })}
-              onDeleteGroup={async (gid) => {
-                await api.deleteGroup(gid);
-                setGroups(await api.listGroups());
-                setWorkbench(await api.listWorkbench());
-                setActiveGroupId('all');
-                showToast('分组已删除，服务保留在「全部」中');
+              onDeleteGroup={(gid) => {
+                const grp = groups.find((g) => g.id === gid);
+                setConfirmSpec({
+                  title: `确认删除分组「${grp?.name || gid}」？`,
+                  description: '删除分组不会停止远程服务，组内卡片将保留在「全部」视图中。',
+                  risk: 'danger',
+                  targetLabel: grp?.name || gid,
+                  confirmLabel: '确认删除分组',
+                  onConfirm: async () => {
+                    await api.deleteGroup(gid);
+                    setGroups(await api.listGroups());
+                    setWorkbench(await api.listWorkbench());
+                    setActiveGroupId('all');
+                    showToast('分组已删除，服务保留在「全部」中');
+                  },
+                });
               }}
               onAddHost={() => setModal({ type: 'host', host: null })}
               onAddService={() => setModal({ type: 'wizard' })}
               onSelectHost={(hid, t) => selectHost(hid, (t as HostTab) || 'files')}
               onWorkbenchAction={handleWorkbenchAction}
               onEditItem={(item) => setModal({ type: 'wb_edit', item })}
-              onOpenConfig={async (item) => {
+              onOpenConfig={(item) => {
                 if (!item.configPath) return;
-                try {
-                  if (item.configPath.toLowerCase().endsWith('.ini')) {
-                    const [blocks, raw] = await Promise.all([
-                      api.parseINIConfig(item.hostId, item.configPath),
-                      api.readTextFile(item.hostId, item.configPath),
-                    ]);
-                    setModal({
-                      type: 'ini_editor',
-                      hostId: item.hostId,
-                      path: item.configPath,
-                      blocks,
-                      raw,
-                    });
-                  } else {
-                    const content = await api.readTextFile(item.hostId, item.configPath);
-                    setModal({
-                      type: 'file_editor',
-                      hostId: item.hostId,
-                      path: item.configPath,
-                      content,
-                      readOnly: false,
-                    });
-                  }
-                } catch (err: any) {
-                  showToast(`读取配置失败：${err?.message || err}`);
-                }
+                setModal({
+                  type: 'config_editor',
+                  hostId: item.hostId,
+                  path: item.configPath,
+                  itemId: item.id,
+                  readOnly: false,
+                });
               }}
               onOpenWebURL={async (url) => {
                 try {
@@ -537,19 +638,50 @@ export const App: React.FC = () => {
                   showToast(String(err?.message || err));
                 }
               }}
-              onRunQuickAction={async (item, actionId, label) => {
-                showToast(`正在执行「${label}」…`);
-                try {
-                  const out = await api.runWorkbenchQuickAction(item.id, actionId);
-                  setModal({ type: 'logs', title: `${item.title} · ${label}`, content: out || '（执行完成，无标准输出）' });
-                } catch (err: any) {
-                  setModal({ type: 'logs', title: `${item.title} · ${label}（失败）`, content: String(err?.message || err) });
-                }
+              onRunQuickAction={(item, actionId, label) => {
+                const qa = (item.quickActions || []).find((q) => q.id === actionId);
+                setConfirmSpec({
+                  title: `确认执行快捷动作「${label}」？`,
+                  description: '该命令将在远程主机的服务工作目录下直接执行。',
+                  risk: 'warning',
+                  hostLabel: getHostLabel(item.hostId),
+                  targetLabel: item.title,
+                  commandPreview: qa?.cmd || label,
+                  confirmLabel: '确认执行',
+                  onConfirm: async () => {
+                    showToast(`正在执行「${label}」…`);
+                    try {
+                      const out = await api.runWorkbenchQuickAction(item.id, actionId);
+                      setModal({
+                        type: 'logs',
+                        title: `${item.title} · ${label}`,
+                        content: out || '（执行完成，无标准输出）',
+                      });
+                    } catch (err: any) {
+                      setModal({
+                        type: 'logs',
+                        title: `${item.title} · ${label}（失败）`,
+                        content: String(err?.message || err),
+                      });
+                    }
+                  },
+                });
               }}
-              onRemoveItem={async (id) => {
-                await api.removeWorkbenchItem(id);
-                setWorkbench(await api.listWorkbench());
-                showToast('已从工作台移除');
+              onRemoveItem={(id) => {
+                const item = workbench.find((w) => w.id === id);
+                setConfirmSpec({
+                  title: `从工作台移除「${item?.title || id}」？`,
+                  description: '仅移除工作台卡片，不会影响服务器上运行中的服务。',
+                  risk: 'warning',
+                  hostLabel: item ? getHostLabel(item.hostId) : undefined,
+                  targetLabel: item?.title || id,
+                  confirmLabel: '确认移除',
+                  onConfirm: async () => {
+                    await api.removeWorkbenchItem(id);
+                    setWorkbench(await api.listWorkbench());
+                    showToast('已从工作台移除');
+                  },
+                });
               }}
               onJumpDir={jumpToHostDir}
               onOpenTerminal={openContextualTerminal}
@@ -602,6 +734,11 @@ export const App: React.FC = () => {
                     if (ctx.configPath) configPath = ctx.configPath;
                     if (ctx.suggestedActions?.length) quickActions = ctx.suggestedActions;
                   } catch {}
+                } else if (kind === 'pm2' && realWorkdir && realWorkdir !== '/') {
+                  try {
+                    const dirScan = await api.scanDirScripts(activeHost.id, realWorkdir);
+                    if (dirScan.configs?.length) configPath = dirScan.configs[0].path;
+                  } catch {}
                 }
 
                 await api.saveWorkbenchItem({
@@ -627,15 +764,24 @@ export const App: React.FC = () => {
                 );
               }}
               onOpenFileEditor={(hostId, path, content, readOnly) =>
-                setModal({ type: 'file_editor', hostId, path, content, readOnly })
+                setModal({
+                  type: 'config_editor',
+                  hostId,
+                  path,
+                  readOnly,
+                  initialRawReadOnly: readOnly ? content : undefined,
+                })
               }
-              onOpenLogModal={(title, content) => setModal({ type: 'logs', title, content })}
+              onOpenLogModal={(title, content, onRefresh, onFetchRange) =>
+                setModal({ type: 'logs', title, content, onRefresh, onFetchRange })
+              }
               onOpenSystemdBlocks={(unit, blocks) =>
                 setModal({ type: 'systemd_blocks', unit, blocks })
               }
               onOpenGitCreds={() => setModal({ type: 'git_creds' })}
               onOpenBindGit={() => setModal({ type: 'bind_git', hostId: activeHost.id })}
               onOpenNewFolder={(cwd, onDone) => setModal({ type: 'new_folder', cwd, onDone })}
+              onRequestConfirm={setConfirmSpec}
               onToast={showToast}
             />
           )}
@@ -722,14 +868,24 @@ export const App: React.FC = () => {
             setModal(null);
             selectHost(saved.id, 'files');
           }}
-          onDelete={async (id) => {
-            await api.deleteHost(id);
-            const list = await api.listHosts();
-            setHosts(list);
-            setWorkbench(await api.listWorkbench());
-            setModal(null);
-            setView('workbench');
-            showToast('已删除主机');
+          onDelete={(id) => {
+            const h = hosts.find((x) => x.id === id);
+            setConfirmSpec({
+              title: `确认删除主机「${h?.name || id}」？`,
+              description: '将删除该主机配置、本地加密凭据以及绑定在此主机上的工作台卡片与 Git 仓库记录。',
+              risk: 'danger',
+              hostLabel: h ? `${h.name} (${h.host})` : id,
+              confirmLabel: '确认删除主机',
+              onConfirm: async () => {
+                await api.deleteHost(id);
+                const list = await api.listHosts();
+                setHosts(list);
+                setWorkbench(await api.listWorkbench());
+                setModal(null);
+                setView('workbench');
+                showToast('已删除主机');
+              },
+            });
           }}
           onToast={showToast}
         />
@@ -788,26 +944,18 @@ export const App: React.FC = () => {
         />
       )}
 
-      {modal?.type === 'file_editor' && (
-        <FileEditorModal
+      {modal?.type === 'config_editor' && (
+        <ConfigEditorModal
           hostId={modal.hostId}
+          hostLabel={getHostLabel(modal.hostId)}
           filePath={modal.path}
-          initialContent={modal.content}
+          itemId={modal.itemId}
           readOnly={modal.readOnly}
+          initialRawReadOnly={modal.initialRawReadOnly}
           onClose={() => setModal(null)}
-          onSaved={() => setModal(null)}
-          onToast={showToast}
-        />
-      )}
-
-      {modal?.type === 'ini_editor' && (
-        <IniConfigEditorModal
-          hostId={modal.hostId}
-          filePath={modal.path}
-          initialBlocks={modal.blocks}
-          initialRaw={modal.raw}
-          onClose={() => setModal(null)}
-          onSaved={() => setModal(null)}
+          onApplied={() => {
+            api.refreshAllStatus().catch(() => {});
+          }}
           onToast={showToast}
         />
       )}
@@ -830,6 +978,9 @@ export const App: React.FC = () => {
         <LogViewerModal
           title={modal.title}
           content={modal.content}
+          onRefresh={modal.onRefresh}
+          onFetchRange={modal.onFetchRange}
+          onToast={showToast}
           onClose={() => setModal(null)}
         />
       )}
@@ -847,6 +998,16 @@ export const App: React.FC = () => {
           creds={gitCreds}
           onClose={() => setModal(null)}
           onChanged={async () => setGitCreds(await api.listGitCreds())}
+          onRequestDelete={(cred, doDelete) =>
+            setConfirmSpec({
+              title: `确认删除 Git 凭据「${cred.label}」？`,
+              description: '删除后依赖该凭据的仓库将无法使用此方式拉取代码。',
+              risk: 'danger',
+              targetLabel: cred.label,
+              confirmLabel: '确认删除凭据',
+              onConfirm: doDelete,
+            })
+          }
           onToast={showToast}
         />
       )}
@@ -875,6 +1036,11 @@ export const App: React.FC = () => {
             setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
           }}
         />
+      )}
+
+      {/* Global Dangerous Action Confirmation Modal */}
+      {confirmSpec && (
+        <ConfirmActionModal spec={confirmSpec} onClose={() => setConfirmSpec(null)} />
       )}
 
       {/* Floating Bottom Toast */}

@@ -1,0 +1,822 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"path"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"sshpanel/internal/agentvault"
+	"sshpanel/internal/netdial"
+	"sshpanel/internal/services"
+	"sshpanel/internal/sshpool"
+	"sshpanel/internal/store"
+	"sshpanel/internal/vault"
+)
+
+type HostSecretInput struct {
+	Password      string `json:"password,omitempty"`
+	PrivateKeyPEM string `json:"privateKeyPem,omitempty"`
+	Passphrase    string `json:"passphrase,omitempty"`
+}
+
+type GitCredSecretInput struct {
+	PrivateKeyPEM string `json:"privateKeyPem,omitempty"`
+	Passphrase    string `json:"passphrase,omitempty"`
+	Token         string `json:"token,omitempty"`
+}
+
+type App struct {
+	ctx            context.Context
+	store          *store.Store
+	vault          *vault.Vault
+	pool           *sshpool.Pool
+	agentSrv       *agentvault.Server
+	refreshing     atomic.Bool
+	refreshPending atomic.Bool
+}
+
+func NewApp() *App {
+	return &App{}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+
+	st, err := store.NewStore("")
+	if err != nil {
+		panic(err)
+	}
+	a.store = st
+	settings := st.GetSettings()
+
+	v := vault.NewVault(st.DataDir(), settings.AutoLockMinutes)
+	st.BindSecureBackend(v)
+	a.vault = v
+	a.pool = sshpool.NewPool(st, v)
+
+	v.OnLock(func(reason string) {
+		st.ClearSensitiveInMemory()
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "vault:locked", reason)
+		}
+	})
+
+	srv, err := agentvault.NewServer("", st, v, a.pool)
+	if err == nil {
+		srv.SetOnLog(func(entry agentvault.AgentLog) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "agent:log", entry)
+			}
+		})
+		srv.SetApprovalHandlers(
+			func(req agentvault.ApprovalRequest) {
+				if a.ctx != nil {
+					wailsRuntime.EventsEmit(a.ctx, "agent:approval:request", req)
+					wailsRuntime.WindowUnminimise(a.ctx)
+					wailsRuntime.WindowShow(a.ctx)
+				}
+			},
+			func(id string) {
+				if a.ctx != nil {
+					wailsRuntime.EventsEmit(a.ctx, "agent:approval:resolved", id)
+				}
+			},
+			func(hostIDs []string) {
+				if a.ctx != nil {
+					wailsRuntime.EventsEmit(a.ctx, "agent:approvals:changed", hostIDs)
+				}
+			},
+		)
+		_ = srv.Start()
+		a.agentSrv = srv
+	}
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	if a.agentSrv != nil {
+		a.agentSrv.Stop()
+	}
+	if a.pool != nil {
+		a.pool.CloseAll()
+	}
+	if a.vault != nil {
+		a.vault.Close()
+	}
+}
+
+// --- Vault & Local Net ---
+
+func (a *App) GetVaultState() string {
+	return a.vault.State()
+}
+
+func (a *App) InitVault(masterPwd string) error {
+	b := []byte(masterPwd)
+	defer clear(b)
+	if err := a.vault.Init(b); err != nil {
+		return err
+	}
+	if err := a.store.SyncOnUnlock(); err != nil {
+		a.vault.Lock("sync_error")
+		return err
+	}
+	a.vault.SetAutoLockMinutes(a.store.GetSettings().AutoLockMinutes)
+	return nil
+}
+
+func (a *App) UnlockVault(masterPwd string) error {
+	b := []byte(masterPwd)
+	defer clear(b)
+	if err := a.vault.Unlock(b); err != nil {
+		return err
+	}
+	if err := a.store.SyncOnUnlock(); err != nil {
+		a.vault.Lock("sync_error")
+		return err
+	}
+	a.vault.SetAutoLockMinutes(a.store.GetSettings().AutoLockMinutes)
+	return nil
+}
+
+func (a *App) LockVault() {
+	a.vault.Lock("manual")
+}
+
+func (a *App) ChangeMasterPassword(oldPwd, newPwd string) error {
+	ob, nb := []byte(oldPwd), []byte(newPwd)
+	defer clear(ob)
+	defer clear(nb)
+	return a.vault.ChangeMasterPassword(ob, nb)
+}
+
+func (a *App) TouchActivity() {
+	a.vault.TouchActivity()
+}
+
+func (a *App) GetLocalNetStatus() netdial.LocalNetStatus {
+	return netdial.DetectLocalNetStatus()
+}
+
+func (a *App) GetSettings() store.Settings {
+	return a.store.GetSettings()
+}
+
+func (a *App) SaveSettings(cfg store.Settings) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	if err := a.store.SaveSettings(cfg); err != nil {
+		return err
+	}
+	a.vault.SetAutoLockMinutes(cfg.AutoLockMinutes)
+	return nil
+}
+
+// --- Git Credentials ---
+
+func (a *App) ListGitCreds() []store.GitCredMeta {
+	return a.store.ListGitCredMetas()
+}
+
+func (a *App) SaveGitCred(meta store.GitCredMeta, secInput GitCredSecretInput) (store.GitCredMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.GitCredMeta{}, err
+	}
+	saved, err := a.store.SaveGitCredMeta(meta)
+	if err != nil {
+		return store.GitCredMeta{}, err
+	}
+	if secInput.PrivateKeyPEM != "" || secInput.Token != "" {
+		gs := &vault.GitSecret{
+			ID:            saved.ID,
+			Kind:          saved.Kind,
+			PrivateKeyPEM: []byte(secInput.PrivateKeyPEM),
+			Passphrase:    []byte(secInput.Passphrase),
+			Token:         []byte(secInput.Token),
+			Username:      saved.Username,
+		}
+		defer gs.Zero()
+		if err := a.vault.SetGitSecret(gs); err != nil {
+			return store.GitCredMeta{}, err
+		}
+	}
+	return saved, nil
+}
+
+func (a *App) DeleteGitCred(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	_ = a.vault.DeleteGitSecret(id)
+	return a.store.DeleteGitCredMeta(id)
+}
+
+// --- Hosts, Groups, Workbench ---
+
+func (a *App) ListHosts() []store.HostMeta {
+	return a.store.ListHosts()
+}
+
+func (a *App) TestAndFetchHostKey(meta store.HostMeta, secInput HostSecretInput) (sshpool.TestConnectResult, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return sshpool.TestConnectResult{}, err
+	}
+	var sec *vault.HostSecret
+	if secInput.Password == "" && secInput.PrivateKeyPEM == "" && meta.ID != "" {
+		var err error
+		sec, err = a.vault.GetHostSecretCopy(meta.ID)
+		if err != nil {
+			return sshpool.TestConnectResult{}, err
+		}
+	} else {
+		sec = &vault.HostSecret{
+			Password:      []byte(secInput.Password),
+			PrivateKeyPEM: []byte(secInput.PrivateKeyPEM),
+			Passphrase:    []byte(secInput.Passphrase),
+		}
+	}
+	defer sec.Zero()
+
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.pool.TestAndFetchHostKey(ctx, meta, sec)
+}
+
+func (a *App) SaveHost(meta store.HostMeta, secInput HostSecretInput) (store.HostMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostMeta{}, err
+	}
+	saved, err := a.store.SaveHost(meta)
+	if err != nil {
+		return store.HostMeta{}, err
+	}
+	if secInput.Password != "" || secInput.PrivateKeyPEM != "" {
+		hs := &vault.HostSecret{
+			Password:      []byte(secInput.Password),
+			PrivateKeyPEM: []byte(secInput.PrivateKeyPEM),
+			Passphrase:    []byte(secInput.Passphrase),
+		}
+		defer hs.Zero()
+		if err := a.vault.SetHostSecret(saved.ID, hs); err != nil {
+			return store.HostMeta{}, err
+		}
+	}
+	// Reset existing pooled connection so updated host config/TUN/auth takes effect immediately
+	a.pool.CloseHost(saved.ID)
+	return saved, nil
+}
+
+func (a *App) DeleteHost(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	a.pool.CloseHost(id)
+	_ = a.vault.DeleteHostSecret(id)
+	return a.store.DeleteHost(id)
+}
+
+func (a *App) ToggleHostBypassTun(id string) (store.HostMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostMeta{}, err
+	}
+	meta, ok := a.store.GetHost(id)
+	if !ok {
+		return store.HostMeta{}, errors.New("主机不存在")
+	}
+	meta.BypassTun = !meta.BypassTun
+	saved, err := a.store.SaveHost(meta)
+	if err != nil {
+		return store.HostMeta{}, err
+	}
+	a.pool.CloseHost(id)
+	return saved, nil
+}
+
+func (a *App) UpdateHostBookmarks(hostID string, bookmarks []string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	return a.store.UpdateHostBookmarks(hostID, bookmarks)
+}
+
+func (a *App) UpdateHostNginxDir(hostID, nginxDir string) (store.HostMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostMeta{}, err
+	}
+	return a.store.UpdateHostNginxDir(hostID, strings.TrimSpace(nginxDir))
+}
+
+func (a *App) OpenExternalURL(rawURL string) error {
+	u := strings.TrimSpace(rawURL)
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return errors.New("仅支持 http:// 或 https:// 网址")
+	}
+	if a.ctx != nil {
+		wailsRuntime.BrowserOpenURL(a.ctx, u)
+	}
+	return nil
+}
+
+func (a *App) CollectHostMetrics(hostID string) sshpool.HostMetrics {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return sshpool.HostMetrics{HostID: hostID, Error: err.Error()}
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
+	defer cancel()
+	m := a.pool.CollectMetrics(ctx, hostID)
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "host:metrics", m)
+	}
+	return m
+}
+
+func (a *App) ListGroups() []store.ServiceGroup {
+	return a.store.ListGroups()
+}
+
+func (a *App) SaveGroup(g store.ServiceGroup) (store.ServiceGroup, error) {
+	return a.store.SaveGroup(g)
+}
+
+func (a *App) DeleteGroup(id string) error {
+	return a.store.DeleteGroup(id)
+}
+
+func (a *App) ListWorkbench() []store.WorkbenchItem {
+	return a.store.ListWorkbench()
+}
+
+func (a *App) SaveWorkbenchItem(item store.WorkbenchItem) (store.WorkbenchItem, error) {
+	return a.store.SaveWorkbenchItem(item)
+}
+
+func (a *App) RemoveWorkbenchItem(id string) error {
+	return a.store.RemoveWorkbenchItem(id)
+}
+
+func (a *App) RefreshAllStatus() {
+	if a.vault.RequireUnlocked() != nil {
+		return
+	}
+	if !a.refreshing.CompareAndSwap(false, true) {
+		a.refreshPending.Store(true)
+		return
+	}
+	go func() {
+		defer func() {
+			a.refreshing.Store(false)
+			if a.refreshPending.Swap(false) {
+				a.RefreshAllStatus()
+			}
+		}()
+		ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+		defer cancel()
+		services.RefreshAllStatus(ctx, a.store, a.pool,
+			func(m sshpool.HostMetrics) {
+				if a.ctx != nil {
+					wailsRuntime.EventsEmit(a.ctx, "host:metrics", m)
+				}
+			},
+			func(st services.WorkbenchLiveStatus) {
+				if a.ctx != nil {
+					wailsRuntime.EventsEmit(a.ctx, "workbench:status", st)
+				}
+			},
+		)
+	}()
+}
+
+func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	var item *store.WorkbenchItem
+	for _, w := range a.store.ListWorkbench() {
+		if w.ID == itemID {
+			cp := w
+			item = &cp
+			break
+		}
+	}
+	if item == nil {
+		return "", errors.New("未找到该工作台项")
+	}
+
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+
+	switch item.Kind {
+	case "systemd":
+		return services.ControlSystemd(ctx, a.pool, item.HostID, item.Target, action)
+	case "pm2":
+		return services.ControlPm2(ctx, a.pool, item.HostID, item.Target, action)
+	case "nginx":
+		if action == "reload" {
+			ok, out := services.TestNginx(ctx, a.pool, item.HostID)
+			if !ok {
+				return out, errors.New("nginx -t 语法校验失败: " + out)
+			}
+			return services.ReloadNginx(ctx, a.pool, item.HostID)
+		}
+		return "", nil
+	case "custom":
+		if item.CustomCmds == nil {
+			return "", errors.New("未配置自定义执行命令")
+		}
+		var cmd string
+		switch action {
+		case "start":
+			cmd = item.CustomCmds.StartCmd
+		case "stop":
+			cmd = item.CustomCmds.StopCmd
+		case "restart":
+			cmd = item.CustomCmds.RestartCmd
+			if cmd == "" {
+				cmd = item.CustomCmds.StopCmd + "; " + item.CustomCmds.StartCmd
+			}
+		case "log":
+			if item.CustomCmds.LogPath == "" {
+				return "", errors.New("未配置日志文件路径")
+			}
+			return a.pool.TailFile(ctx, item.HostID, item.CustomCmds.LogPath, 150)
+		}
+		if strings.TrimSpace(cmd) == "" {
+			return "", errors.New("对应命令为空")
+		}
+		return a.pool.Exec(ctx, item.HostID, item.Workdir, cmd+" 2>&1")
+	}
+	return "", errors.New("不支持的操作类型")
+}
+
+func (a *App) RunWorkbenchQuickAction(itemID, actionID string) (string, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	for _, w := range a.store.ListWorkbench() {
+		if w.ID == itemID {
+			for _, qa := range w.QuickActions {
+				if qa.ID == actionID {
+					ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
+					defer cancel()
+					return a.pool.Exec(ctx, w.HostID, w.Workdir, qa.Cmd+" 2>&1")
+				}
+			}
+			return "", errors.New("未找到该快捷动作")
+		}
+	}
+	return "", errors.New("未找到该工作台卡片")
+}
+
+// --- SFTP ---
+
+func (a *App) ListDir(hostID, dirPath string) ([]sshpool.FileEntry, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return a.pool.ListDir(ctx, hostID, dirPath)
+}
+
+func (a *App) ReadTextFile(hostID, remotePath string) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return a.pool.ReadTextFile(ctx, hostID, remotePath)
+}
+
+func (a *App) TailFile(hostID, remotePath string, lines int) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return a.pool.TailFile(ctx, hostID, remotePath, lines)
+}
+
+func (a *App) WriteTextFile(hostID, remotePath, content string) error {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return a.pool.WriteTextFile(ctx, hostID, remotePath, content)
+}
+
+func (a *App) Mkdir(hostID, remotePath string) error {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return a.pool.Mkdir(ctx, hostID, remotePath)
+}
+
+func (a *App) DeletePath(hostID, remotePath string) error {
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	return a.pool.DeletePath(ctx, hostID, remotePath)
+}
+
+func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return 0, err
+	}
+	files, err := wailsRuntime.OpenMultipleFilesDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "选择要上传到 " + remoteDir + " 的文件",
+	})
+	if err != nil || len(files) == 0 {
+		return 0, err
+	}
+	for _, localPath := range files {
+		taskID := store.NewID("up")
+		if err := a.pool.UploadFile(a.ctx, hostID, taskID, localPath, remoteDir, func(p sshpool.TransferProgress) {
+			wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return len(files), nil
+}
+
+func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
+		Title:           "保存远程文件到本地",
+		DefaultFilename: path.Base(remotePath),
+	})
+	if err != nil || localPath == "" {
+		return "", err
+	}
+	taskID := store.NewID("dl")
+	if err := a.pool.DownloadFile(a.ctx, hostID, taskID, remotePath, localPath, func(p sshpool.TransferProgress) {
+		wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
+	}); err != nil {
+		return "", err
+	}
+	return localPath, nil
+}
+
+// --- Systemd / PM2 / Nginx / Git / Discover ---
+
+func (a *App) ListSystemd(hostID string) ([]services.SystemdUnit, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ListSystemd(ctx, a.pool, hostID)
+}
+
+func (a *App) ControlSystemd(hostID, unit, action string) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	return services.ControlSystemd(ctx, a.pool, hostID, unit, action)
+}
+
+func (a *App) GetSystemdUnitBlocks(hostID, unit string) ([]services.SystemdUnitBlock, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return services.GetSystemdUnitBlocks(ctx, a.pool, hostID, unit)
+}
+
+func (a *App) InspectSystemdContext(hostID, unit string) services.SystemdContext {
+	meta, _ := a.store.GetHost(hostID)
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return services.InspectSystemdContext(ctx, a.pool, hostID, meta.Host, unit)
+}
+
+func (a *App) ParseINIConfig(hostID, filePath string) ([]services.SystemdUnitBlock, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	raw, err := a.pool.ReadTextFile(ctx, hostID, filePath)
+	if err != nil {
+		return nil, err
+	}
+	return services.ParseINISections(raw), nil
+}
+
+func (a *App) SaveINIConfig(hostID, filePath string, blocks []services.SystemdUnitBlock) error {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	compiled := services.CompileINISections(blocks)
+	return a.pool.WriteTextFile(ctx, hostID, filePath, compiled)
+}
+
+func (a *App) TailSystemdLog(hostID, unit string, lines int) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.TailSystemdLog(ctx, a.pool, hostID, unit, lines)
+}
+
+func (a *App) ListPm2(hostID string) ([]services.Pm2Process, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ListPm2(ctx, a.pool, hostID)
+}
+
+func (a *App) ControlPm2(hostID, name, action string) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	return services.ControlPm2(ctx, a.pool, hostID, name, action)
+}
+
+func (a *App) TailPm2Log(hostID, name string, lines int) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.TailPm2Log(ctx, a.pool, hostID, name, lines)
+}
+
+func (a *App) ListNginxConfs(hostID, dir string) ([]services.NginxConfSummary, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ListNginxConfs(ctx, a.pool, hostID, dir)
+}
+
+func (a *App) DetectNginxDirs(hostID string) []string {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return services.DetectNginxDirs(ctx, a.pool, hostID)
+}
+
+func (a *App) ParseNginxConf(hostID, filePath string) (services.NginxDoc, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ParseRemoteNginxConf(ctx, a.pool, hostID, filePath)
+}
+
+func (a *App) CompileNginxPreview(doc services.NginxDoc) string {
+	return services.CompileNginxDoc(doc)
+}
+
+func (a *App) TestNginx(hostID string) services.NginxSaveResult {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	ok, out := services.TestNginx(ctx, a.pool, hostID)
+	return services.NginxSaveResult{OK: ok, Output: out}
+}
+
+func (a *App) SaveAndReloadNginx(hostID string, doc services.NginxDoc, doReload bool) (services.NginxSaveResult, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
+	defer cancel()
+	return services.SaveAndReloadNginx(ctx, a.pool, hostID, doc, doReload)
+}
+
+func (a *App) ListGitRepos(hostID string) []store.GitRepoBinding {
+	return a.store.ListGitRepos(hostID)
+}
+
+func (a *App) BindGitRepo(binding store.GitRepoBinding) (store.GitRepoBinding, error) {
+	return a.store.SaveGitRepo(binding)
+}
+
+func (a *App) DeleteGitRepo(id string) error {
+	return a.store.DeleteGitRepo(id)
+}
+
+func (a *App) InspectGitRepo(repoID string) (services.GitRepoStatus, error) {
+	binding, ok := a.store.GetGitRepo(repoID)
+	if !ok {
+		return services.GitRepoStatus{}, errors.New("仓库不存在")
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.InspectGitRepo(ctx, a.pool, binding), nil
+}
+
+func (a *App) PullGitRepo(repoID string, opts services.GitPullOptions) ([]services.GitPullStep, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
+	defer cancel()
+	return services.PullGitRepo(ctx, a.store, a.vault, a.pool, repoID, opts, func(step services.GitPullStep) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "git:pull:step", step)
+		}
+	})
+}
+
+func (a *App) DiscoverHostServices(hostID string) ([]services.DiscoveredItem, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+	defer cancel()
+	return services.DiscoverHostServices(ctx, a.store, a.pool, hostID)
+}
+
+func (a *App) ListCandidateDirs(hostID string) ([]services.CandidateDir, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ListCandidateDirs(ctx, a.store, a.pool, hostID)
+}
+
+func (a *App) ScanDirScripts(hostID, dir string) (services.DirScanResult, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ScanDirScripts(ctx, a.pool, hostID, dir)
+}
+
+// --- PTY Terminal ---
+
+func (a *App) OpenTerminal(hostID, cwd string, cols, rows int) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.pool.OpenTerminal(ctx, hostID, cwd, cols, rows,
+		func(id string, chunk []byte) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "terminal:output:"+id, base64.StdEncoding.EncodeToString(chunk))
+			}
+		},
+		func(id string) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "terminal:exit:"+id, true)
+			}
+		},
+	)
+}
+
+func (a *App) WriteTerminal(sessionID, dataBase64 string) error {
+	raw, err := base64.StdEncoding.DecodeString(dataBase64)
+	if err != nil {
+		return err
+	}
+	return a.pool.WriteTerminal(sessionID, raw)
+}
+
+func (a *App) ResizeTerminal(sessionID string, cols, rows int) error {
+	return a.pool.ResizeTerminal(sessionID, cols, rows)
+}
+
+func (a *App) CloseTerminal(sessionID string) {
+	a.pool.CloseTerminal(sessionID)
+}
+
+// --- AI Agent Vault ---
+
+func (a *App) SetAgentGlobal(enabled bool) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	cfg := a.store.GetSettings()
+	cfg.AgentGlobalEnabled = enabled
+	if err := a.store.SaveSettings(cfg); err != nil {
+		return err
+	}
+	if !enabled && a.agentSrv != nil {
+		a.agentSrv.RevokeAllApprovals("AI 鉴权总开关已关闭")
+	}
+	return nil
+}
+
+func (a *App) SetHostAllowAgent(hostID string, allow bool) (store.HostMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostMeta{}, err
+	}
+	meta, ok := a.store.GetHost(hostID)
+	if !ok {
+		return store.HostMeta{}, errors.New("主机不存在")
+	}
+	meta.AllowAgent = allow
+	saved, err := a.store.SaveHost(meta)
+	if err != nil {
+		return store.HostMeta{}, err
+	}
+	if !allow && a.agentSrv != nil {
+		a.agentSrv.RevokeHostApproval(hostID)
+	}
+	return saved, nil
+}
+
+func (a *App) GetApprovedAgentHostIDs() []string {
+	if a.agentSrv == nil {
+		return []string{}
+	}
+	return a.agentSrv.GetApprovedHostIDs()
+}
+
+func (a *App) GetPendingAgentApprovals() []agentvault.ApprovalRequest {
+	if a.agentSrv == nil {
+		return []agentvault.ApprovalRequest{}
+	}
+	return a.agentSrv.GetPendingApprovals()
+}
+
+func (a *App) ResolveAgentApproval(id string, approved bool) bool {
+	if a.agentSrv == nil {
+		return false
+	}
+	return a.agentSrv.ResolveApproval(id, approved)
+}
+
+func (a *App) RevokeAgentHostApproval(hostID string) {
+	if a.agentSrv != nil {
+		a.agentSrv.RevokeHostApproval(hostID)
+	}
+}
+
+func (a *App) GetAgentLogs() []agentvault.AgentLog {
+	if a.agentSrv == nil {
+		return []agentvault.AgentLog{}
+	}
+	return a.agentSrv.GetLogs()
+}
+
+func (a *App) SimulateAgentCheck(alias string) agentvault.AgentLog {
+	if a.agentSrv == nil {
+		return agentvault.AgentLog{Host: alias, OK: false, Mech: "服务未启动"}
+	}
+	return a.agentSrv.SimulateAgentCheck(alias)
+}
+
+func (a *App) InstallSpCliSymlink() (string, error) {
+	return agentvault.InstallSpSymlink()
+}

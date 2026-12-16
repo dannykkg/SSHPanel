@@ -1,0 +1,893 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { api, onEvent } from './api/backend';
+import type {
+  AgentApprovalRequest,
+  AgentLog,
+  GitCredMeta,
+  HostMeta,
+  HostMetrics,
+  LocalNetStatus,
+  ServiceGroup,
+  Settings,
+  SystemdUnitBlock,
+  TransferProgress,
+  VaultState,
+  WorkbenchItem,
+  WorkbenchLiveStatus,
+} from './types';
+import { Icon, Tile } from './components/Icons';
+import { VaultLockScreen } from './components/VaultLockScreen';
+import { TerminalDrawer } from './components/TerminalDrawer';
+import { CommandPalette } from './components/CommandPalette';
+import { AgentApprovalModal } from './components/AgentApprovalModal';
+import {
+  BindGitRepoModal,
+  FileEditorModal,
+  GitCredModal,
+  HostModal,
+  IniConfigEditorModal,
+  LogViewerModal,
+  PromptInputModal,
+  SmartServiceWizardModal,
+  SystemdBlocksModal,
+  WorkbenchEditModal,
+} from './components/Modals';
+import { WorkbenchView } from './views/WorkbenchView';
+import { HostDetailView, type HostTab } from './views/HostDetailView';
+import { AgentVaultView } from './views/AgentVaultView';
+
+type ModalState =
+  | null
+  | { type: 'host'; host?: HostMeta | null }
+  | { type: 'wizard' }
+  | { type: 'new_group' }
+  | { type: 'new_folder'; cwd: string; onDone: () => void }
+  | { type: 'file_editor'; hostId: string; path: string; content: string; readOnly?: boolean }
+  | { type: 'ini_editor'; hostId: string; path: string; blocks: SystemdUnitBlock[]; raw: string }
+  | { type: 'wb_edit'; item: WorkbenchItem }
+  | { type: 'logs'; title: string; content: string }
+  | { type: 'systemd_blocks'; unit: string; blocks: SystemdUnitBlock[] }
+  | { type: 'git_creds' }
+  | { type: 'bind_git'; hostId: string };
+
+export const App: React.FC = () => {
+  const [vaultState, setVaultState] = useState<VaultState>('locked');
+  const [view, setView] = useState<'workbench' | 'host' | 'agent'>('workbench');
+  const [activeHostId, setActiveHostId] = useState('');
+  const [activeHostTab, setActiveHostTab] = useState<HostTab>('files');
+  const [hostInitDir, setHostInitDir] = useState<string | undefined>(undefined);
+  const [hostInitNginx, setHostInitNginx] = useState<string | undefined>(undefined);
+  const [activeGroupId, setActiveGroupId] = useState('all');
+
+  const [netStatus, setNetStatus] = useState<LocalNetStatus | null>(null);
+  const [settings, setSettings] = useState<Settings>({
+    agentGlobalEnabled: false,
+    autoLockMinutes: 15,
+    theme: 'system',
+  });
+  const [hosts, setHosts] = useState<HostMeta[]>([]);
+  const [groups, setGroups] = useState<ServiceGroup[]>([]);
+  const [workbench, setWorkbench] = useState<WorkbenchItem[]>([]);
+  const [gitCreds, setGitCreds] = useState<GitCredMeta[]>([]);
+  const [agentLogs, setAgentLogs] = useState<AgentLog[]>([]);
+  const [approvedAgentHostIds, setApprovedAgentHostIds] = useState<string[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<AgentApprovalRequest[]>([]);
+
+  const [metricsMap, setMetricsMap] = useState<Record<string, HostMetrics>>({});
+  const [wbStatusMap, setWbStatusMap] = useState<Record<string, WorkbenchLiveStatus>>({});
+
+  // Terminal drawer state
+  const [termOpen, setTermOpen] = useState(false);
+  const [termHostId, setTermHostId] = useState('');
+  const [termCwd, setTermCwd] = useState('/');
+  const [termNonce, setTermNonce] = useState(0);
+
+  // Palette, Modal, Toast
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [modal, setModal] = useState<ModalState>(null);
+  const [toast, setToast] = useState('');
+  const toastTimer = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(''), 2800);
+  }, []);
+
+  const loadWorkspaceData = useCallback(async () => {
+    try {
+      const [hList, gList, wbList, gcList, cfg, aLogs, approvedIds, pendingList, net] = await Promise.all([
+        api.listHosts(),
+        api.listGroups(),
+        api.listWorkbench(),
+        api.listGitCreds(),
+        api.getSettings(),
+        api.getAgentLogs(),
+        api.getApprovedAgentHostIDs(),
+        api.getPendingAgentApprovals(),
+        api.getLocalNetStatus(),
+      ]);
+      setHosts(hList || []);
+      setGroups(gList || []);
+      setWorkbench(wbList || []);
+      setGitCreds(gcList || []);
+      if (cfg) {
+        setSettings(cfg);
+        document.documentElement.setAttribute('data-theme', cfg.theme || 'system');
+      }
+      setAgentLogs(aLogs || []);
+      setApprovedAgentHostIds(approvedIds || []);
+      setPendingApprovals(pendingList || []);
+      setNetStatus(net);
+      if (hList && hList.length > 0 && !activeHostId) {
+        setActiveHostId(hList[0].id);
+        setTermHostId(hList[0].id);
+      }
+      // Fire non-blocking background status probe
+      api.refreshAllStatus().catch(() => {});
+    } catch {}
+  }, [activeHostId]);
+
+  // Initial startup check
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', 'system');
+    api
+      .getVaultState()
+      .then((st) => {
+        setVaultState(st);
+        if (st === 'unlocked') {
+          loadWorkspaceData();
+        }
+      })
+      .catch(() => {});
+    api
+      .getLocalNetStatus()
+      .then(setNetStatus)
+      .catch(() => {});
+  }, []);
+
+  // Real-time Wails events
+  useEffect(() => {
+    const offs = [
+      onEvent<string>('vault:locked', () => {
+        setVaultState('locked');
+        setTermOpen(false);
+        setModal(null);
+        setPaletteOpen(false);
+        setPendingApprovals([]);
+        setApprovedAgentHostIds([]);
+      }),
+      onEvent<HostMetrics>('host:metrics', (m) => {
+        setMetricsMap((prev) => ({ ...prev, [m.hostId]: m }));
+        if (m.osName) {
+          setHosts((prev) =>
+            prev.map((h) => (h.id === m.hostId && h.osName !== m.osName ? { ...h, osName: m.osName! } : h)),
+          );
+        }
+      }),
+      onEvent<WorkbenchLiveStatus>('workbench:status', (st) => {
+        setWbStatusMap((prev) => ({ ...prev, [st.itemId]: st }));
+      }),
+      onEvent<TransferProgress>('sftp:progress', (p) => {
+        if (p.err) {
+          showToast(`${p.filename} 传输失败：${p.err}`);
+        } else if (p.done) {
+          showToast(`${p.direction === 'upload' ? '上传' : '下载'}完成：${p.filename}`);
+        } else {
+          showToast(`${p.direction === 'upload' ? '上传' : '下载'} ${p.filename} · ${p.pct}%`);
+        }
+      }),
+      onEvent<AgentLog>('agent:log', (entry) => {
+        setAgentLogs((prev) => [entry, ...prev].slice(0, 50));
+      }),
+      onEvent<AgentApprovalRequest>('agent:approval:request', (req) => {
+        setPendingApprovals((prev) => (prev.some((p) => p.id === req.id) ? prev : [...prev, req]));
+      }),
+      onEvent<string>('agent:approval:resolved', (id) => {
+        setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
+      }),
+      onEvent<string[]>('agent:approvals:changed', (ids) => {
+        setApprovedAgentHostIds(ids || []);
+      }),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [showToast]);
+
+  // Throttled user activity touch for 15-min auto-lock
+  useEffect(() => {
+    let last = 0;
+    const touch = () => {
+      const now = Date.now();
+      if (now - last > 30000) {
+        last = now;
+        api.touchActivity();
+      }
+    };
+    window.addEventListener('mousedown', touch);
+    window.addEventListener('keydown', touch);
+    return () => {
+      window.removeEventListener('mousedown', touch);
+      window.removeEventListener('keydown', touch);
+    };
+  }, []);
+
+  // Global keyboard shortcuts (Cmd+K, Ctrl+`, Escape)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (vaultState !== 'unlocked') return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((p) => !p);
+      } else if (e.ctrlKey && e.key === '`') {
+        e.preventDefault();
+        setTermOpen((p) => !p);
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        // Only Escape-close read-only viewers; protect editing forms from accidental dismissal
+        setModal((cur) => (cur && (cur.type === 'logs' || cur.type === 'systemd_blocks') ? null : cur));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [vaultState]);
+
+  const openContextualTerminal = (hostId?: string, cwd?: string) => {
+    const targetHost = hostId || activeHostId || hosts[0]?.id;
+    if (!targetHost) {
+      showToast('请先添加一台云主机');
+      return;
+    }
+    setTermHostId(targetHost);
+    setTermCwd(cwd || '/');
+    setTermOpen(true);
+    setTermNonce((n) => n + 1);
+  };
+
+  const selectHost = (hostId: string, tab: HostTab = 'files') => {
+    setActiveHostId(hostId);
+    setActiveHostTab(tab);
+    setView('host');
+  };
+
+  const jumpToHostDir = (hostId: string, dir: string) => {
+    setHostInitDir(dir);
+    selectHost(hostId, 'files');
+  };
+
+  const handleOpenWorkbenchItem = (item: WorkbenchItem) => {
+    if (item.kind === 'nginx') {
+      setHostInitNginx(item.target);
+      selectHost(item.hostId, 'nginx');
+    } else if (item.kind === 'git') {
+      selectHost(item.hostId, 'git');
+    } else if (item.kind === 'pm2') {
+      selectHost(item.hostId, 'pm2');
+    } else if (item.kind === 'systemd') {
+      selectHost(item.hostId, 'systemd');
+    } else {
+      jumpToHostDir(item.hostId, item.workdir || '/');
+    }
+  };
+
+  const handleWorkbenchAction = async (item: WorkbenchItem, action: string) => {
+    if (action === 'edit' && item.kind === 'nginx') {
+      setHostInitNginx(item.target);
+      selectHost(item.hostId, 'nginx');
+      return;
+    }
+    if (action === 'pull' && item.kind === 'git') {
+      selectHost(item.hostId, 'git');
+      return;
+    }
+    try {
+      if (action === 'log') {
+        let logText = '';
+        if (item.kind === 'systemd') {
+          logText = await api.tailSystemdLog(item.hostId, item.target, 120);
+        } else if (item.kind === 'pm2') {
+          logText = await api.tailPm2Log(item.hostId, item.target, 120);
+        } else {
+          logText = await api.runWorkbenchAction(item.id, 'log');
+        }
+        setModal({ type: 'logs', title: `${item.title} 日志`, content: logText });
+        return;
+      }
+      await api.runWorkbenchAction(item.id, action);
+      const verbs: Record<string, string> = {
+        start: '已启动',
+        stop: '已停止',
+        restart: '已重启',
+        reload: '已校验并重载',
+      };
+      showToast(`${verbs[action] || '已执行'} ${item.title}`);
+      api.refreshAllStatus().catch(() => {});
+    } catch (err: any) {
+      showToast(`操作失败：${err?.message || err}`);
+    }
+  };
+
+  const activeHost = hosts.find((h) => h.id === activeHostId) || hosts[0];
+  const physName = netStatus?.physIface || '物理网卡';
+
+  return (
+    <div className="h-screen w-screen overflow-hidden flex bg-[var(--background)] text-[var(--foreground)]">
+      {/* Left macOS Sidebar */}
+      <aside className="side w-[236px] shrink-0 hidden md:flex flex-col min-h-0">
+        {/* Top 52px macOS Traffic Lights safe drag space */}
+        <div className="h-[52px] px-4 shrink-0 wails-drag" />
+
+        <div className="px-4 pb-5 flex items-center gap-2.5">
+          <img
+            src="/app-icon.png"
+            alt="SSHPanel"
+            draggable={false}
+            className="w-8 h-8 rounded-[9px] shrink-0 object-cover ring-1 ring-white/15 shadow-[0_4px_14px_-4px_rgba(124,108,255,0.55)]"
+          />
+          <div className="leading-tight">
+            <div className="text-[14px] font-semibold tracking-tight">SSHPanel</div>
+            <div className="text-[12px] text-[var(--mut)]">个人云工作台</div>
+          </div>
+        </div>
+
+        <div className="px-2.5 space-y-0.5">
+          <button
+            onClick={() => setView('workbench')}
+            className={`nav ${view === 'workbench' ? 'on' : ''}`}
+          >
+            <Icon name="grid" />
+            <span className="flex-1">工作台</span>
+            <span className="text-[12px] num opacity-60">{workbench.length}</span>
+          </button>
+          <button
+            onClick={() => setView('agent')}
+            className={`nav ${view === 'agent' ? 'on' : ''}`}
+          >
+            <Icon name="bot" />
+            <span className="flex-1">AI 鉴权</span>
+            <span
+              className={`dot ${settings.agentGlobalEnabled ? 'dot-ok dot-still' : 'dot-off'}`}
+            />
+          </button>
+        </div>
+
+        <div className="px-4 pt-7 pb-1.5 flex items-center justify-between">
+          <span className="text-[12px] font-medium text-[var(--mut)]">主机</span>
+          <button
+            onClick={() => setModal({ type: 'host', host: null })}
+            className="btn btn-ghost btn-sm btn-icon"
+            title="添加主机"
+          >
+            <Icon name="plus" className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="px-2.5 space-y-0.5 flex-1 overflow-y-auto scroll">
+          {hosts.map((h) => {
+            const m = metricsMap[h.id];
+            return (
+              <button
+                key={h.id}
+                onClick={() => selectHost(h.id, 'files')}
+                className={`nav nav-host ${
+                  view === 'host' && activeHostId === h.id ? 'on' : ''
+                }`}
+              >
+                <span
+                  className={`dot dot-still ${
+                    !m ? 'dot-off' : m.online ? 'dot-ok' : 'dot-err'
+                  }`}
+                />
+                <span className="flex-1 min-w-0 truncate">{h.name}</span>
+                {m?.online && (
+                  <span className="text-[12px] num opacity-50">{m.latencyMs}ms</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Vault Status Footer */}
+        <div className="p-3">
+          <div className="rounded-[14px] p-3 bg-[var(--s2)] border hair flex items-center gap-2.5">
+            <Tile icon="shield" hue="#10b981" sm />
+            <div className="flex-1 min-w-0 leading-tight">
+              <div className="text-[13px] font-medium">Vault 已解锁</div>
+              <div className="text-[12px] text-[var(--mut)] mt-0.5">
+                {settings.autoLockMinutes} 分钟自动锁定
+              </div>
+            </div>
+            <button
+              onClick={() => api.lockVault()}
+              className="btn btn-ghost btn-sm btn-icon"
+              title="立即锁定 Vault"
+            >
+              <Icon name="lock" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Column */}
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
+        {/* Topbar */}
+        <header className="h-[52px] shrink-0 flex items-center gap-3 px-5 border-b hair wails-drag">
+          <div className="flex items-center gap-1.5 text-[13px] min-w-0 w-[220px] wails-nodrag">
+            <button
+              onClick={() => setPaletteOpen(true)}
+              className="btn btn-ghost btn-sm btn-icon md:hidden"
+            >
+              <Icon name="menu" className="w-4 h-4" />
+            </button>
+            {view === 'workbench' ? (
+              <span className="font-medium">工作台</span>
+            ) : view === 'agent' ? (
+              <span className="font-medium">AI 鉴权</span>
+            ) : (
+              <>
+                <span className="text-[var(--mut)]">主机</span>
+                <Icon name="chevronRight" className="w-3.5 h-3.5 text-[var(--mut)]" />
+                <span className="font-medium truncate">{activeHost?.name || ''}</span>
+              </>
+            )}
+          </div>
+
+          <button
+            onClick={() => setPaletteOpen(true)}
+            className="mx-auto flex items-center gap-2.5 h-8 w-[min(440px,42vw)] px-3 rounded-[10px] bg-[var(--s2)] border hair text-[var(--mut)] hover:bg-[var(--s3)] cursor-pointer transition-colors wails-nodrag"
+          >
+            <Icon name="search" className="w-3.5 h-3.5" />
+            <span className="flex-1 text-left text-[13px] truncate">
+              搜索主机、服务，或执行操作…
+            </span>
+            <span className="kbd">⌘K</span>
+          </button>
+
+          <div className="flex items-center gap-1.5 justify-end w-[220px] wails-nodrag">
+            {netStatus?.physIface && (
+              <span
+                className="pill hidden xl:inline-flex"
+                title={
+                  netStatus.hasTun
+                    ? `本机检测到 ${netStatus.tunIfaces.join(', ')}，绕过 TUN 将绑定物理网卡 ${netStatus.physIface}`
+                    : `当前活跃物理网卡 ${netStatus.physIface} (${netStatus.physIP})`
+                }
+              >
+                <span className="dot dot-ok dot-still" />
+                {physName} 直连
+              </span>
+            )}
+            <button
+              onClick={() => {
+                if (!termOpen) openContextualTerminal();
+                else setTermOpen(false);
+              }}
+              className="btn btn-ghost btn-icon"
+              title="终端  ⌃`"
+            >
+              <Icon name="terminal" />
+            </button>
+            <button
+              onClick={() => setModal({ type: 'wizard' })}
+              className="btn btn-primary btn-sm"
+            >
+              <Icon name="plus" className="w-3.5 h-3.5" />
+              <span>添加服务</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable Content */}
+        <main className="canvas flex-1 overflow-y-auto scroll min-w-0">
+          {view === 'workbench' && (
+            <WorkbenchView
+              hosts={hosts}
+              metricsMap={metricsMap}
+              groups={groups}
+              activeGroupId={activeGroupId}
+              workbench={workbench}
+              wbStatusMap={wbStatusMap}
+              netStatus={netStatus}
+              onSelectGroup={setActiveGroupId}
+              onNewGroup={() => setModal({ type: 'new_group' })}
+              onDeleteGroup={async (gid) => {
+                await api.deleteGroup(gid);
+                setGroups(await api.listGroups());
+                setWorkbench(await api.listWorkbench());
+                setActiveGroupId('all');
+                showToast('分组已删除，服务保留在「全部」中');
+              }}
+              onAddHost={() => setModal({ type: 'host', host: null })}
+              onAddService={() => setModal({ type: 'wizard' })}
+              onSelectHost={(hid, t) => selectHost(hid, (t as HostTab) || 'files')}
+              onWorkbenchAction={handleWorkbenchAction}
+              onEditItem={(item) => setModal({ type: 'wb_edit', item })}
+              onOpenConfig={async (item) => {
+                if (!item.configPath) return;
+                try {
+                  if (item.configPath.toLowerCase().endsWith('.ini')) {
+                    const [blocks, raw] = await Promise.all([
+                      api.parseINIConfig(item.hostId, item.configPath),
+                      api.readTextFile(item.hostId, item.configPath),
+                    ]);
+                    setModal({
+                      type: 'ini_editor',
+                      hostId: item.hostId,
+                      path: item.configPath,
+                      blocks,
+                      raw,
+                    });
+                  } else {
+                    const content = await api.readTextFile(item.hostId, item.configPath);
+                    setModal({
+                      type: 'file_editor',
+                      hostId: item.hostId,
+                      path: item.configPath,
+                      content,
+                      readOnly: false,
+                    });
+                  }
+                } catch (err: any) {
+                  showToast(`读取配置失败：${err?.message || err}`);
+                }
+              }}
+              onOpenWebURL={async (url) => {
+                try {
+                  await api.openExternalURL(url);
+                } catch (err: any) {
+                  showToast(String(err?.message || err));
+                }
+              }}
+              onRunQuickAction={async (item, actionId, label) => {
+                showToast(`正在执行「${label}」…`);
+                try {
+                  const out = await api.runWorkbenchQuickAction(item.id, actionId);
+                  setModal({ type: 'logs', title: `${item.title} · ${label}`, content: out || '（执行完成，无标准输出）' });
+                } catch (err: any) {
+                  setModal({ type: 'logs', title: `${item.title} · ${label}（失败）`, content: String(err?.message || err) });
+                }
+              }}
+              onRemoveItem={async (id) => {
+                await api.removeWorkbenchItem(id);
+                setWorkbench(await api.listWorkbench());
+                showToast('已从工作台移除');
+              }}
+              onJumpDir={jumpToHostDir}
+              onOpenTerminal={openContextualTerminal}
+              onRefreshAll={() => {
+                api.refreshAllStatus().catch(() => {});
+                showToast('正在刷新各主机与服务状态…');
+              }}
+            />
+          )}
+
+          {view === 'host' && activeHost && (
+            <HostDetailView
+              host={activeHost}
+              metrics={metricsMap[activeHost.id]}
+              netStatus={netStatus}
+              activeTab={activeHostTab}
+              initialDir={hostInitDir}
+              initialNginxPath={hostInitNginx}
+              gitCreds={gitCreds}
+              onChangeTab={setActiveHostTab}
+              onToggleBypassTun={async () => {
+                const updated = await api.toggleHostBypassTun(activeHost.id);
+                setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
+                showToast(
+                  updated.bypassTun
+                    ? `已切换为 ${physName} 物理网卡直连`
+                    : '已切换为跟随系统路由',
+                );
+                api.collectHostMetrics(updated.id).catch(() => {});
+              }}
+              onEditHost={() => setModal({ type: 'host', host: activeHost })}
+              onHostUpdated={(updated) =>
+                setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)))
+              }
+              onOpenTerminal={openContextualTerminal}
+              onQuickPin={async (kind, target, label, workdir) => {
+                let realWorkdir = workdir;
+                let endpoint = '';
+                let webUrl = '';
+                let configPath = '';
+                let quickActions = undefined;
+
+                if (kind === 'systemd') {
+                  showToast(`正在识别 ${label} 的目录、配置与端口…`);
+                  try {
+                    const ctx = await api.inspectSystemdContext(activeHost.id, target);
+                    if (ctx.workdir) realWorkdir = ctx.workdir;
+                    if (ctx.endpoint) endpoint = ctx.endpoint;
+                    if (ctx.webUrl) webUrl = ctx.webUrl;
+                    if (ctx.configPath) configPath = ctx.configPath;
+                    if (ctx.suggestedActions?.length) quickActions = ctx.suggestedActions;
+                  } catch {}
+                }
+
+                await api.saveWorkbenchItem({
+                  id: '',
+                  title: label,
+                  groupId: groups[0]?.id || '',
+                  hostId: activeHost.id,
+                  kind,
+                  target,
+                  workdir: realWorkdir,
+                  endpoint,
+                  webUrl,
+                  configPath,
+                  quickActions,
+                  note: '',
+                });
+                setWorkbench(await api.listWorkbench());
+                api.refreshAllStatus().catch(() => {});
+                showToast(
+                  configPath
+                    ? `已将「${label}」加入工作台（自动识别配置 ${configPath.split('/').pop()}）`
+                    : `已将「${label}」加入工作台`,
+                );
+              }}
+              onOpenFileEditor={(hostId, path, content, readOnly) =>
+                setModal({ type: 'file_editor', hostId, path, content, readOnly })
+              }
+              onOpenLogModal={(title, content) => setModal({ type: 'logs', title, content })}
+              onOpenSystemdBlocks={(unit, blocks) =>
+                setModal({ type: 'systemd_blocks', unit, blocks })
+              }
+              onOpenGitCreds={() => setModal({ type: 'git_creds' })}
+              onOpenBindGit={() => setModal({ type: 'bind_git', hostId: activeHost.id })}
+              onOpenNewFolder={(cwd, onDone) => setModal({ type: 'new_folder', cwd, onDone })}
+              onToast={showToast}
+            />
+          )}
+
+          {view === 'agent' && (
+            <AgentVaultView
+              enabled={settings.agentGlobalEnabled}
+              hosts={hosts}
+              logs={agentLogs}
+              approvedHostIds={approvedAgentHostIds}
+              onToggleGlobal={async (v) => {
+                await api.setAgentGlobal(v);
+                setSettings((prev) => ({ ...prev, agentGlobalEnabled: v }));
+                showToast(v ? 'AI 鉴权接口已开启' : 'AI 鉴权接口已关闭');
+              }}
+              onToggleHost={async (hostId, v) => {
+                const updated = await api.setHostAllowAgent(hostId, v);
+                setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
+              }}
+              onRevokeApproval={async (hostId) => {
+                await api.revokeAgentHostApproval(hostId);
+                showToast('已撤销该主机的本次会话授权');
+              }}
+              onSimulate={async (alias) => {
+                const entry = await api.simulateAgentCheck(alias);
+                showToast(entry.ok ? `已放行 ${alias}` : `已拦截：${entry.mech}`);
+              }}
+              onToast={showToast}
+            />
+          )}
+        </main>
+
+        {/* Real xterm.js Contextual Terminal Drawer */}
+        <TerminalDrawer
+          open={termOpen}
+          hosts={hosts}
+          hostId={termHostId}
+          cwd={termCwd}
+          connectNonce={termNonce}
+          onChangeHost={(hid) => {
+            setTermHostId(hid);
+            setTermCwd('/');
+            setTermNonce((n) => n + 1);
+          }}
+          onClose={() => setTermOpen(false)}
+        />
+      </div>
+
+      {/* Vault Lock / Init Screen */}
+      {vaultState !== 'unlocked' && (
+        <VaultLockScreen
+          vaultState={vaultState}
+          onUnlocked={() => {
+            setVaultState('unlocked');
+            loadWorkspaceData();
+            showToast('Vault 已解锁');
+          }}
+        />
+      )}
+
+      {/* Command Palette (Cmd+K) */}
+      <CommandPalette
+        open={paletteOpen}
+        hosts={hosts}
+        workbench={workbench}
+        onClose={() => setPaletteOpen(false)}
+        onAddService={() => setModal({ type: 'wizard' })}
+        onAddHost={() => setModal({ type: 'host', host: null })}
+        onOpenTerminal={openContextualTerminal}
+        onOpenAgent={() => setView('agent')}
+        onLockVault={() => api.lockVault()}
+        onSelectHost={(hid, tab) => selectHost(hid, (tab as HostTab) || 'files')}
+        onOpenWorkbenchItem={handleOpenWorkbenchItem}
+      />
+
+      {/* Active Modals */}
+      {modal?.type === 'host' && (
+        <HostModal
+          editHost={modal.host}
+          onClose={() => setModal(null)}
+          onSaved={async (saved) => {
+            const list = await api.listHosts();
+            setHosts(list);
+            setModal(null);
+            selectHost(saved.id, 'files');
+          }}
+          onDelete={async (id) => {
+            await api.deleteHost(id);
+            const list = await api.listHosts();
+            setHosts(list);
+            setWorkbench(await api.listWorkbench());
+            setModal(null);
+            setView('workbench');
+            showToast('已删除主机');
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'wizard' && (
+        <SmartServiceWizardModal
+          hosts={hosts}
+          groups={groups}
+          initialHostId={view === 'host' ? activeHostId : hosts[0]?.id}
+          initialGroupId={activeGroupId !== 'all' ? activeGroupId : groups[0]?.id}
+          onClose={() => setModal(null)}
+          onAdded={async () => {
+            setWorkbench(await api.listWorkbench());
+            setModal(null);
+            setView('workbench');
+            api.refreshAllStatus().catch(() => {});
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'new_group' && (
+        <PromptInputModal
+          title="新建分组"
+          sub="只是一个收纳夹，方便归类工作台上的服务。"
+          label="分组名称"
+          placeholder="例如：个人博客、测试环境"
+          onClose={() => setModal(null)}
+          onSubmit={async (name) => {
+            const g = await api.saveGroup({ id: '', name });
+            setGroups(await api.listGroups());
+            setActiveGroupId(g.id);
+            setModal(null);
+            showToast(`已创建分组「${name}」`);
+          }}
+        />
+      )}
+
+      {modal?.type === 'new_folder' && activeHost && (
+        <PromptInputModal
+          title="新建文件夹"
+          sub={`位置：${modal.cwd}`}
+          label="文件夹名称"
+          placeholder="backups"
+          mono
+          onClose={() => setModal(null)}
+          onSubmit={async (name) => {
+            const clean = name.replace(/\//g, '');
+            const full = (modal.cwd === '/' ? '' : modal.cwd) + '/' + clean;
+            await api.mkdir(activeHost.id, full);
+            setModal(null);
+            modal.onDone();
+            showToast(`已创建 ${clean}`);
+          }}
+        />
+      )}
+
+      {modal?.type === 'file_editor' && (
+        <FileEditorModal
+          hostId={modal.hostId}
+          filePath={modal.path}
+          initialContent={modal.content}
+          readOnly={modal.readOnly}
+          onClose={() => setModal(null)}
+          onSaved={() => setModal(null)}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'ini_editor' && (
+        <IniConfigEditorModal
+          hostId={modal.hostId}
+          filePath={modal.path}
+          initialBlocks={modal.blocks}
+          initialRaw={modal.raw}
+          onClose={() => setModal(null)}
+          onSaved={() => setModal(null)}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'wb_edit' && (
+        <WorkbenchEditModal
+          item={modal.item}
+          groups={groups}
+          onClose={() => setModal(null)}
+          onSaved={async () => {
+            setWorkbench(await api.listWorkbench());
+            setModal(null);
+            api.refreshAllStatus().catch(() => {});
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'logs' && (
+        <LogViewerModal
+          title={modal.title}
+          content={modal.content}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'systemd_blocks' && (
+        <SystemdBlocksModal
+          unitName={modal.unit}
+          blocks={modal.blocks}
+          onClose={() => setModal(null)}
+        />
+      )}
+
+      {modal?.type === 'git_creds' && (
+        <GitCredModal
+          creds={gitCreds}
+          onClose={() => setModal(null)}
+          onChanged={async () => setGitCreds(await api.listGitCreds())}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'bind_git' && (
+        <BindGitRepoModal
+          hostId={modal.hostId}
+          creds={gitCreds}
+          onClose={() => setModal(null)}
+          onSaved={() => {
+            setModal(null);
+            setActiveHostTab('files');
+            setTimeout(() => setActiveHostTab('git'), 10);
+            showToast('已绑定代码目录');
+          }}
+        />
+      )}
+
+      {/* AI Agent First-Access Approval Modal */}
+      {vaultState === 'unlocked' && pendingApprovals.length > 0 && (
+        <AgentApprovalModal
+          request={pendingApprovals[0]}
+          queuedCount={pendingApprovals.length}
+          onResolve={async (id, approved) => {
+            await api.resolveAgentApproval(id, approved);
+            setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
+          }}
+        />
+      )}
+
+      {/* Floating Bottom Toast */}
+      {toast && (
+        <div className="toast pop-in z-[60]">
+          <span className="w-5 h-5 rounded-full grid place-items-center bg-[var(--success)] text-white shrink-0">
+            <Icon name="check" className="w-3 h-3" />
+          </span>
+          <span className="truncate">{toast}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

@@ -1,0 +1,268 @@
+package services
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"sshpanel/internal/sshpool"
+	"sshpanel/internal/store"
+	"sshpanel/internal/vault"
+)
+
+type GitCommit struct {
+	Hash string `json:"hash"`
+	Msg  string `json:"msg"`
+	Time string `json:"time"`
+}
+
+type GitRepoStatus struct {
+	Binding  store.GitRepoBinding `json:"binding"`
+	Branch   string               `json:"branch"`
+	Branches []string             `json:"branches"`
+	Remote   string               `json:"remote"`
+	Clean    bool                 `json:"clean"`
+	Behind   int                  `json:"behind"`
+	Commits  []GitCommit          `json:"commits"`
+	Error    string               `json:"error,omitempty"`
+}
+
+type GitPullOptions struct {
+	AuthMode     string `json:"authMode"`
+	Branch       string `json:"branch"`
+	PullStrategy string `json:"pullStrategy"` // "ff-only" | "rebase" | "reset"
+	WithRestart  bool   `json:"withRestart"`
+}
+
+type GitPullStep struct {
+	RepoID string `json:"repoId"`
+	Index  int    `json:"index"`
+	Title  string `json:"title"`
+	Detail string `json:"detail"`
+	Status string `json:"status"` // "ok" | "error"
+}
+
+var sshRemoteRe = regexp.MustCompile(`^git@([^:]+):(.+)$`)
+var httpsRemoteRe = regexp.MustCompile(`^https?://(?:[^@/]+@)?([^/]+)/(.+)$`)
+
+func InspectGitRepo(ctx context.Context, pool *sshpool.Pool, binding store.GitRepoBinding) GitRepoStatus {
+	st := GitRepoStatus{
+		Binding:  binding,
+		Branch:   binding.Branch,
+		Branches: []string{},
+		Remote:   binding.Remote,
+		Clean:    true,
+		Commits:  []GitCommit{},
+	}
+	script := `echo "===BRANCH==="; git rev-parse --abbrev-ref HEAD 2>/dev/null; echo "===BRANCHES==="; git branch --format='%(refname:short)' 2>/dev/null; echo "===REMOTE==="; git remote get-url origin 2>/dev/null; echo "===STATUS==="; git status --porcelain 2>/dev/null; echo "===BEHIND==="; git rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0; echo "===LOG==="; git log -n 5 --pretty=format:'%h%x09%s%x09%cr' 2>/dev/null`
+	out, err := pool.Exec(ctx, binding.HostID, binding.Path, script)
+	if err != nil && out == "" {
+		st.Error = err.Error()
+		return st
+	}
+
+	sec := splitMarkerSections(out)
+	if b := strings.TrimSpace(sec["BRANCH"]); b != "" {
+		st.Branch = b
+	}
+	for _, line := range strings.Split(sec["BRANCHES"], "\n") {
+		if b := strings.TrimSpace(line); b != "" {
+			st.Branches = append(st.Branches, b)
+		}
+	}
+	if len(st.Branches) == 0 && st.Branch != "" {
+		st.Branches = []string{st.Branch}
+	}
+	if r := strings.TrimSpace(sec["REMOTE"]); r != "" {
+		st.Remote = r
+	}
+	st.Clean = strings.TrimSpace(sec["STATUS"]) == ""
+	if n, err := strconv.Atoi(strings.TrimSpace(sec["BEHIND"])); err == nil {
+		st.Behind = n
+	}
+	for _, line := range strings.Split(sec["LOG"], "\n") {
+		parts := strings.Split(line, "\t")
+		if len(parts) >= 3 {
+			st.Commits = append(st.Commits, GitCommit{
+				Hash: parts[0],
+				Msg:  parts[1],
+				Time: parts[2],
+			})
+		}
+	}
+	return st
+}
+
+// PullGitRepo performs a zero-leakage git pull supporting 3 authentication modes:
+// 1. Vault SSH Key via ScopedAgentRouter (temporary Agent Forwarding, zero remote disk writes)
+// 2. Vault PAT Token via SSH StdinPipe -> remote sh private env -> inline credential.helper (zero cmdline/disk leak)
+// 3. Server local credentials
+func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *sshpool.Pool, repoID string, opts GitPullOptions, emit func(GitPullStep)) ([]GitPullStep, error) {
+	binding, ok := st.GetGitRepo(repoID)
+	if !ok {
+		return nil, fmt.Errorf("未找到代码仓库 %s", repoID)
+	}
+	branch := opts.Branch
+	if branch == "" {
+		branch = binding.Branch
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	strategy := opts.PullStrategy
+	if strategy == "" {
+		strategy = binding.PullStrategy
+	}
+	if strategy == "" {
+		strategy = "ff-only"
+	}
+	authMode := opts.AuthMode
+	if authMode == "" {
+		authMode = binding.AuthMode
+	}
+
+	// Persist latest user selection back to state.json
+	binding.Branch = branch
+	binding.PullStrategy = strategy
+	binding.AuthMode = authMode
+	_, _ = st.SaveGitRepo(binding)
+
+	// Query live origin URL for protocol alignment
+	originRaw, _ := pool.Exec(ctx, binding.HostID, binding.Path, "git remote get-url origin 2>/dev/null")
+	originURL := strings.TrimSpace(originRaw)
+	if originURL == "" {
+		originURL = binding.Remote
+	}
+
+	var steps []GitPullStep
+	push := func(title, detail, status string) {
+		step := GitPullStep{
+			RepoID: repoID,
+			Index:  len(steps),
+			Title:  title,
+			Detail: detail,
+			Status: status,
+		}
+		steps = append(steps, step)
+		if emit != nil {
+			emit(step)
+		}
+	}
+
+	checkoutPrefix := fmt.Sprintf("git checkout %s 2>&1 && ", sshpool.ShellQuote(branch))
+	var coreGitAction string
+	switch strategy {
+	case "rebase":
+		coreGitAction = fmt.Sprintf("git %%s pull --rebase origin %s 2>&1", sshpool.ShellQuote(branch))
+	case "reset":
+		coreGitAction = fmt.Sprintf("git %%s fetch origin %s 2>&1 && git reset --hard origin/%s 2>&1", sshpool.ShellQuote(branch), sshpool.ShellQuote(branch))
+	default:
+		coreGitAction = fmt.Sprintf("git %%s pull --ff-only origin %s 2>&1", sshpool.ShellQuote(branch))
+	}
+
+	var pullOut string
+	var pullErr error
+
+	if authMode == "" || authMode == "server_local" {
+		push("使用服务器凭据", "沿用服务器上已配置的 Git 密钥或免密仓库", "ok")
+		cmd := checkoutPrefix + "GIT_TERMINAL_PROMPT=0 " + fmt.Sprintf(coreGitAction, "")
+		pullOut, pullErr = pool.Exec(ctx, binding.HostID, binding.Path, cmd)
+	} else {
+		gitSec, gerr := v.GetGitSecretCopy(authMode)
+		if gerr != nil {
+			push("读取 Vault 凭据失败", gerr.Error(), "error")
+			return steps, gerr
+		}
+		defer gitSec.Zero()
+
+		if gitSec.Kind == "ssh_key" {
+			extraCfg := alignURLForSSH(originURL)
+			push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落服务器磁盘", "ok")
+			gitEnv := `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" GIT_TERMINAL_PROMPT=0 `
+			cmd := checkoutPrefix + gitEnv + fmt.Sprintf(coreGitAction, extraCfg)
+			pullOut, pullErr = pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, cmd, gitSec.PrivateKeyPEM, gitSec.Passphrase)
+		} else {
+			extraCfg := alignURLForHTTPS(originURL)
+			user := gitSec.Username
+			if user == "" {
+				user = "x-access-token"
+			}
+			push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进 ps 命令行", "ok")
+			helperFlag := fmt.Sprintf(`%s -c credential.helper='!f() { printf "%%s\n" "username=%s" "password=$_SP_TOK"; }; f'`, extraCfg, sanitizeHelperUser(user))
+			cmd := fmt.Sprintf(`IFS= read -r _SP_TOK && export _SP_TOK && %sGIT_TERMINAL_PROMPT=0 %s`, checkoutPrefix, fmt.Sprintf(coreGitAction, helperFlag))
+			stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
+			defer clear(stdinBytes)
+			pullOut, pullErr = pool.ExecWithStdin(ctx, binding.HostID, binding.Path, cmd, stdinBytes)
+		}
+	}
+
+	if pullErr != nil {
+		push("拉取失败", strings.TrimSpace(pullOut+"\n"+pullErr.Error()), "error")
+		return steps, pullErr
+	}
+	briefOut := strings.TrimSpace(pullOut)
+	if briefOut == "" {
+		briefOut = "Already up to date."
+	}
+	push("代码同步完成", briefOut+"（临时鉴权通道已关闭）", "ok")
+
+	if opts.WithRestart && strings.TrimSpace(binding.PostPullCmd) != "" {
+		rOut, rErr := pool.Exec(ctx, binding.HostID, binding.Path, binding.PostPullCmd+" 2>&1")
+		if rErr != nil {
+			push("重启关联服务失败", strings.TrimSpace(rOut+"\n"+rErr.Error()), "error")
+			return steps, rErr
+		}
+		push("已重启关联服务", binding.PostPullCmd, "ok")
+	}
+
+	return steps, nil
+}
+
+// alignURLForSSH rewrites https://host/org/repo -> git@host:org/repo for a single git invocation.
+func alignURLForSSH(originURL string) string {
+	m := httpsRemoteRe.FindStringSubmatch(originURL)
+	if len(m) != 3 {
+		return ""
+	}
+	host := m[1]
+	return fmt.Sprintf(`-c url."git@%s:".insteadOf="https://%s/" -c url."git@%s:".insteadOf="http://%s/"`, host, host, host, host)
+}
+
+// alignURLForHTTPS rewrites git@host:org/repo -> https://host/org/repo for a single git invocation.
+func alignURLForHTTPS(originURL string) string {
+	m := sshRemoteRe.FindStringSubmatch(originURL)
+	if len(m) != 3 {
+		return ""
+	}
+	host := m[1]
+	return fmt.Sprintf(`-c url."https://%s/".insteadOf="git@%s:"`, host, host)
+}
+
+func sanitizeHelperUser(u string) string {
+	return strings.NewReplacer(`"`, "", `'`, "", "\n", "", "\r", "", "$", "").Replace(u)
+}
+
+func splitMarkerSections(out string) map[string]string {
+	res := make(map[string]string)
+	cur := ""
+	var buf []string
+	flush := func() {
+		if cur != "" {
+			res[cur] = strings.TrimSpace(strings.Join(buf, "\n"))
+		}
+		buf = nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "===") && strings.HasSuffix(trim, "===") && len(trim) > 6 {
+			flush()
+			cur = strings.TrimSuffix(strings.TrimPrefix(trim, "==="), "===")
+			continue
+		}
+		buf = append(buf, line)
+	}
+	flush()
+	return res
+}

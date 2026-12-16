@@ -1,0 +1,24 @@
+# macOS
+.DS_Store
+
+# Build outputs & binaries
+bin/
+build/bin/
+*.app/
+
+# Frontend dependencies & build outputs
+frontend/node_modules/
+frontend/dist/
+frontend/package.json.md5
+
+# Go / Test / Coverage
+*.test
+*.out
+coverage.*
+
+# Local IDE / Env / Logs
+.idea/
+.vscode/
+.env
+.env.*
+*.log

@@ -1,0 +1,585 @@
+package vault
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/crypto/argon2"
+
+	"sshpanel/internal/store"
+)
+
+const (
+	StateUninitialized = "uninitialized"
+	StateLocked        = "locked"
+	StateUnlocked      = "unlocked"
+)
+
+var (
+	ErrVaultUninitialized = errors.New("vault 尚未初始化，请先创建主密码")
+	ErrVaultLocked        = errors.New("vault 已锁定，请先输入主密码解锁")
+	ErrWrongPassword      = errors.New("主密码错误")
+	ErrAlreadyInitialized = errors.New("vault 已经初始化")
+)
+
+type Argon2Params struct {
+	Time     uint32 `json:"time"`
+	MemoryKB uint32 `json:"memoryKB"`
+	Threads  uint8  `json:"threads"`
+}
+
+type VaultFile struct {
+	Version    int          `json:"version"`
+	KDF        string       `json:"kdf"`
+	Salt       string       `json:"salt"`
+	Argon2     Argon2Params `json:"argon2"`
+	Nonce      string       `json:"nonce"`
+	Ciphertext string       `json:"ciphertext"`
+}
+
+type HostSecret struct {
+	Password      []byte `json:"password,omitempty"`
+	PrivateKeyPEM []byte `json:"privateKeyPem,omitempty"`
+	Passphrase    []byte `json:"passphrase,omitempty"`
+}
+
+func (h *HostSecret) Zero() {
+	if h == nil {
+		return
+	}
+	clear(h.Password)
+	clear(h.PrivateKeyPEM)
+	clear(h.Passphrase)
+	h.Password = nil
+	h.PrivateKeyPEM = nil
+	h.Passphrase = nil
+}
+
+func (h *HostSecret) Clone() *HostSecret {
+	if h == nil {
+		return &HostSecret{}
+	}
+	return &HostSecret{
+		Password:      cloneBytes(h.Password),
+		PrivateKeyPEM: cloneBytes(h.PrivateKeyPEM),
+		Passphrase:    cloneBytes(h.Passphrase),
+	}
+}
+
+type GitSecret struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind"` // "ssh_key" | "https_token"
+	PrivateKeyPEM []byte `json:"privateKeyPem,omitempty"`
+	Passphrase    []byte `json:"passphrase,omitempty"`
+	Token         []byte `json:"token,omitempty"`
+	Username      string `json:"username,omitempty"`
+}
+
+func (g *GitSecret) Zero() {
+	if g == nil {
+		return
+	}
+	clear(g.PrivateKeyPEM)
+	clear(g.Passphrase)
+	clear(g.Token)
+	g.PrivateKeyPEM = nil
+	g.Passphrase = nil
+	g.Token = nil
+}
+
+func (g *GitSecret) Clone() *GitSecret {
+	if g == nil {
+		return nil
+	}
+	return &GitSecret{
+		ID:            g.ID,
+		Kind:          g.Kind,
+		PrivateKeyPEM: cloneBytes(g.PrivateKeyPEM),
+		Passphrase:    cloneBytes(g.Passphrase),
+		Token:         cloneBytes(g.Token),
+		Username:      g.Username,
+	}
+}
+
+type VaultSecrets struct {
+	HostCreds map[string]*HostSecret `json:"hostCreds"`
+	GitCreds  map[string]*GitSecret  `json:"gitCreds"`
+	AppState  json.RawMessage        `json:"appState,omitempty"`
+}
+
+func newEmptySecrets() *VaultSecrets {
+	return &VaultSecrets{
+		HostCreds: make(map[string]*HostSecret),
+		GitCreds:  make(map[string]*GitSecret),
+	}
+}
+
+func (vs *VaultSecrets) Zero() {
+	if vs == nil {
+		return
+	}
+	for k, h := range vs.HostCreds {
+		h.Zero()
+		delete(vs.HostCreds, k)
+	}
+	for k, g := range vs.GitCreds {
+		g.Zero()
+		delete(vs.GitCreds, k)
+	}
+	clear(vs.AppState)
+	vs.AppState = nil
+}
+
+type Vault struct {
+	mu              sync.RWMutex
+	path            string
+	state           string
+	salt            []byte
+	params          Argon2Params
+	masterKey       []byte
+	secrets         *VaultSecrets
+	lastActivity    time.Time
+	activeOps       atomic.Int64
+	autoLockMinutes atomic.Int64
+	onLock          []func(reason string)
+	stopWatch       chan struct{}
+}
+
+func NewVault(dataDir string, autoLockMinutes int) *Vault {
+	v := &Vault{
+		path:         filepath.Join(dataDir, "vault.enc"),
+		params:       Argon2Params{Time: 3, MemoryKB: 65536, Threads: 4},
+		lastActivity: time.Now(),
+		stopWatch:    make(chan struct{}),
+	}
+	if autoLockMinutes < 0 {
+		autoLockMinutes = 15
+	}
+	v.autoLockMinutes.Store(int64(autoLockMinutes))
+
+	if _, err := os.Stat(v.path); err == nil {
+		v.state = StateLocked
+	} else {
+		v.state = StateUninitialized
+	}
+	go v.idleLoop()
+	return v
+}
+
+func (v *Vault) Close() {
+	select {
+	case <-v.stopWatch:
+	default:
+		close(v.stopWatch)
+	}
+	v.Lock("shutdown")
+}
+
+func (v *Vault) OnLock(fn func(reason string)) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.onLock = append(v.onLock, fn)
+}
+
+func (v *Vault) SetAutoLockMinutes(mins int) {
+	if mins < 0 {
+		mins = 0
+	}
+	v.autoLockMinutes.Store(int64(mins))
+}
+
+func (v *Vault) TouchActivity() {
+	v.mu.Lock()
+	v.lastActivity = time.Now()
+	v.mu.Unlock()
+}
+
+func (v *Vault) BeginActiveOp() {
+	v.activeOps.Add(1)
+	v.TouchActivity()
+}
+
+func (v *Vault) EndActiveOp() {
+	if v.activeOps.Add(-1) < 0 {
+		v.activeOps.Store(0)
+	}
+	v.TouchActivity()
+}
+
+func (v *Vault) idleLoop() {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-v.stopWatch:
+			return
+		case <-ticker.C:
+			mins := v.autoLockMinutes.Load()
+			if mins <= 0 || v.activeOps.Load() > 0 {
+				continue
+			}
+			v.mu.RLock()
+			unlocked := v.state == StateUnlocked
+			idle := time.Since(v.lastActivity)
+			v.mu.RUnlock()
+			if unlocked && idle >= time.Duration(mins)*time.Minute {
+				v.Lock("idle_timeout")
+			}
+		}
+	}
+}
+
+func (v *Vault) State() string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.state
+}
+
+func (v *Vault) RequireUnlocked() error {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	switch v.state {
+	case StateUninitialized:
+		return ErrVaultUninitialized
+	case StateLocked:
+		return ErrVaultLocked
+	default:
+		return nil
+	}
+}
+
+func (v *Vault) Init(masterPassword []byte) error {
+	if len(masterPassword) < 4 {
+		return errors.New("主密码长度至少为 4 位")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUninitialized {
+		return ErrAlreadyInitialized
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	key := deriveKey(masterPassword, salt, v.params)
+	v.salt = salt
+	v.masterKey = key
+	v.secrets = newEmptySecrets()
+	v.state = StateUnlocked
+	v.lastActivity = time.Now()
+	if err := v.persistLocked(); err != nil {
+		v.zeroLocked()
+		v.state = StateUninitialized
+		return err
+	}
+	return nil
+}
+
+func (v *Vault) Unlock(masterPassword []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state == StateUninitialized {
+		return ErrVaultUninitialized
+	}
+	raw, err := os.ReadFile(v.path)
+	if err != nil {
+		return fmt.Errorf("read vault.enc: %w", err)
+	}
+	var vf VaultFile
+	if err := json.Unmarshal(raw, &vf); err != nil {
+		return fmt.Errorf("corrupted vault file: %w", err)
+	}
+	salt, err := base64.StdEncoding.DecodeString(vf.Salt)
+	if err != nil {
+		return fmt.Errorf("invalid vault salt: %w", err)
+	}
+	nonce, err := base64.StdEncoding.DecodeString(vf.Nonce)
+	if err != nil {
+		return fmt.Errorf("invalid vault nonce: %w", err)
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(vf.Ciphertext)
+	if err != nil {
+		return fmt.Errorf("invalid vault ciphertext: %w", err)
+	}
+	key := deriveKey(masterPassword, salt, vf.Argon2)
+	plain, err := decryptAESGCM(key, nonce, ciphertext)
+	if err != nil {
+		clear(key)
+		return ErrWrongPassword
+	}
+	defer clear(plain)
+
+	sec := newEmptySecrets()
+	if err := json.Unmarshal(plain, sec); err != nil {
+		clear(key)
+		return fmt.Errorf("parse vault secrets: %w", err)
+	}
+	if sec.HostCreds == nil {
+		sec.HostCreds = make(map[string]*HostSecret)
+	}
+	if sec.GitCreds == nil {
+		sec.GitCreds = make(map[string]*GitSecret)
+	}
+
+	v.zeroLocked()
+	v.salt = salt
+	v.params = vf.Argon2
+	v.masterKey = key
+	v.secrets = sec
+	v.state = StateUnlocked
+	v.lastActivity = time.Now()
+	return nil
+}
+
+func (v *Vault) Lock(reason string) {
+	v.mu.Lock()
+	if v.state != StateUnlocked {
+		v.mu.Unlock()
+		return
+	}
+	v.zeroLocked()
+	v.state = StateLocked
+	callbacks := make([]func(string), len(v.onLock))
+	copy(callbacks, v.onLock)
+	v.mu.Unlock()
+
+	for _, fn := range callbacks {
+		fn(reason)
+	}
+}
+
+func (v *Vault) ChangeMasterPassword(oldPwd, newPwd []byte) error {
+	if len(newPwd) < 4 {
+		return errors.New("新主密码长度至少为 4 位")
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	checkKey := deriveKey(oldPwd, v.salt, v.params)
+	match := subtle.ConstantTimeCompare(checkKey, v.masterKey) == 1
+	clear(checkKey)
+	if !match {
+		return ErrWrongPassword
+	}
+	newSalt := make([]byte, 16)
+	if _, err := rand.Read(newSalt); err != nil {
+		return err
+	}
+	newKey := deriveKey(newPwd, newSalt, v.params)
+	oldKey := v.masterKey
+	oldSalt := v.salt
+	v.masterKey = newKey
+	v.salt = newSalt
+	if err := v.persistLocked(); err != nil {
+		clear(newKey)
+		v.masterKey = oldKey
+		v.salt = oldSalt
+		return err
+	}
+	clear(oldKey)
+	clear(oldSalt)
+	v.lastActivity = time.Now()
+	return nil
+}
+
+func (v *Vault) SetHostSecret(hostID string, sec *HostSecret) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if old, ok := v.secrets.HostCreds[hostID]; ok {
+		old.Zero()
+	}
+	v.secrets.HostCreds[hostID] = sec.Clone()
+	v.lastActivity = time.Now()
+	return v.persistLocked()
+}
+
+func (v *Vault) GetHostSecretCopy(hostID string) (*HostSecret, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return nil, ErrVaultLocked
+	}
+	sec, ok := v.secrets.HostCreds[hostID]
+	if !ok {
+		return nil, fmt.Errorf("未找到主机 %s 的加密凭证", hostID)
+	}
+	return sec.Clone(), nil
+}
+
+func (v *Vault) HasHostSecret(hostID string) bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return false
+	}
+	_, ok := v.secrets.HostCreds[hostID]
+	return ok
+}
+
+func (v *Vault) DeleteHostSecret(hostID string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if old, ok := v.secrets.HostCreds[hostID]; ok {
+		old.Zero()
+		delete(v.secrets.HostCreds, hostID)
+		return v.persistLocked()
+	}
+	return nil
+}
+
+func (v *Vault) SetGitSecret(sec *GitSecret) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if old, ok := v.secrets.GitCreds[sec.ID]; ok {
+		old.Zero()
+	}
+	v.secrets.GitCreds[sec.ID] = sec.Clone()
+	v.lastActivity = time.Now()
+	return v.persistLocked()
+}
+
+func (v *Vault) GetGitSecretCopy(credID string) (*GitSecret, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return nil, ErrVaultLocked
+	}
+	sec, ok := v.secrets.GitCreds[credID]
+	if !ok {
+		return nil, fmt.Errorf("未找到 Git 凭据 %s", credID)
+	}
+	return sec.Clone(), nil
+}
+
+func (v *Vault) DeleteGitSecret(credID string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if old, ok := v.secrets.GitCreds[credID]; ok {
+		old.Zero()
+		delete(v.secrets.GitCreds, credID)
+		return v.persistLocked()
+	}
+	return nil
+}
+
+func (v *Vault) GetEncryptedState() ([]byte, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return nil, ErrVaultLocked
+	}
+	return cloneBytes(v.secrets.AppState), nil
+}
+
+func (v *Vault) SetEncryptedState(raw []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	clear(v.secrets.AppState)
+	v.secrets.AppState = cloneBytes(raw)
+	v.lastActivity = time.Now()
+	return v.persistLocked()
+}
+
+func (v *Vault) zeroLocked() {
+	clear(v.masterKey)
+	v.masterKey = nil
+	if v.secrets != nil {
+		v.secrets.Zero()
+		v.secrets = nil
+	}
+}
+
+func (v *Vault) persistLocked() error {
+	plain, err := json.Marshal(v.secrets)
+	if err != nil {
+		return err
+	}
+	defer clear(plain)
+
+	nonce := make([]byte, 12)
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	ct, err := encryptAESGCM(v.masterKey, nonce, plain)
+	if err != nil {
+		return err
+	}
+	vf := VaultFile{
+		Version:    1,
+		KDF:        "argon2id",
+		Salt:       base64.StdEncoding.EncodeToString(v.salt),
+		Argon2:     v.params,
+		Nonce:      base64.StdEncoding.EncodeToString(nonce),
+		Ciphertext: base64.StdEncoding.EncodeToString(ct),
+	}
+	raw, err := json.MarshalIndent(vf, "", "  ")
+	if err != nil {
+		return err
+	}
+	return store.WriteFileAtomic(v.path, raw, 0o600)
+}
+
+func deriveKey(password, salt []byte, p Argon2Params) []byte {
+	return argon2.IDKey(password, salt, p.Time, p.MemoryKB, p.Threads, 32)
+}
+
+func encryptAESGCM(key, nonce, plaintext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Seal(nil, nonce, plaintext, nil), nil
+}
+
+func decryptAESGCM(key, nonce, ciphertext []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	return gcm.Open(nil, nonce, ciphertext, nil)
+}
+
+func cloneBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
+}

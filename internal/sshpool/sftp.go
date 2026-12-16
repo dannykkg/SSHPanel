@@ -1,0 +1,335 @@
+package sshpool
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/pkg/sftp"
+)
+
+const MaxEditableFileBytes = 2 * 1024 * 1024 // 2 MB
+
+var (
+	ErrFileTooLarge = errors.New("FILE_TOO_LARGE")
+	ErrBinaryFile   = errors.New("BINARY_FILE")
+)
+
+type FileEntry struct {
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	IsDir      bool   `json:"isDir"`
+	Size       int64  `json:"size"`
+	SizeHuman  string `json:"sizeHuman"`
+	Modified   string `json:"modified"`
+	Perms      string `json:"perms"`
+	IsSymlink  bool   `json:"isSymlink"`
+}
+
+type TransferProgress struct {
+	TaskID      string `json:"taskId"`
+	Filename    string `json:"filename"`
+	Direction   string `json:"direction"` // "upload" | "download"
+	Transferred int64  `json:"transferred"`
+	Total       int64  `json:"total"`
+	Pct         int    `json:"pct"`
+	Done        bool   `json:"done"`
+	Err         string `json:"err,omitempty"`
+}
+
+// GetSFTP returns a live SFTP client for hostID, reconnecting once if the cached channel went stale.
+func (p *Pool) GetSFTP(ctx context.Context, hostID string) (*sftp.Client, error) {
+	p.vault.TouchActivity()
+	sc, err := p.getSFTP(ctx, hostID)
+	if err == nil {
+		if _, werr := sc.Getwd(); werr == nil {
+			return sc, nil
+		}
+		p.CloseHost(hostID)
+	}
+	return p.getSFTP(ctx, hostID)
+}
+
+func (p *Pool) getSFTP(ctx context.Context, hostID string) (*sftp.Client, error) {
+	pc, err := p.getOrConnect(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	if pc.sftpClient != nil {
+		return pc.sftpClient, nil
+	}
+	sc, err := sftp.NewClient(pc.client)
+	if err != nil {
+		return nil, fmt.Errorf("初始化 SFTP 通道失败: %w", err)
+	}
+	pc.sftpClient = sc
+	return sc, nil
+}
+
+func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry, error) {
+	p.vault.TouchActivity()
+	if dirPath == "" {
+		dirPath = "/"
+	}
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	infos, err := sc.ReadDir(dirPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取目录 %s 失败: %w", dirPath, err)
+	}
+	entries := make([]FileEntry, 0, len(infos))
+	for _, info := range infos {
+		full := path.Join(dirPath, info.Name())
+		isSymlink := info.Mode()&os.ModeSymlink != 0
+		isDir := info.IsDir()
+		if isSymlink {
+			if targetInfo, serr := sc.Stat(full); serr == nil {
+				isDir = targetInfo.IsDir()
+			}
+		}
+		sizeHuman := "—"
+		if !isDir {
+			sizeHuman = humanBytes(info.Size())
+		}
+		entries = append(entries, FileEntry{
+			Name:      info.Name(),
+			Path:      full,
+			IsDir:     isDir,
+			Size:      info.Size(),
+			SizeHuman: sizeHuman,
+			Modified:  info.ModTime().Format("2006-01-02 15:04"),
+			Perms:     info.Mode().String(),
+			IsSymlink: isSymlink,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries, nil
+}
+
+// ReadTextFile safely reads a text file with 2MB size guard and binary NUL byte detection.
+func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (string, error) {
+	p.vault.TouchActivity()
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return "", err
+	}
+	info, err := sc.Stat(remotePath)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("目标是目录，无法作为文本编辑")
+	}
+	if info.Size() > MaxEditableFileBytes {
+		return "", fmt.Errorf("%w: 文件大小 %s 超过 2 MB 编辑上限，建议下载或查看末尾日志", ErrFileTooLarge, humanBytes(info.Size()))
+	}
+	f, err := sc.Open(remotePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxEditableFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	sampleLen := len(data)
+	if sampleLen > 512 {
+		sampleLen = 512
+	}
+	if bytes.IndexByte(data[:sampleLen], 0) != -1 {
+		return "", fmt.Errorf("%w: 检测到二进制文件，请直接下载查看", ErrBinaryFile)
+	}
+	return string(data), nil
+}
+
+func (p *Pool) TailFile(ctx context.Context, hostID, remotePath string, lines int) (string, error) {
+	if lines <= 0 {
+		lines = 200
+	}
+	return p.Exec(ctx, hostID, "", fmt.Sprintf("tail -n %d -- %s", lines, ShellQuote(remotePath)))
+}
+
+func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content string) error {
+	p.vault.TouchActivity()
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	f, err := sc.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		return fmt.Errorf("写入文件 %s 失败: %w", remotePath, err)
+	}
+	defer f.Close()
+	if _, err := io.WriteString(f, content); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (p *Pool) Mkdir(ctx context.Context, hostID, remotePath string) error {
+	p.vault.TouchActivity()
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	return sc.MkdirAll(remotePath)
+}
+
+func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error {
+	p.vault.TouchActivity()
+	if remotePath == "" || remotePath == "/" {
+		return errors.New("禁止删除根目录")
+	}
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	info, err := sc.Lstat(remotePath)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		_, err = p.Exec(ctx, hostID, "", "rm -rf -- "+ShellQuote(remotePath))
+		return err
+	}
+	return sc.Remove(remotePath)
+}
+
+func (p *Pool) UploadFile(ctx context.Context, hostID, taskID, localPath, remoteDir string, onProgress func(TransferProgress)) error {
+	p.vault.BeginActiveOp()
+	defer p.vault.EndActiveOp()
+
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	src, err := os.Open(localPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+
+	name := filepath.Base(localPath)
+	dstPath := path.Join(remoteDir, name)
+	dst, err := sc.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+
+	return copyWithProgress(ctx, dst, src, st.Size(), taskID, name, "upload", onProgress)
+}
+
+func (p *Pool) DownloadFile(ctx context.Context, hostID, taskID, remotePath, localPath string, onProgress func(TransferProgress)) error {
+	p.vault.BeginActiveOp()
+	defer p.vault.EndActiveOp()
+
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	src, err := sc.Open(remotePath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	dst, err := os.Create(localPath)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+
+	return copyWithProgress(ctx, dst, src, st.Size(), taskID, path.Base(remotePath), "download", onProgress)
+}
+
+func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, total int64, taskID, name, dir string, cb func(TransferProgress)) error {
+	buf := make([]byte, 32*1024)
+	var doneBytes int64
+	lastEmit := time.Time{}
+
+	emit := func(done bool, errStr string) {
+		if cb == nil {
+			return
+		}
+		pct := 100
+		if total > 0 {
+			pct = int((doneBytes * 100) / total)
+		}
+		cb(TransferProgress{
+			TaskID:      taskID,
+			Filename:    name,
+			Direction:   dir,
+			Transferred: doneBytes,
+			Total:       total,
+			Pct:         pct,
+			Done:        done,
+			Err:         errStr,
+		})
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			emit(true, err.Error())
+			return err
+		}
+		n, rerr := src.Read(buf)
+		if n > 0 {
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				emit(true, werr.Error())
+				return werr
+			}
+			doneBytes += int64(n)
+			if time.Since(lastEmit) > 120*time.Millisecond {
+				emit(false, "")
+				lastEmit = time.Now()
+			}
+		}
+		if rerr == io.EOF {
+			emit(true, "")
+			return nil
+		}
+		if rerr != nil {
+			emit(true, rerr.Error())
+			return rerr
+		}
+	}
+}
+
+func humanBytes(b int64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(b)/(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(b)/(1<<10))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}

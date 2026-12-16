@@ -1,0 +1,767 @@
+package store
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sync"
+)
+
+var aliasRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
+
+type HostMeta struct {
+	ID         string   `json:"id"`
+	Alias      string   `json:"alias"`
+	Name       string   `json:"name"`
+	Host       string   `json:"host"`
+	Port       int      `json:"port"`
+	Username   string   `json:"username"`
+	AuthType   string   `json:"authType"` // "ssh_key" | "password"
+	BypassTun  bool     `json:"bypassTun"`
+	AllowAgent bool     `json:"allowAgent"`
+	Hue        string   `json:"hue"`
+	Bookmarks  []string `json:"bookmarks"`
+	HostKeyPub string   `json:"hostKeyPub"` // "<key-type> <base64>"
+	OSName     string   `json:"osName"`
+	NginxDir   string   `json:"nginxDir"`
+}
+
+type ServiceGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type CustomCmds struct {
+	StatusCmd  string `json:"statusCmd"`
+	StartCmd   string `json:"startCmd"`
+	StopCmd    string `json:"stopCmd"`
+	RestartCmd string `json:"restartCmd"`
+	LogPath    string `json:"logPath"`
+}
+
+type QuickAction struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Cmd   string `json:"cmd"`
+}
+
+type WorkbenchItem struct {
+	ID           string        `json:"id"`
+	Title        string        `json:"title"`
+	GroupID      string        `json:"groupId"`
+	HostID       string        `json:"hostId"`
+	Kind         string        `json:"kind"` // "nginx" | "pm2" | "systemd" | "git" | "custom"
+	Target       string        `json:"target"`
+	Workdir      string        `json:"workdir"`
+	Endpoint     string        `json:"endpoint"`
+	WebURL       string        `json:"webUrl,omitempty"`
+	ConfigPath   string        `json:"configPath,omitempty"`
+	Note         string        `json:"note"`
+	QuickActions []QuickAction `json:"quickActions,omitempty"`
+	CustomCmds   *CustomCmds   `json:"customCmds,omitempty"`
+}
+
+type GitRepoBinding struct {
+	ID            string `json:"id"`
+	HostID        string `json:"hostId"`
+	Name          string `json:"name"`
+	Path          string `json:"path"`
+	Remote        string `json:"remote"`
+	Branch        string `json:"branch"`
+	AuthMode      string `json:"authMode"`     // "server_local" or GitCredMeta.ID
+	PullStrategy  string `json:"pullStrategy"` // "ff-only" | "rebase" | "reset"
+	LinkedService string `json:"linkedService"`
+	PostPullCmd   string `json:"postPullCmd"`
+}
+
+type GitCredMeta struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Kind     string `json:"kind"` // "ssh_key" | "https_token"
+	Username string `json:"username,omitempty"`
+}
+
+type Settings struct {
+	AgentGlobalEnabled bool   `json:"agentGlobalEnabled"`
+	AutoLockMinutes    int    `json:"autoLockMinutes"`
+	Theme              string `json:"theme"` // "system" | "dark" | "light"
+}
+
+type AppState struct {
+	Hosts        []HostMeta       `json:"hosts"`
+	Groups       []ServiceGroup   `json:"groups"`
+	Workbench    []WorkbenchItem  `json:"workbench"`
+	GitRepos     []GitRepoBinding `json:"gitRepos"`
+	GitCredMetas []GitCredMeta    `json:"gitCredMetas"`
+	Settings     Settings         `json:"settings"`
+}
+
+type SecureBackend interface {
+	GetEncryptedState() ([]byte, error)
+	SetEncryptedState(raw []byte) error
+}
+
+type publicSettings struct {
+	AutoLockMinutes int    `json:"autoLockMinutes"`
+	Theme           string `json:"theme"`
+}
+
+type publicPrefsFile struct {
+	Settings publicSettings `json:"settings"`
+}
+
+type Store struct {
+	mu      sync.RWMutex
+	dataDir string
+	path    string
+	state   AppState
+	secure  SecureBackend
+}
+
+func DefaultDataDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "Library", "Application Support", "SSHPanel"), nil
+}
+
+func NewStore(dataDir string) (*Store, error) {
+	if dataDir == "" {
+		var err error
+		dataDir, err = DefaultDataDir()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create data dir: %w", err)
+	}
+	s := &Store{
+		dataDir: dataDir,
+		path:    filepath.Join(dataDir, "state.json"),
+		state: AppState{
+			Hosts:        []HostMeta{},
+			Groups:       []ServiceGroup{},
+			Workbench:    []WorkbenchItem{},
+			GitRepos:     []GitRepoBinding{},
+			GitCredMetas: []GitCredMeta{},
+			Settings: Settings{
+				AgentGlobalEnabled: false,
+				AutoLockMinutes:    15,
+				Theme:              "system",
+			},
+		},
+	}
+	if err := s.load(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) DataDir() string {
+	return s.dataDir
+}
+
+// BindSecureBackend attaches an encrypted Vault backend so all sensitive metadata
+// (hosts, credentials metadata, workbench, git repos, and AgentGlobalEnabled) is stored
+// inside AES-256-GCM authenticated vault.enc instead of plaintext state.json.
+func (s *Store) BindSecureBackend(b SecureBackend) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.secure = b
+	// Keep only non-sensitive UI preferences in memory until Vault is unlocked.
+	s.clearSensitiveLocked()
+}
+
+// ClearSensitiveInMemory wipes all sensitive state from memory when the Vault locks.
+func (s *Store) ClearSensitiveInMemory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clearSensitiveLocked()
+}
+
+func (s *Store) clearSensitiveLocked() {
+	s.state.Hosts = []HostMeta{}
+	s.state.Groups = []ServiceGroup{}
+	s.state.Workbench = []WorkbenchItem{}
+	s.state.GitRepos = []GitRepoBinding{}
+	s.state.GitCredMetas = []GitCredMeta{}
+	s.state.Settings.AgentGlobalEnabled = false
+}
+
+// SyncOnUnlock loads encrypted AppState from vault.enc. If vault.enc does not yet have an
+// AppState (upgrading from legacy plaintext state.json), it performs a lossless one-time
+// migration into vault.enc and scrubs sensitive data from state.json on disk.
+func (s *Store) SyncOnUnlock() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.secure == nil {
+		return nil
+	}
+
+	encRaw, err := s.secure.GetEncryptedState()
+	if err != nil {
+		return err
+	}
+
+	if len(encRaw) > 0 {
+		var loaded AppState
+		if err := json.Unmarshal(encRaw, &loaded); err != nil {
+			return fmt.Errorf("parse encrypted appState: %w", err)
+		}
+		normalizeAppState(&loaded)
+		s.state = loaded
+		// Ensure plaintext state.json contains ONLY non-sensitive public prefs (scrub any external tampering)
+		_ = s.savePublicPrefsLocked()
+		return nil
+	}
+
+	// One-time lossless migration from legacy plaintext state.json (if present)
+	var legacy AppState
+	if raw, rerr := os.ReadFile(s.path); rerr == nil && len(raw) > 0 {
+		_ = json.Unmarshal(raw, &legacy)
+	}
+	normalizeAppState(&legacy)
+	s.state = legacy
+	return s.saveLocked()
+}
+
+func normalizeAppState(st *AppState) {
+	if st.Hosts == nil {
+		st.Hosts = []HostMeta{}
+	}
+	if st.Groups == nil {
+		st.Groups = []ServiceGroup{}
+	}
+	if st.Workbench == nil {
+		st.Workbench = []WorkbenchItem{}
+	}
+	if st.GitRepos == nil {
+		st.GitRepos = []GitRepoBinding{}
+	}
+	if st.GitCredMetas == nil {
+		st.GitCredMetas = []GitCredMeta{}
+	}
+	if st.Settings.AutoLockMinutes <= 0 {
+		st.Settings.AutoLockMinutes = 15
+	}
+	if st.Settings.Theme == "" {
+		st.Settings.Theme = "system"
+	}
+}
+
+func (s *Store) load() error {
+	raw, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read state.json: %w", err)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(raw, &s.state); err != nil {
+		return fmt.Errorf("parse state.json: %w", err)
+	}
+	normalizeAppState(&s.state)
+	return nil
+}
+
+func (s *Store) savePublicPrefsLocked() error {
+	prefs := publicPrefsFile{
+		Settings: publicSettings{
+			AutoLockMinutes: s.state.Settings.AutoLockMinutes,
+			Theme:           s.state.Settings.Theme,
+		},
+	}
+	data, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFileAtomic(s.path, data, 0o600)
+}
+
+func (s *Store) saveLocked() error {
+	data, err := json.MarshalIndent(s.state, "", "  ")
+	if err != nil {
+		return err
+	}
+	if s.secure != nil {
+		if err := s.secure.SetEncryptedState(data); err != nil {
+			return err
+		}
+		return s.savePublicPrefsLocked()
+	}
+	return WriteFileAtomic(s.path, data, 0o600)
+}
+
+func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	rnd := make([]byte, 8)
+	_, _ = rand.Read(rnd)
+	tmp := filepath.Join(dir, fmt.Sprintf(".%s.%s.tmp", filepath.Base(path), hex.EncodeToString(rnd)))
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func NewID(prefix string) string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return prefix + "-" + hex.EncodeToString(b)
+}
+
+func ValidateAlias(alias string) error {
+	if !aliasRegex.MatchString(alias) {
+		return fmt.Errorf("主机别名仅允许字母、数字、短横线与下划线（1-48 字符）")
+	}
+	return nil
+}
+
+// --- Hosts ---
+
+func (s *Store) ListHosts() []HostMeta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]HostMeta, len(s.state.Hosts))
+	copy(out, s.state.Hosts)
+	return out
+}
+
+func (s *Store) GetHost(id string) (HostMeta, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, h := range s.state.Hosts {
+		if h.ID == id {
+			return h, true
+		}
+	}
+	return HostMeta{}, false
+}
+
+func (s *Store) GetHostByAlias(alias string) (HostMeta, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, h := range s.state.Hosts {
+		if h.Alias == alias {
+			return h, true
+		}
+	}
+	return HostMeta{}, false
+}
+
+func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
+	if err := ValidateAlias(h.Alias); err != nil {
+		return HostMeta{}, err
+	}
+	if h.Host == "" || h.Username == "" {
+		return HostMeta{}, errors.New("主机地址与用户名不能为空")
+	}
+	if h.Port <= 0 {
+		h.Port = 22
+	}
+	if h.AuthType != "password" && h.AuthType != "ssh_key" {
+		h.AuthType = "ssh_key"
+	}
+	if h.Hue == "" {
+		h.Hue = "#7c6cff"
+	}
+	if h.NginxDir == "" {
+		h.NginxDir = "/etc/nginx/conf.d"
+	}
+	if len(h.Bookmarks) == 0 {
+		h.Bookmarks = []string{"/", "/etc/nginx", "/var/www", "/opt"}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.state.Hosts {
+		if existing.Alias == h.Alias && existing.ID != h.ID {
+			return HostMeta{}, fmt.Errorf("别名 %q 已被其他主机使用", h.Alias)
+		}
+	}
+
+	if h.ID == "" {
+		h.ID = NewID("host")
+		s.state.Hosts = append(s.state.Hosts, h)
+	} else {
+		found := false
+		for i, existing := range s.state.Hosts {
+			if existing.ID == h.ID {
+				if h.HostKeyPub == "" && existing.Host == h.Host && existing.Port == h.Port {
+					h.HostKeyPub = existing.HostKeyPub
+				}
+				if h.OSName == "" {
+					h.OSName = existing.OSName
+				}
+				s.state.Hosts[i] = h
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.Hosts = append(s.state.Hosts, h)
+		}
+	}
+	if err := s.saveLocked(); err != nil {
+		return HostMeta{}, err
+	}
+	return h, nil
+}
+
+func (s *Store) UpdateHostKeyPub(hostID, pubLine string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].ID == hostID {
+			s.state.Hosts[i].HostKeyPub = pubLine
+			return s.saveLocked()
+		}
+	}
+	return errors.New("host not found")
+}
+
+func (s *Store) UpdateHostOS(hostID, osName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].ID == hostID {
+			if s.state.Hosts[i].OSName == osName {
+				return nil
+			}
+			s.state.Hosts[i].OSName = osName
+			return s.saveLocked()
+		}
+	}
+	return nil
+}
+
+func (s *Store) UpdateHostBookmarks(hostID string, bookmarks []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].ID == hostID {
+			s.state.Hosts[i].Bookmarks = bookmarks
+			return s.saveLocked()
+		}
+	}
+	return errors.New("host not found")
+}
+
+func (s *Store) UpdateHostNginxDir(hostID, nginxDir string) (HostMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].ID == hostID {
+			s.state.Hosts[i].NginxDir = nginxDir
+			if err := s.saveLocked(); err != nil {
+				return HostMeta{}, err
+			}
+			return s.state.Hosts[i], nil
+		}
+	}
+	return HostMeta{}, errors.New("host not found")
+}
+
+func (s *Store) DeleteHost(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.Hosts[:0]
+	for _, h := range s.state.Hosts {
+		if h.ID != id {
+			next = append(next, h)
+		}
+	}
+	s.state.Hosts = next
+	// Cascade remove workbench items and git repos bound to deleted host
+	wb := s.state.Workbench[:0]
+	for _, w := range s.state.Workbench {
+		if w.HostID != id {
+			wb = append(wb, w)
+		}
+	}
+	s.state.Workbench = wb
+	gr := s.state.GitRepos[:0]
+	for _, r := range s.state.GitRepos {
+		if r.HostID != id {
+			gr = append(gr, r)
+		}
+	}
+	s.state.GitRepos = gr
+	return s.saveLocked()
+}
+
+// --- Groups ---
+
+func (s *Store) ListGroups() []ServiceGroup {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ServiceGroup, len(s.state.Groups))
+	copy(out, s.state.Groups)
+	return out
+}
+
+func (s *Store) SaveGroup(g ServiceGroup) (ServiceGroup, error) {
+	if g.Name == "" {
+		return ServiceGroup{}, errors.New("分组名称不能为空")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if g.ID == "" {
+		g.ID = NewID("grp")
+		s.state.Groups = append(s.state.Groups, g)
+	} else {
+		updated := false
+		for i := range s.state.Groups {
+			if s.state.Groups[i].ID == g.ID {
+				s.state.Groups[i].Name = g.Name
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			s.state.Groups = append(s.state.Groups, g)
+		}
+	}
+	return g, s.saveLocked()
+}
+
+func (s *Store) DeleteGroup(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.Groups[:0]
+	for _, g := range s.state.Groups {
+		if g.ID != id {
+			next = append(next, g)
+		}
+	}
+	s.state.Groups = next
+	for i := range s.state.Workbench {
+		if s.state.Workbench[i].GroupID == id {
+			s.state.Workbench[i].GroupID = ""
+		}
+	}
+	return s.saveLocked()
+}
+
+// --- Workbench ---
+
+func (s *Store) ListWorkbench() []WorkbenchItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]WorkbenchItem, len(s.state.Workbench))
+	copy(out, s.state.Workbench)
+	return out
+}
+
+func (s *Store) SaveWorkbenchItem(item WorkbenchItem) (WorkbenchItem, error) {
+	if item.Title == "" || item.HostID == "" {
+		return WorkbenchItem{}, errors.New("卡片标题与所属主机不能为空")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if item.ID == "" {
+		item.ID = NewID("wb")
+		s.state.Workbench = append([]WorkbenchItem{item}, s.state.Workbench...)
+	} else {
+		found := false
+		for i := range s.state.Workbench {
+			if s.state.Workbench[i].ID == item.ID {
+				s.state.Workbench[i] = item
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.Workbench = append([]WorkbenchItem{item}, s.state.Workbench...)
+		}
+	}
+	return item, s.saveLocked()
+}
+
+func (s *Store) RemoveWorkbenchItem(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.Workbench[:0]
+	for _, w := range s.state.Workbench {
+		if w.ID != id {
+			next = append(next, w)
+		}
+	}
+	s.state.Workbench = next
+	return s.saveLocked()
+}
+
+// --- Git Repos ---
+
+func (s *Store) ListGitRepos(hostID string) []GitRepoBinding {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []GitRepoBinding
+	for _, r := range s.state.GitRepos {
+		if hostID == "" || r.HostID == hostID {
+			out = append(out, r)
+		}
+	}
+	if out == nil {
+		out = []GitRepoBinding{}
+	}
+	return out
+}
+
+func (s *Store) GetGitRepo(id string) (GitRepoBinding, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.state.GitRepos {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return GitRepoBinding{}, false
+}
+
+func (s *Store) SaveGitRepo(r GitRepoBinding) (GitRepoBinding, error) {
+	if r.HostID == "" || r.Path == "" {
+		return GitRepoBinding{}, errors.New("主机与仓库路径不能为空")
+	}
+	if r.PullStrategy == "" {
+		r.PullStrategy = "ff-only"
+	}
+	if r.AuthMode == "" {
+		r.AuthMode = "server_local"
+	}
+	if r.Name == "" {
+		r.Name = filepath.Base(r.Path)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.ID == "" {
+		r.ID = NewID("git")
+		s.state.GitRepos = append(s.state.GitRepos, r)
+	} else {
+		found := false
+		for i := range s.state.GitRepos {
+			if s.state.GitRepos[i].ID == r.ID {
+				s.state.GitRepos[i] = r
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.GitRepos = append(s.state.GitRepos, r)
+		}
+	}
+	return r, s.saveLocked()
+}
+
+func (s *Store) DeleteGitRepo(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.GitRepos[:0]
+	for _, r := range s.state.GitRepos {
+		if r.ID != id {
+			next = append(next, r)
+		}
+	}
+	s.state.GitRepos = next
+	return s.saveLocked()
+}
+
+// --- Git Cred Metas ---
+
+func (s *Store) ListGitCredMetas() []GitCredMeta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]GitCredMeta, len(s.state.GitCredMetas))
+	copy(out, s.state.GitCredMetas)
+	return out
+}
+
+func (s *Store) SaveGitCredMeta(m GitCredMeta) (GitCredMeta, error) {
+	if m.Label == "" {
+		return GitCredMeta{}, errors.New("凭据名称不能为空")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m.ID == "" {
+		m.ID = NewID("gc")
+		s.state.GitCredMetas = append(s.state.GitCredMetas, m)
+	} else {
+		found := false
+		for i := range s.state.GitCredMetas {
+			if s.state.GitCredMetas[i].ID == m.ID {
+				s.state.GitCredMetas[i] = m
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.GitCredMetas = append(s.state.GitCredMetas, m)
+		}
+	}
+	return m, s.saveLocked()
+}
+
+func (s *Store) DeleteGitCredMeta(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.GitCredMetas[:0]
+	for _, m := range s.state.GitCredMetas {
+		if m.ID != id {
+			next = append(next, m)
+		}
+	}
+	s.state.GitCredMetas = next
+	return s.saveLocked()
+}
+
+// --- Settings ---
+
+func (s *Store) GetSettings() Settings {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state.Settings
+}
+
+func (s *Store) SaveSettings(cfg Settings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cfg.AutoLockMinutes < 0 {
+		cfg.AutoLockMinutes = 15
+	}
+	if cfg.Theme == "" {
+		cfg.Theme = "system"
+	}
+	s.state.Settings = cfg
+	return s.saveLocked()
+}

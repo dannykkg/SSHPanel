@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_PATH="$ROOT_DIR/build/bin/SSHPanel.app"
+SP_BIN="$ROOT_DIR/bin/sp"
+
+# 确保 ~/go/bin 与常见路径在 PATH 中
+GOPATH_BIN="$(go env GOPATH 2>/dev/null || echo "$HOME/go")/bin"
+export PATH="/usr/local/go/bin:$GOPATH_BIN:/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+WAILS_BIN="$(command -v wails || true)"
+if [[ -z "$WAILS_BIN" && -x "$GOPATH_BIN/wails" ]]; then
+  WAILS_BIN="$GOPATH_BIN/wails"
+fi
+
+require_wails() {
+  if [[ -z "$WAILS_BIN" ]]; then
+    echo "未找到 wails 命令，正在安装 Wails v2 CLI..."
+    go install github.com/wailsapp/wails/v2/cmd/wails@latest
+    WAILS_BIN="$GOPATH_BIN/wails"
+  fi
+}
+
+do_build() {
+  require_wails
+  echo "==> 编译 SSHPanel.app ..."
+  (cd "$ROOT_DIR" && "$WAILS_BIN" build -clean)
+  echo "==> 编译 sp 命令行工具..."
+  mkdir -p "$ROOT_DIR/bin"
+  (cd "$ROOT_DIR" && go build -o "$SP_BIN" ./cmd/sp)
+  cp "$SP_BIN" "$APP_PATH/Contents/MacOS/sp"
+  chmod +x "$APP_PATH/Contents/MacOS/sp"
+  echo "==> 构建完成："
+  echo "    应用: $APP_PATH"
+  echo "    CLI : $SP_BIN"
+}
+
+do_open() {
+  if [[ ! -d "$APP_PATH" ]]; then
+    echo "未找到已编译应用，先执行构建..."
+    do_build
+  fi
+  echo "==> 启动 SSHPanel.app ..."
+  open "$APP_PATH"
+}
+
+do_dev() {
+  require_wails
+  echo "==> 启动 Wails 开发模式（热重载）..."
+  cd "$ROOT_DIR"
+  exec "$WAILS_BIN" dev
+}
+
+do_test() {
+  echo "==> 运行 Go 测试..."
+  (cd "$ROOT_DIR" && go test -count=1 ./...)
+  echo "==> 检查前端 TypeScript 编译..."
+  (cd "$ROOT_DIR/frontend" && npx tsc --noEmit)
+  echo "==> 全部检查通过"
+}
+
+do_install() {
+  if [[ ! -d "$APP_PATH" || ! -x "$SP_BIN" ]]; then
+    do_build
+  fi
+  echo "==> 安装 SSHPanel.app 到 /Applications ..."
+  rm -rf /Applications/SSHPanel.app
+  cp -R "$APP_PATH" /Applications/SSHPanel.app
+
+  SP_TARGET="/usr/local/bin/sp"
+  if ln -sf "/Applications/SSHPanel.app/Contents/MacOS/sp" "$SP_TARGET" 2>/dev/null; then
+    echo "==> 已软链 sp 到 $SP_TARGET"
+  else
+    mkdir -p "$HOME/.local/bin"
+    SP_TARGET="$HOME/.local/bin/sp"
+    ln -sf "/Applications/SSHPanel.app/Contents/MacOS/sp" "$SP_TARGET"
+    echo "==> 已软链 sp 到 $SP_TARGET（请确保 ~/.local/bin 在 PATH 中）"
+  fi
+  echo "==> 安装完成，可在聚焦搜索(Spotlight)直接打开 SSHPanel"
+}
+
+usage() {
+  cat <<'EOF'
+SSHPanel 启动脚本
+
+用法:
+  ./start.sh           启动已编译的 SSHPanel.app（未编译时自动构建）
+  ./start.sh dev       以 Wails 热重载开发模式启动
+  ./start.sh build     重新编译 SSHPanel.app 和 sp 命令行工具
+  ./start.sh test      运行后端 Go 测试与前端类型检查
+  ./start.sh install   安装到 /Applications/SSHPanel.app 并软链 sp 到 PATH
+  ./start.sh help      显示帮助
+EOF
+}
+
+case "${1:-open}" in
+  open|start) do_open ;;
+  dev)        do_dev ;;
+  build)      do_build ;;
+  test)       do_test ;;
+  install)    do_install ;;
+  help|-h|--help) usage ;;
+  *)
+    echo "未知命令: $1" >&2
+    usage
+    exit 1
+    ;;
+esac

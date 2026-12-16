@@ -1,0 +1,289 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import { api, onEvent } from '../api/backend';
+import type { HostMeta } from '../types';
+import { Icon } from './Icons';
+
+interface Props {
+  open: boolean;
+  hosts: HostMeta[];
+  hostId: string;
+  cwd: string;
+  connectNonce: number;
+  onChangeHost: (hostId: string) => void;
+  onClose: () => void;
+}
+
+function encodeBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+export const TerminalDrawer: React.FC<Props> = ({
+  open,
+  hosts,
+  hostId,
+  cwd,
+  connectNonce,
+  onChangeHost,
+  onClose,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const sessionIdRef = useRef<string>('');
+  const hostsRef = useRef<HostMeta[]>(hosts);
+  hostsRef.current = hosts;
+  const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+  const [height, setHeight] = useState(280);
+
+  // Mount a fresh xterm instance whenever the drawer opens, and cleanly dispose it + close PTY when closed
+  useEffect(() => {
+    if (!open || !containerRef.current) return;
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 12.5,
+      lineHeight: 1.45,
+      fontFamily: '"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace',
+      theme: {
+        background: '#0b0d12',
+        foreground: '#cfd6e4',
+        cursor: '#7c6cff',
+        selectionBackground: 'rgba(124, 108, 255, 0.3)',
+      },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(containerRef.current);
+    const fitTimer = window.setTimeout(() => {
+      try {
+        fit.fit();
+      } catch {}
+    }, 30);
+
+    const dataDisp = term.onData((data) => {
+      const sid = sessionIdRef.current;
+      if (sid) {
+        api.writeTerminal(sid, encodeBase64(data)).catch(() => {});
+      }
+    });
+
+    termRef.current = term;
+    fitRef.current = fit;
+
+    const onResize = () => {
+      if (!fitRef.current || !termRef.current) return;
+      try {
+        fitRef.current.fit();
+        const sid = sessionIdRef.current;
+        if (sid) {
+          api.resizeTerminal(sid, termRef.current.cols, termRef.current.rows).catch(() => {});
+        }
+      } catch {}
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.clearTimeout(fitTimer);
+      window.removeEventListener('resize', onResize);
+      dataDisp.dispose();
+      if (sessionIdRef.current) {
+        const old = sessionIdRef.current;
+        sessionIdRef.current = '';
+        api.closeTerminal(old).catch(() => {});
+      }
+      term.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+      setStatus('idle');
+    };
+  }, [open]);
+
+  // Refit whenever height changes or drawer re-opens
+  useEffect(() => {
+    if (!open || !fitRef.current || !termRef.current) return;
+    const t = setTimeout(() => {
+      try {
+        fitRef.current?.fit();
+        const sid = sessionIdRef.current;
+        if (sid && termRef.current) {
+          api.resizeTerminal(sid, termRef.current.cols, termRef.current.rows).catch(() => {});
+        }
+      } catch {}
+    }, 40);
+    return () => clearTimeout(t);
+  }, [open, height]);
+
+  // Connect / reconnect PTY when hostId, cwd, or connectNonce changes while open
+  useEffect(() => {
+    if (!open || !hostId) return;
+    let cancelled = false;
+    let offOut = () => {};
+    let offExit = () => {};
+
+    const startSession = async () => {
+      // Close any existing session
+      if (sessionIdRef.current) {
+        const old = sessionIdRef.current;
+        sessionIdRef.current = '';
+        api.closeTerminal(old).catch(() => {});
+      }
+
+      // Wait briefly if xterm is just mounting
+      if (!termRef.current) {
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      if (cancelled || !termRef.current) return;
+
+      const host = hostsRef.current.find((h) => h.id === hostId);
+      termRef.current.reset();
+      termRef.current.writeln(
+        `\x1b[38;5;110m→ 正在连接 ${host?.name || hostId} (${cwd || '/'})\x1b[0m`,
+      );
+      setStatus('connecting');
+
+      try {
+        fitRef.current?.fit();
+      } catch {}
+      const cols = termRef.current.cols || 100;
+      const rows = termRef.current.rows || 18;
+
+      try {
+        const sid = await api.openTerminal(hostId, cwd, cols, rows);
+        if (cancelled) {
+          api.closeTerminal(sid).catch(() => {});
+          return;
+        }
+        sessionIdRef.current = sid;
+        setStatus('connected');
+
+        offOut = onEvent<string>('terminal:output:' + sid, (b64) => {
+          if (termRef.current && b64) {
+            termRef.current.write(decodeBase64ToBytes(b64));
+          }
+        });
+        offExit = onEvent('terminal:exit:' + sid, () => {
+          if (sessionIdRef.current === sid) {
+            sessionIdRef.current = '';
+            setStatus('idle');
+            termRef.current?.writeln('\r\n\x1b[38;5;245m[会话已结束]\x1b[0m');
+          }
+        });
+        termRef.current.focus();
+      } catch (err: any) {
+        if (!cancelled) {
+          setStatus('error');
+          termRef.current?.writeln(`\x1b[31m连接失败: ${err?.message || err}\x1b[0m`);
+        }
+      }
+    };
+
+    startSession();
+    return () => {
+      cancelled = true;
+      offOut();
+      offExit();
+      if (sessionIdRef.current) {
+        const old = sessionIdRef.current;
+        sessionIdRef.current = '';
+        api.closeTerminal(old).catch(() => {});
+      }
+    };
+  }, [open, hostId, cwd, connectNonce]);
+
+  const sendQuick = (cmd: string) => {
+    const sid = sessionIdRef.current;
+    if (!sid) return;
+    api.writeTerminal(sid, encodeBase64(cmd + '\n')).catch(() => {});
+    termRef.current?.focus();
+  };
+
+  const handleDragStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = height;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(180, Math.min(560, startH + (startY - ev.clientY)));
+      setHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  if (!open) return null;
+
+  return (
+    <section className="term shrink-0 flex flex-col" style={{ height }}>
+      <div
+        onMouseDown={handleDragStart}
+        className="h-1 cursor-row-resize hover:bg-[var(--acc)]/50 transition-colors"
+        title="拖拽调整终端高度"
+      />
+      <div className="h-10 px-4 flex items-center gap-3 border-b border-white/[.06] shrink-0">
+        <span className="flex items-center gap-2 text-[13px] font-medium text-white/90">
+          <Icon name="terminal" className="w-4 h-4" />
+          终端
+          <span
+            className={`dot dot-still ${
+              status === 'connected' ? 'dot-ok' : status === 'error' ? 'dot-err' : 'dot-warn'
+            }`}
+          />
+        </span>
+
+        <select
+          className="t-select"
+          value={hostId}
+          onChange={(e) => onChangeHost(e.target.value)}
+        >
+          {hosts.map((h) => (
+            <option key={h.id} value={h.id}>
+              {h.name}
+            </option>
+          ))}
+        </select>
+
+        <span className="mono text-[12px] text-white/40 truncate">{cwd || '/'}</span>
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <button className="t-chip mono" onClick={() => sendQuick('ls -la')}>
+            ls -la
+          </button>
+          <button className="t-chip mono" onClick={() => sendQuick('df -h')}>
+            df -h
+          </button>
+          <button className="t-chip mono" onClick={() => sendQuick('ss -tulpn')}>
+            ss -tulpn
+          </button>
+          <button className="t-chip mono hidden lg:inline-flex" onClick={() => sendQuick('pm2 list')}>
+            pm2 list
+          </button>
+          <button className="t-chip" onClick={() => termRef.current?.clear()}>
+            清屏
+          </button>
+          <button className="t-chip" onClick={onClose} title="收起终端">
+            <Icon name="x" className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={containerRef}
+        onClick={() => termRef.current?.focus()}
+        className="flex-1 min-h-0 px-3 py-2 overflow-hidden"
+      />
+    </section>
+  );
+};

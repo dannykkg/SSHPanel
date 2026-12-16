@@ -1,0 +1,1387 @@
+import React, { useEffect, useState } from 'react';
+import { api, onEvent } from '../api/backend';
+import type {
+  FileEntry,
+  GitCredMeta,
+  GitPullStep,
+  GitRepoBinding,
+  GitRepoStatus,
+  HostMeta,
+  HostMetrics,
+  LocalNetStatus,
+  NginxConfSummary,
+  NginxDoc,
+  NginxSaveResult,
+  Pm2Process,
+  SystemdUnit,
+  SystemdUnitBlock,
+} from '../types';
+import { Icon, Tile } from '../components/Icons';
+import { NginxEditorPanel } from '../components/NginxEditorPanel';
+import { RemoteFilePickerModal } from '../components/RemoteFilePickerModal';
+
+export type HostTab = 'files' | 'nginx' | 'systemd' | 'pm2' | 'git' | 'planned';
+
+interface Props {
+  host: HostMeta;
+  metrics?: HostMetrics;
+  netStatus: LocalNetStatus | null;
+  activeTab: HostTab;
+  initialDir?: string;
+  initialNginxPath?: string;
+  gitCreds: GitCredMeta[];
+  onChangeTab: (tab: HostTab) => void;
+  onToggleBypassTun: () => void;
+  onEditHost: () => void;
+  onHostUpdated: (h: HostMeta) => void;
+  onOpenTerminal: (hostId: string, cwd: string) => void;
+  onQuickPin: (kind: 'systemd' | 'pm2' | 'nginx' | 'git', target: string, label: string, workdir: string) => void;
+  onOpenFileEditor: (hostId: string, path: string, content: string, readOnly?: boolean) => void;
+  onOpenLogModal: (title: string, content: string) => void;
+  onOpenSystemdBlocks: (unit: string, blocks: SystemdUnitBlock[]) => void;
+  onOpenGitCreds: () => void;
+  onOpenBindGit: () => void;
+  onOpenNewFolder: (cwd: string, onDone: () => void) => void;
+  onToast: (msg: string) => void;
+}
+
+const PLANNED_ITEMS = [
+  { name: 'MySQL / MariaDB', cat: '数据库与缓存', desc: '状态、连接数、库表概览与一键备份' },
+  { name: 'Redis', cat: '数据库与缓存', desc: '内存水位、连接数与 Key 浏览' },
+  { name: 'PostgreSQL', cat: '数据库与缓存', desc: '活跃连接与数据库容量' },
+  { name: 'MongoDB', cat: '数据库与缓存', desc: '实例状态与集合概览' },
+  { name: 'Docker', cat: '容器与编排', desc: '容器卡片、端口映射与实时日志' },
+  { name: 'Docker Compose', cat: '容器与编排', desc: '按项目一键拉起与重启' },
+  { name: 'Crontab', cat: '系统工具', desc: '可视化定时任务与开关' },
+  { name: 'Caddy', cat: '系统工具', desc: 'Caddyfile 分块编辑与自动 HTTPS' },
+  { name: 'UFW / Firewalld', cat: '系统工具', desc: '端口放行一键开关' },
+  { name: 'Supervisor', cat: '系统工具', desc: '守护进程启停与日志' },
+];
+
+const BLOCK_META: Record<string, [string, string]> = {
+  base: ['globe', '#4f8bff'],
+  ssl: ['lock', '#10b981'],
+  proxy: ['route', '#a855f7'],
+  cache: ['zap', '#f59e0b'],
+  location: ['route', '#38bdf8'],
+  custom: ['code', '#94a3b8'],
+};
+
+function fileHue(name: string): string {
+  if (name.endsWith('.sh')) return '#10b981';
+  if (/\.(json|cjs|js|ts)$/.test(name)) return '#f59e0b';
+  if (name.endsWith('.conf')) return '#4f8bff';
+  if (/\.ya?ml$/.test(name)) return '#a855f7';
+  if (name.endsWith('.gz') || name.endsWith('.zip')) return '#ef4444';
+  return '#94a3b8';
+}
+
+const LatencySparkline: React.FC<{ points: number[] }> = ({ points }) => {
+  const arr = points.length >= 2 ? points : [18, 16, 17, 15, 16];
+  const max = Math.max(...arr, 30);
+  const coords = arr
+    .map((v, i) => {
+      const x = (i / Math.max(1, arr.length - 1)) * 100;
+      const y = 26 - Math.min(22, (v / max) * 20);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+  return (
+    <svg viewBox="0 0 100 28" preserveAspectRatio="none" className="w-full h-8 mt-2">
+      <defs>
+        <linearGradient id="sparkGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="var(--acc)" stopOpacity="0.28" />
+          <stop offset="1" stopColor="var(--acc)" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <polygon points={`0,28 ${coords} 100,28`} fill="url(#sparkGrad)" />
+      <polyline
+        points={coords}
+        fill="none"
+        stroke="var(--acc)"
+        strokeWidth="1.6"
+        vectorEffect="non-scaling-stroke"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+};
+
+export const HostDetailView: React.FC<Props> = ({
+  host,
+  metrics,
+  netStatus,
+  activeTab,
+  initialDir,
+  initialNginxPath,
+  gitCreds,
+  onChangeTab,
+  onToggleBypassTun,
+  onEditHost,
+  onHostUpdated,
+  onOpenTerminal,
+  onQuickPin,
+  onOpenFileEditor,
+  onOpenLogModal,
+  onOpenSystemdBlocks,
+  onOpenGitCreds,
+  onOpenBindGit,
+  onOpenNewFolder,
+  onToast,
+}) => {
+  const [latencyHist, setLatencyHist] = useState<number[]>([]);
+
+  // Files state
+  const [cwd, setCwd] = useState(initialDir || '/');
+  const [files, setFiles] = useState<FileEntry[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+
+  // Nginx state
+  const [nginxDirInput, setNginxDirInput] = useState(host.nginxDir || '/etc/nginx/conf.d');
+  const [nginxPickerOpen, setNginxPickerOpen] = useState(false);
+  const [detectedNginxDirs, setDetectedNginxDirs] = useState<string[]>([]);
+  const [detectingNginx, setDetectingNginx] = useState(false);
+  const [nginxList, setNginxList] = useState<NginxConfSummary[]>([]);
+  const [activeConfPath, setActiveConfPath] = useState(initialNginxPath || '');
+  const [nginxDoc, setNginxDoc] = useState<NginxDoc | null>(null);
+  const [nginxMode, setNginxMode] = useState<'blocks' | 'raw'>('blocks');
+  const [nginxRawPreview, setNginxRawPreview] = useState('');
+  const [nginxBanner, setNginxBanner] = useState<NginxSaveResult | null>(null);
+  const [loadingNginx, setLoadingNginx] = useState(false);
+  const [savingNginx, setSavingNginx] = useState(false);
+
+  // Systemd state
+  const [units, setUnits] = useState<SystemdUnit[]>([]);
+  const [loadingSystemd, setLoadingSystemd] = useState(false);
+  const [sdQuery, setSdQuery] = useState('');
+  const [sdFilter, setSdFilter] = useState<'all' | 'active' | 'failed' | 'inactive'>('all');
+
+  // PM2 state
+  const [pm2List, setPm2List] = useState<Pm2Process[]>([]);
+  const [loadingPm2, setLoadingPm2] = useState(false);
+
+  // Git state
+  const [gitBindings, setGitBindings] = useState<GitRepoBinding[]>([]);
+  const [gitStatuses, setGitStatuses] = useState<Record<string, GitRepoStatus>>({});
+  const [gitPullSteps, setGitPullSteps] = useState<Record<string, GitPullStep[]>>({});
+  const [pullingRepo, setPullingRepo] = useState<string>('');
+  const [loadingGit, setLoadingGit] = useState(false);
+
+  // Record latency history + periodic 5s metric polling while viewing host
+  useEffect(() => {
+    if (metrics?.online && metrics.latencyMs >= 0) {
+      setLatencyHist((prev) => [...prev.slice(-24), metrics.latencyMs]);
+    }
+  }, [metrics?.latencyMs, metrics?.online]);
+
+  useEffect(() => {
+    setLatencyHist([]);
+    setCwd(initialDir || '/');
+    setActiveConfPath(initialNginxPath || '');
+    setNginxDirInput(host.nginxDir || '/etc/nginx/conf.d');
+    setDetectedNginxDirs([]);
+    setNginxDoc(null);
+    setNginxBanner(null);
+
+    api.collectHostMetrics(host.id).catch(() => {});
+    const timer = setInterval(() => {
+      api.collectHostMetrics(host.id).catch(() => {});
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [host.id]);
+
+  useEffect(() => {
+    if (initialDir) setCwd(initialDir);
+  }, [initialDir]);
+
+  useEffect(() => {
+    if (initialNginxPath) setActiveConfPath(initialNginxPath);
+  }, [initialNginxPath]);
+
+  // Load tab data on switch
+  const loadFiles = async (dir: string) => {
+    setLoadingFiles(true);
+    try {
+      const list = await api.listDir(host.id, dir);
+      setFiles(list || []);
+    } catch (err: any) {
+      onToast(`读取目录失败：${err?.message || err}`);
+    } finally {
+      setLoadingFiles(false);
+    }
+  };
+
+  const loadNginxList = async (dirOverride?: string) => {
+    const targetDir = (dirOverride ?? host.nginxDir) || '/etc/nginx/conf.d';
+    setLoadingNginx(true);
+    try {
+      const list = await api.listNginxConfs(host.id, targetDir);
+      setNginxList(list || []);
+      const target =
+        (activeConfPath && list.some((c) => c.path === activeConfPath) && activeConfPath) ||
+        list[0]?.path ||
+        '';
+      if (target) {
+        setActiveConfPath(target);
+        await loadNginxDoc(target);
+      } else {
+        setNginxDoc(null);
+      }
+    } catch (err: any) {
+      setNginxList([]);
+      setNginxDoc(null);
+      onToast(`读取 Nginx 目录失败：${err?.message || err}`);
+    } finally {
+      setLoadingNginx(false);
+    }
+  };
+
+  const handleSaveNginxDir = async (dirToSave?: string) => {
+    const clean = (dirToSave ?? nginxDirInput).trim();
+    if (!clean) return;
+    try {
+      const updated = await api.updateHostNginxDir(host.id, clean);
+      setNginxDirInput(updated.nginxDir);
+      onHostUpdated(updated);
+      onToast(`已设置 Nginx 目录为 ${updated.nginxDir}`);
+      await loadNginxList(updated.nginxDir);
+    } catch (err: any) {
+      onToast(`保存目录失败：${err?.message || err}`);
+    }
+  };
+
+  const handleDetectNginxDirs = async () => {
+    setDetectingNginx(true);
+    try {
+      const dirs = await api.detectNginxDirs(host.id);
+      setDetectedNginxDirs(dirs || []);
+      if (!dirs || dirs.length === 0) {
+        onToast('未自动探测到非空 Nginx 目录，请手动输入路径');
+      } else {
+        onToast(`探测到 ${dirs.length} 个候选 Nginx 配置路径`);
+      }
+    } catch (err: any) {
+      onToast(`探测失败：${err?.message || err}`);
+    } finally {
+      setDetectingNginx(false);
+    }
+  };
+
+  const loadNginxDoc = async (filePath: string) => {
+    setNginxBanner(null);
+    try {
+      const doc = await api.parseNginxConf(host.id, filePath);
+      setNginxDoc(doc);
+      setNginxMode(doc.fallbackRaw ? 'raw' : 'blocks');
+      setNginxRawPreview(doc.raw);
+    } catch (err: any) {
+      onToast(`解析配置失败：${err?.message || err}`);
+    }
+  };
+
+  const loadSystemd = async () => {
+    setLoadingSystemd(true);
+    try {
+      const list = await api.listSystemd(host.id);
+      setUnits(list || []);
+    } catch (err: any) {
+      onToast(`加载 Systemd 失败：${err?.message || err}`);
+    } finally {
+      setLoadingSystemd(false);
+    }
+  };
+
+  const loadPm2 = async () => {
+    setLoadingPm2(true);
+    try {
+      const list = await api.listPm2(host.id);
+      setPm2List(list || []);
+    } catch (err: any) {
+      onToast(`加载 PM2 失败：${err?.message || err}`);
+    } finally {
+      setLoadingPm2(false);
+    }
+  };
+
+  const loadGit = async () => {
+    setLoadingGit(true);
+    try {
+      const bindings = await api.listGitRepos(host.id);
+      setGitBindings(bindings || []);
+      for (const b of bindings || []) {
+        api
+          .inspectGitRepo(b.id)
+          .then((st) => setGitStatuses((prev) => ({ ...prev, [b.id]: st })))
+          .catch(() => {});
+      }
+    } finally {
+      setLoadingGit(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'files') loadFiles(cwd);
+    else if (activeTab === 'nginx') loadNginxList();
+    else if (activeTab === 'systemd') loadSystemd();
+    else if (activeTab === 'pm2') loadPm2();
+    else if (activeTab === 'git') loadGit();
+  }, [host.id, activeTab]);
+
+  useEffect(() => {
+    if (activeTab === 'files') loadFiles(cwd);
+  }, [cwd]);
+
+  // Live Git pull steps subscription
+  useEffect(() => {
+    return onEvent<GitPullStep>('git:pull:step', (step) => {
+      setGitPullSteps((prev) => {
+        const cur = prev[step.repoId] || [];
+        const next = [...cur.filter((s) => s.index !== step.index), step].sort(
+          (a, b) => a.index - b.index,
+        );
+        return { ...prev, [step.repoId]: next };
+      });
+    });
+  }, []);
+
+  // File actions
+  const handleOpenFile = async (entry: FileEntry) => {
+    if (entry.isDir) {
+      setCwd(entry.path);
+      return;
+    }
+    try {
+      const content = await api.readTextFile(host.id, entry.path);
+      onOpenFileEditor(host.id, entry.path, content, false);
+    } catch (err: any) {
+      const msg = String(err?.message || err);
+      if (msg.includes('FILE_TOO_LARGE')) {
+        onToast('文件超过 2 MB，已自动加载末尾 500 行只读查看');
+        try {
+          const tail = await api.tailFile(host.id, entry.path, 500);
+          onOpenFileEditor(host.id, entry.path, tail, true);
+        } catch (terr: any) {
+          onToast(String(terr?.message || terr));
+        }
+      } else {
+        onToast(msg);
+      }
+    }
+  };
+
+  const handleUpload = async () => {
+    try {
+      const cnt = await api.uploadFilesDialog(host.id, cwd);
+      if (cnt > 0) {
+        onToast(`已上传 ${cnt} 个文件`);
+        loadFiles(cwd);
+      }
+    } catch (err: any) {
+      onToast(`上传失败：${err?.message || err}`);
+    }
+  };
+
+  const handleDownload = async (remotePath: string) => {
+    try {
+      const dst = await api.downloadFileDialog(host.id, remotePath);
+      if (dst) onToast(`已保存到 ${dst}`);
+    } catch (err: any) {
+      onToast(`下载失败：${err?.message || err}`);
+    }
+  };
+
+  const handleDeleteFile = async (entry: FileEntry) => {
+    try {
+      await api.deletePath(host.id, entry.path);
+      onToast(`已删除 ${entry.name}`);
+      loadFiles(cwd);
+    } catch (err: any) {
+      onToast(`删除失败：${err?.message || err}`);
+    }
+  };
+
+  // Nginx mode switch & save
+  const switchNginxMode = async (m: 'blocks' | 'raw') => {
+    if (m === 'raw' && nginxDoc) {
+      try {
+        const preview = await api.compileNginxPreview(nginxDoc);
+        setNginxRawPreview(preview);
+      } catch {}
+    }
+    setNginxMode(m);
+  };
+
+  const handleSaveNginx = async (doReload: boolean) => {
+    if (!nginxDoc) return;
+    setSavingNginx(true);
+    setNginxBanner(null);
+    try {
+      const payload: NginxDoc =
+        nginxMode === 'raw'
+          ? { ...nginxDoc, fallbackRaw: true, raw: nginxRawPreview }
+          : nginxDoc;
+      const res = await api.saveAndReloadNginx(host.id, payload, doReload);
+      setNginxBanner(res);
+      if (res.ok) {
+        onToast(res.reloaded ? '校验通过，已平滑重载 Nginx' : '校验通过，配置已保存');
+      } else if (res.rolledBack) {
+        onToast('语法检查未通过，已自动回滚线上原配置');
+      }
+    } catch (err: any) {
+      onToast(`保存失败：${err?.message || err}`);
+    } finally {
+      setSavingNginx(false);
+    }
+  };
+
+  const handleTestNginx = async () => {
+    const res = await api.testNginx(host.id);
+    setNginxBanner(res);
+  };
+
+  // Git actions
+  const handlePullGit = async (binding: GitRepoBinding, withRestart: boolean) => {
+    const st = gitStatuses[binding.id];
+    setPullingRepo(binding.id);
+    setGitPullSteps((prev) => ({ ...prev, [binding.id]: [] }));
+    try {
+      const steps = await api.pullGitRepo(binding.id, {
+        authMode: binding.authMode,
+        branch: st?.branch || binding.branch || 'main',
+        pullStrategy: binding.pullStrategy || 'ff-only',
+        withRestart,
+      });
+      setGitPullSteps((prev) => ({ ...prev, [binding.id]: steps }));
+      onToast(withRestart ? `已拉取并重启 ${binding.linkedService}` : `${binding.name} 拉取成功`);
+      const nextSt = await api.inspectGitRepo(binding.id);
+      setGitStatuses((prev) => ({ ...prev, [binding.id]: nextSt }));
+    } catch (err: any) {
+      onToast(`拉取失败：${err?.message || err}`);
+    } finally {
+      setPullingRepo('');
+    }
+  };
+
+  const updateGitBindingField = async (
+    binding: GitRepoBinding,
+    patch: Partial<GitRepoBinding>,
+  ) => {
+    const updated = await api.bindGitRepo({ ...binding, ...patch });
+    setGitBindings((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+  };
+
+  const physName = netStatus?.physIface || '物理网卡';
+  const online = metrics?.online ?? false;
+  const tabs: [HostTab, string, string][] = [
+    ['files', 'folder', '文件'],
+    ['nginx', 'globe', 'Nginx'],
+    ['systemd', 'cog', 'Systemd'],
+    ['pm2', 'zap', 'PM2'],
+    ['git', 'git', '代码仓库'],
+    ['planned', 'box', '更多'],
+  ];
+
+  const filteredUnits = units.filter(
+    (u) =>
+      (sdFilter === 'all' || u.activeState === sdFilter) &&
+      (!sdQuery || u.name.toLowerCase().includes(sdQuery.toLowerCase())),
+  );
+
+  const crumbs = cwd === '/' ? [] : cwd.split('/').filter(Boolean);
+
+  return (
+    <div className="max-w-[1200px] mx-auto px-8 py-8 space-y-6 fade-in">
+      {/* Host Header */}
+      <section className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-4 min-w-0">
+          <Tile icon="server" hue={host.hue} size={52} />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-[24px] font-semibold tracking-tight m-0 truncate">{host.name}</h1>
+              <span className={`pill ${online ? 'pill-ok' : metrics ? 'pill-err' : ''}`}>
+                <span
+                  className={`dot dot-still ${
+                    online ? 'dot-ok' : metrics ? 'dot-err' : 'dot-off'
+                  }`}
+                />
+                {online ? '在线' : metrics ? '离线' : '连接中'}
+              </span>
+            </div>
+            <div className="mt-1 text-[13px] text-[var(--mut)] flex flex-wrap items-center gap-x-2">
+              <span className="mono">
+                {host.username}@{host.host}
+                {host.port !== 22 ? `:${host.port}` : ''}
+              </span>
+              {host.osName && (
+                <>
+                  <span className="opacity-40">·</span>
+                  <span>{host.osName}</span>
+                </>
+              )}
+              <span className="opacity-40">·</span>
+              <span>{host.authType === 'ssh_key' ? '密钥登录' : '密码登录'}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label
+            className="flex items-center gap-2.5 h-8 pl-3 pr-2 rounded-[10px] bg-[var(--s2)] border hair text-[13px] cursor-pointer"
+            title="绑定物理网卡直连，绕过 Clash / Surge 虚拟网卡"
+          >
+            <Icon name="shield" className="w-3.5 h-3.5 text-[var(--mut)]" />
+            <span>绕过 TUN</span>
+            <input
+              type="checkbox"
+              className="swc"
+              checked={host.bypassTun}
+              onChange={onToggleBypassTun}
+            />
+          </label>
+          <button onClick={onEditHost} className="btn btn-secondary btn-icon" title="编辑主机">
+            <Icon name="edit" className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => onOpenTerminal(host.id, cwd)}
+            className="btn btn-primary"
+          >
+            <Icon name="terminal" className="w-4 h-4" />
+            <span>终端</span>
+          </button>
+        </div>
+      </section>
+
+      {metrics?.error && !metrics.online && (
+        <div className="px-4 py-3 rounded-xl bn-err text-[13px] flex items-center gap-2.5">
+          <Icon name="x" className="w-4 h-4" />
+          <span className="break-all">{metrics.error}</span>
+        </div>
+      )}
+
+      {/* 4 Metric Stat Cards */}
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {[
+          ['CPU', `${online ? metrics!.cpu : 0}%`, online ? metrics!.cpu : 0, '实时差分'],
+          [
+            '内存',
+            `${online ? metrics!.memPct : 0}%`,
+            online ? metrics!.memPct : 0,
+            online ? `${metrics!.memUsed} / ${metrics!.memTotal}` : '—',
+          ],
+          [
+            '磁盘',
+            `${online ? metrics!.diskPct : 0}%`,
+            online ? metrics!.diskPct : 0,
+            online ? metrics!.diskTotal || '/' : '—',
+          ],
+        ].map(([label, val, pct, sub]) => (
+          <div key={String(label)} className="panel p-4">
+            <div className="text-[12px] text-[var(--mut)]">{label}</div>
+            <div className="mt-1 flex items-baseline justify-between gap-2">
+              <span className="text-[22px] font-semibold tracking-tight num">{val}</span>
+              <span className="text-[12px] text-[var(--mut)]">{sub}</span>
+            </div>
+            <div className="bar mt-3.5">
+              <i style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        ))}
+        <div className="panel p-4">
+          <div className="text-[12px] text-[var(--mut)]">延迟</div>
+          <div className="mt-1 flex items-baseline justify-between">
+            <span className="text-[22px] font-semibold tracking-tight num">
+              {online ? metrics!.latencyMs : '—'}
+              {online && (
+                <span className="text-[13px] font-medium text-[var(--mut)] ml-0.5">ms</span>
+              )}
+            </span>
+            <span className="text-[12px] text-[var(--mut)]">
+              {host.bypassTun ? `${physName} 直连` : '系统路由'}
+            </span>
+          </div>
+          <LatencySparkline points={latencyHist} />
+        </div>
+      </section>
+
+      {/* Underline Tabs */}
+      <nav className="tabs">
+        {tabs.map(([id, ic, lb]) => (
+          <button
+            key={id}
+            className={`tab ${activeTab === id ? 'on' : ''}`}
+            onClick={() => onChangeTab(id)}
+          >
+            <Icon name={ic} className="w-3.5 h-3.5" />
+            {lb}
+          </button>
+        ))}
+      </nav>
+
+      {/* TAB 1: SFTP FILES */}
+      {activeTab === 'files' && (
+        <div className="panel overflow-hidden grid grid-cols-1 md:grid-cols-[200px_1fr]">
+          <div className="border-b md:border-b-0 md:border-r hair p-3 bg-[var(--s1)] space-y-0.5">
+            <div className="px-2 pb-2 text-[12px] font-medium text-[var(--mut)]">收藏目录</div>
+            {(host.bookmarks || ['/']).map((b) => (
+              <button
+                key={b}
+                onClick={() => setCwd(b)}
+                className={`nav ${cwd === b ? 'on' : ''}`}
+              >
+                <Icon name={b === '/' ? 'server' : 'folder'} className="w-3.5 h-3.5" />
+                <span className="mono text-[12.5px] truncate">
+                  {b === '/' ? '根目录' : b.split('/').pop()}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="min-w-0">
+            <div className="h-12 px-3 flex items-center gap-2 border-b hair">
+              <div className="flex items-center min-w-0 overflow-x-auto">
+                <button onClick={() => setCwd('/')} className="btn btn-ghost btn-sm">
+                  <Icon name="server" className="w-3.5 h-3.5" />
+                  <span>根目录</span>
+                </button>
+                {crumbs.map((seg, i) => {
+                  const target = '/' + crumbs.slice(0, i + 1).join('/');
+                  return (
+                    <React.Fragment key={target}>
+                      <Icon name="chevronRight" className="w-3.5 h-3.5 text-[var(--mut)] opacity-60" />
+                      <button
+                        onClick={() => setCwd(target)}
+                        className="btn btn-ghost btn-sm mono"
+                      >
+                        {seg}
+                      </button>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+              <div className="ml-auto flex items-center gap-1 shrink-0">
+                <button
+                  onClick={() => loadFiles(cwd)}
+                  className="btn btn-ghost btn-sm btn-icon"
+                  title="刷新目录"
+                >
+                  <Icon name="refresh" className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => onOpenTerminal(host.id, cwd)}
+                  className="btn btn-ghost btn-sm btn-icon"
+                  title="在此目录打开终端"
+                >
+                  <Icon name="terminal" className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => onOpenNewFolder(cwd, () => loadFiles(cwd))}
+                  className="btn btn-ghost btn-sm"
+                >
+                  <Icon name="folderPlus" className="w-3.5 h-3.5" />
+                  <span>新建</span>
+                </button>
+                <button onClick={handleUpload} className="btn btn-primary btn-sm">
+                  <Icon name="upload" className="w-3.5 h-3.5" />
+                  <span>上传</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[1fr_90px_130px_110px] px-5 h-9 items-center text-[12px] text-[var(--mut)] border-b hair">
+              <span>名称</span>
+              <span>大小</span>
+              <span className="hidden sm:block">修改时间</span>
+              <span />
+            </div>
+
+            <div>
+              {loadingFiles ? (
+                <div className="py-14 text-center text-[13px] text-[var(--mut)]">读取中…</div>
+              ) : files.length === 0 ? (
+                <div className="py-14 text-center text-[13px] text-[var(--mut)]">这个文件夹是空的</div>
+              ) : (
+                files.map((f) => (
+                  <div
+                    key={f.path}
+                    className="group row-hover grid grid-cols-[1fr_90px_130px_110px] px-5 h-12 items-center"
+                  >
+                    <button
+                      onClick={() => handleOpenFile(f)}
+                      className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                    >
+                      <Tile
+                        icon={f.isDir ? 'folder' : 'file'}
+                        hue={f.isDir ? '#4f8bff' : fileHue(f.name)}
+                        sm
+                      />
+                      <span className={`truncate text-[13px] ${f.isDir ? 'font-medium' : ''}`}>
+                        {f.name}
+                      </span>
+                    </button>
+                    <span className="text-[12.5px] text-[var(--mut)] num">{f.sizeHuman}</span>
+                    <span className="text-[12.5px] text-[var(--mut)] hidden sm:block num">
+                      {f.modified}
+                    </span>
+                    <div className="reveal flex items-center justify-end">
+                      {!f.isDir && (
+                        <>
+                          <button
+                            onClick={() => handleOpenFile(f)}
+                            className="btn btn-ghost btn-sm btn-icon"
+                            title="编辑"
+                          >
+                            <Icon name="edit" className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDownload(f.path)}
+                            className="btn btn-ghost btn-sm btn-icon"
+                            title="下载"
+                          >
+                            <Icon name="download" className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        onClick={() => handleDeleteFile(f)}
+                        className="btn btn-danger btn-sm btn-icon"
+                        title="删除"
+                      >
+                        <Icon name="trash" className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: NGINX MODULAR BLOCKS */}
+      {activeTab === 'nginx' && (
+        <div className="space-y-4">
+          {/* Always-visible Nginx Directory Setting & Auto-Detect Bar */}
+          <div className="panel p-3.5 space-y-2.5">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveNginxDir();
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span className="text-[12.5px] font-medium text-[var(--mut)] flex items-center gap-1.5 shrink-0">
+                <Icon name="folder" className="w-3.5 h-3.5" />
+                配置目录 / 文件
+              </span>
+              <input
+                className="field mono flex-1 min-w-[220px]"
+                style={{ height: 32 }}
+                value={nginxDirInput}
+                onChange={(e) => setNginxDirInput(e.target.value)}
+                placeholder="输入目录或 .conf 文件，如 /etc/nginx/sites-enabled 或 /etc/nginx/nginx.conf"
+              />
+              <button
+                type="button"
+                onClick={() => setNginxPickerOpen(true)}
+                className="btn btn-secondary btn-sm"
+                title="浏览远程目录或 .conf 文件"
+              >
+                <Icon name="folder" className="w-3.5 h-3.5" />
+                <span>浏览</span>
+              </button>
+              <button type="submit" className="btn btn-primary btn-sm">
+                保存并加载
+              </button>
+              <button
+                type="button"
+                disabled={detectingNginx}
+                onClick={handleDetectNginxDirs}
+                className="btn btn-secondary btn-sm"
+              >
+                <Icon name="sparkles" className="w-3.5 h-3.5" />
+                <span>{detectingNginx ? '探测中…' : '自动探测'}</span>
+              </button>
+            </form>
+            {detectedNginxDirs.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[12px] text-[var(--mut)]">探测到的路径：</span>
+                {detectedNginxDirs.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => handleSaveNginxDir(p)}
+                    className={`chipbtn ${host.nginxDir === p ? 'on' : ''}`}
+                    style={{ height: 26, fontSize: 12 }}
+                  >
+                    <span className="mono">{p}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <NginxEditorPanel
+            nginxList={nginxList}
+            activeConfPath={activeConfPath}
+            doc={nginxDoc}
+            mode={nginxMode}
+            rawPreview={nginxRawPreview}
+            banner={nginxBanner}
+            loading={loadingNginx}
+            saving={savingNginx}
+            nginxDir={host.nginxDir}
+            onSelectConf={(p) => {
+              setActiveConfPath(p);
+              loadNginxDoc(p);
+            }}
+            onSwitchMode={switchNginxMode}
+            onChangeDoc={setNginxDoc}
+            onChangeRaw={setNginxRawPreview}
+            onTest={handleTestNginx}
+            onSaveAndReload={() => handleSaveNginx(true)}
+            onPin={(p, domain) => onQuickPin('nginx', p, domain, host.nginxDir)}
+          />
+          {nginxPickerOpen && (
+            <RemoteFilePickerModal
+              hostId={host.id}
+              hostName={host.name}
+              bookmarks={host.bookmarks}
+              initialPath={nginxDirInput || '/etc/nginx'}
+              mode="both"
+              title="选择 Nginx 配置目录或 .conf 文件"
+              onClose={() => setNginxPickerOpen(false)}
+              onSelect={(p) => {
+                setNginxPickerOpen(false);
+                handleSaveNginxDir(p);
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SYSTEMD */}
+      {activeTab === 'systemd' && (
+        <div className="panel overflow-hidden">
+          <div className="px-5 py-3.5 flex flex-wrap items-center gap-3 border-b hair">
+            <div className="relative w-60">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--mut)]">
+                <Icon name="search" className="w-3.5 h-3.5" />
+              </span>
+              <input
+                className="field"
+                style={{ paddingLeft: 32, height: 32 }}
+                placeholder="搜索服务"
+                value={sdQuery}
+                onChange={(e) => setSdQuery(e.target.value)}
+              />
+            </div>
+            <div className="seg">
+              {(
+                [
+                  ['all', '全部'],
+                  ['active', '运行中'],
+                  ['failed', '失败'],
+                  ['inactive', '已停止'],
+                ] as const
+              ).map(([k, lb]) => (
+                <button
+                  key={k}
+                  className={sdFilter === k ? 'on' : ''}
+                  onClick={() => setSdFilter(k)}
+                >
+                  {lb}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={loadSystemd}
+              className="btn btn-ghost btn-sm ml-auto"
+              title="刷新"
+            >
+              <Icon name="refresh" className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="divide">
+            {loadingSystemd ? (
+              <div className="py-14 text-center text-[13px] text-[var(--mut)]">加载中…</div>
+            ) : filteredUnits.length === 0 ? (
+              <div className="py-14 text-center text-[13px] text-[var(--mut)]">没有匹配的服务</div>
+            ) : (
+              filteredUnits.slice(0, 80).map((u) => {
+                const dk =
+                  u.activeState === 'active'
+                    ? 'ok'
+                    : u.activeState === 'failed'
+                    ? 'err'
+                    : 'off';
+                return (
+                  <div key={u.name} className="group row-hover flex items-center gap-4 px-5 py-3.5">
+                    <span className={`dot dot-${dk} ${dk === 'ok' ? 'dot-still' : ''}`} />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13.5px] font-medium mono truncate">{u.name}</span>
+                        {u.activeState === 'failed' && <span className="pill pill-err">启动失败</span>}
+                        {u.enabled && <span className="pill">开机自启</span>}
+                      </div>
+                      <div className="text-[12.5px] text-[var(--mut)] truncate mt-0.5">
+                        {u.description || u.subState}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5">
+                      <div className="reveal flex items-center">
+                        <button
+                          onClick={async () => {
+                            try {
+                              const blks = await api.getSystemdUnitBlocks(host.id, u.name);
+                              onOpenSystemdBlocks(u.name, blks);
+                            } catch (e: any) {
+                              onToast(String(e?.message || e));
+                            }
+                          }}
+                          className="btn btn-ghost btn-sm btn-icon"
+                          title="分块查看配置"
+                        >
+                          <Icon name="blocks" className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={async () => {
+                            try {
+                              const log = await api.tailSystemdLog(host.id, u.name, 120);
+                              onOpenLogModal(`${u.name} 日志`, log);
+                            } catch (e: any) {
+                              onToast(String(e?.message || e));
+                            }
+                          }}
+                          className="btn btn-ghost btn-sm btn-icon"
+                          title="日志"
+                        >
+                          <Icon name="list" className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() =>
+                            onQuickPin('systemd', u.name, u.name, '/etc/systemd/system')
+                          }
+                          className="btn btn-ghost btn-sm btn-icon"
+                          title="加入工作台"
+                        >
+                          <Icon name="star" className="w-3.5 h-3.5" />
+                        </button>
+                        {u.activeState === 'active' && (
+                          <button
+                            onClick={async () => {
+                              await api.controlSystemd(host.id, u.name, 'stop');
+                              onToast(`已停止 ${u.name}`);
+                              loadSystemd();
+                            }}
+                            className="btn btn-danger btn-sm btn-icon"
+                            title="停止"
+                          >
+                            <Icon name="stop" className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      {u.activeState === 'active' ? (
+                        <button
+                          onClick={async () => {
+                            await api.controlSystemd(host.id, u.name, 'restart');
+                            onToast(`已重启 ${u.name}`);
+                            loadSystemd();
+                          }}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          <Icon name="refresh" className="w-3.5 h-3.5" />
+                          <span>重启</span>
+                        </button>
+                      ) : (
+                        <button
+                          onClick={async () => {
+                            await api.controlSystemd(host.id, u.name, 'start');
+                            onToast(`已启动 ${u.name}`);
+                            loadSystemd();
+                          }}
+                          className="btn btn-primary btn-sm"
+                        >
+                          <Icon name="play" className="w-3.5 h-3.5" />
+                          <span>启动</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: PM2 */}
+      {activeTab === 'pm2' && (
+        loadingPm2 ? (
+          <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">加载 PM2 进程…</div>
+        ) : pm2List.length === 0 ? (
+          <div className="panel p-12 text-center">
+            <div className="mx-auto w-fit"><Tile icon="zap" hue="#94a3b8" /></div>
+            <div className="mt-4 text-[15px] font-semibold">没有 PM2 进程</div>
+            <div className="mt-1 text-[13px] text-[var(--mut)]">这台主机上未检测到运行中的 PM2 托管进程。</div>
+          </div>
+        ) : (
+          <div className="panel overflow-hidden divide">
+            {pm2List.map((p) => (
+              <div key={p.id + p.name} className="group row-hover flex items-center gap-4 px-5 py-4">
+                <Tile icon="zap" hue={p.status === 'online' ? '#6366f1' : '#94a3b8'} sm />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[14px] font-medium">{p.name}</span>
+                    <span className={`pill ${p.status === 'online' ? 'pill-ok' : ''}`}>
+                      {p.status === 'online' ? '运行中' : p.status}
+                    </span>
+                  </div>
+                  <div className="mono text-[12px] text-[var(--mut)] truncate mt-0.5">{p.cwd}</div>
+                </div>
+                <div className="hidden md:grid grid-cols-2 gap-5 w-56">
+                  <div>
+                    <div className="flex justify-between text-[12px] mb-1.5">
+                      <span className="text-[var(--mut)]">CPU</span>
+                      <span className="num">{p.cpu}%</span>
+                    </div>
+                    <div className="bar">
+                      <i style={{ width: `${Math.min(100, p.cpu * 10)}%` }} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[12px] mb-1.5">
+                      <span className="text-[var(--mut)]">内存</span>
+                      <span className="num">{p.memMb} MB</span>
+                    </div>
+                    <div className="bar">
+                      <i style={{ width: `${Math.min(100, p.memMb / 2)}%` }} />
+                    </div>
+                  </div>
+                </div>
+                <div className="hidden lg:block text-right text-[12px] text-[var(--mut)] w-20">
+                  <div>{p.uptime}</div>
+                  <div>重启 {p.restarts} 次</div>
+                </div>
+                <div className="flex items-center gap-0.5">
+                  <div className="reveal flex items-center">
+                    <button
+                      onClick={async () => {
+                        const log = await api.tailPm2Log(host.id, p.name, 120);
+                        onOpenLogModal(`${p.name} 日志`, log);
+                      }}
+                      className="btn btn-ghost btn-sm btn-icon"
+                      title="日志"
+                    >
+                      <Icon name="list" className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => onQuickPin('pm2', p.name, p.name, p.cwd)}
+                      className="btn btn-ghost btn-sm btn-icon"
+                      title="加入工作台"
+                    >
+                      <Icon name="star" className="w-3.5 h-3.5" />
+                    </button>
+                    {p.status === 'online' && (
+                      <button
+                        onClick={async () => {
+                          await api.controlPm2(host.id, p.name, 'stop');
+                          onToast(`已停止 ${p.name}`);
+                          loadPm2();
+                        }}
+                        className="btn btn-danger btn-sm btn-icon"
+                        title="停止"
+                      >
+                        <Icon name="stop" className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {p.status === 'online' ? (
+                    <button
+                      onClick={async () => {
+                        await api.controlPm2(host.id, p.name, 'reload');
+                        onToast(`已平滑重载 ${p.name}`);
+                        loadPm2();
+                      }}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      <Icon name="refresh" className="w-3.5 h-3.5" />
+                      <span>重载</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={async () => {
+                        await api.controlPm2(host.id, p.name, 'start');
+                        onToast(`已启动 ${p.name}`);
+                        loadPm2();
+                      }}
+                      className="btn btn-primary btn-sm"
+                    >
+                      <Icon name="play" className="w-3.5 h-3.5" />
+                      <span>启动</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {/* TAB 5: GIT REPOSITORIES */}
+      {activeTab === 'git' && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[12.5px] text-[var(--mut)]">
+              代码部署源 · 支持借本地 Vault 私钥转发或一次性 Token 拉取，私钥绝不落服务器
+            </span>
+            <button onClick={onOpenGitCreds} className="btn btn-secondary btn-sm">
+              <Icon name="key" className="w-3.5 h-3.5" />
+              <span>管理 Vault Git 凭据 ({gitCreds.length})</span>
+            </button>
+          </div>
+
+          {loadingGit ? (
+            <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">加载中…</div>
+          ) : gitBindings.length === 0 ? (
+            <div className="panel p-12 text-center">
+              <div className="mx-auto w-fit"><Tile icon="git" hue="#f97316" /></div>
+              <div className="mt-4 text-[15px] font-semibold">还没有绑定代码仓库</div>
+              <div className="mt-1 text-[13px] text-[var(--mut)]">
+                把服务器上的 Git 目录绑定进来，即可切分支、借本地 Vault 凭据一键拉取。
+              </div>
+            </div>
+          ) : (
+            gitBindings.map((b) => {
+              const st = gitStatuses[b.id];
+              const steps = gitPullSteps[b.id];
+              const isPulling = pullingRepo === b.id;
+              const authOptions = [
+                ...gitCreds.map((c) => ({
+                  id: c.id,
+                  icon: c.kind === 'ssh_key' ? 'key' : 'shield',
+                  title: c.label,
+                  desc: c.kind === 'ssh_key' ? '本机签名转发，不落服务器' : '一次性通道注入，用完即焚',
+                })),
+                {
+                  id: 'server_local',
+                  icon: 'server',
+                  title: '服务器自带',
+                  desc: '使用服务器已有 Git 凭据',
+                },
+              ];
+
+              return (
+                <div key={b.id} className="panel p-5 space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Tile icon="git" hue="#f97316" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[15px] font-semibold tracking-tight">{b.name}</span>
+                          {st ? (
+                            st.behind > 0 ? (
+                              <span className="pill pill-warn">落后 {st.behind} 个提交</span>
+                            ) : (
+                              <span className="pill pill-ok">已是最新</span>
+                            )
+                          ) : (
+                            <span className="pill">检测中</span>
+                          )}
+                        </div>
+                        <div className="mono text-[12px] text-[var(--mut)] truncate mt-0.5">
+                          {b.path} {st?.remote ? ` ←  ${st.remote}` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <select
+                        className="field mono"
+                        style={{ height: 32, width: 'auto' }}
+                        value={st?.branch || b.branch}
+                        onChange={(e) => updateGitBindingField(b, { branch: e.target.value })}
+                      >
+                        {(st?.branches?.length ? st.branches : [b.branch || 'main']).map((br) => (
+                          <option key={br} value={br}>
+                            {br}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        onClick={() => onQuickPin('git', b.id, b.name, b.path)}
+                        className="btn btn-ghost btn-icon"
+                        title="加入工作台"
+                      >
+                        <Icon name="star" className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => onOpenTerminal(host.id, b.path)}
+                        className="btn btn-secondary btn-icon"
+                        title="打开目录终端"
+                      >
+                        <Icon name="terminal" className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pull Auth Cards */}
+                  <div>
+                    <div className="text-[12px] font-medium text-[var(--mut)] mb-2">拉取方式</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {authOptions.map((a) => (
+                        <button
+                          key={a.id}
+                          onClick={() => updateGitBindingField(b, { authMode: a.id })}
+                          className={`opt ${b.authMode === a.id ? 'on' : ''}`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <Tile
+                              icon={a.icon}
+                              hue={b.authMode === a.id ? '#7c6cff' : '#94a3b8'}
+                              sm
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[13px] font-medium truncate">{a.title}</div>
+                              <div className="text-[12px] text-[var(--mut)] truncate">{a.desc}</div>
+                            </div>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Strategy + Pull Action */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <span className="text-[12px] font-medium text-[var(--mut)]">合并策略</span>
+                      <div className="seg">
+                        {(
+                          [
+                            ['ff-only', '快进'],
+                            ['rebase', '变基'],
+                            ['reset', '强制对齐'],
+                          ] as const
+                        ).map(([k, lb]) => (
+                          <button
+                            key={k}
+                            className={b.pullStrategy === k ? 'on' : ''}
+                            onClick={() => updateGitBindingField(b, { pullStrategy: k })}
+                          >
+                            {lb}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {b.postPullCmd && (
+                        <button
+                          disabled={isPulling}
+                          onClick={() => handlePullGit(b, true)}
+                          className="btn btn-secondary"
+                        >
+                          <Icon name="refresh" className="w-4 h-4" />
+                          <span>拉取并重启 {b.linkedService || '关联服务'}</span>
+                        </button>
+                      )}
+                      <button
+                        disabled={isPulling}
+                        onClick={() => handlePullGit(b, false)}
+                        className="btn btn-primary"
+                      >
+                        <Icon name="download" className="w-4 h-4" />
+                        <span>{isPulling ? '拉取中…' : '拉取'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pull Steps Timeline */}
+                  {steps && steps.length > 0 && (
+                    <div className="rounded-[14px] bg-[var(--s1)] border hair p-4 space-y-3 fade-in">
+                      {steps.map((s) => (
+                        <div key={s.index} className="flex gap-3">
+                          <span
+                            className={`mt-0.5 w-5 h-5 rounded-full grid place-items-center shrink-0 ${
+                              s.status === 'ok' ? 'bn-ok' : 'bn-err'
+                            }`}
+                          >
+                            <Icon name={s.status === 'ok' ? 'check' : 'x'} className="w-3 h-3" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium">{s.title}</div>
+                            <div className="mono text-[12px] text-[var(--mut)] break-all">
+                              {s.detail}
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Recent Commits */}
+                  {st && st.commits.length > 0 && (
+                    <div>
+                      <div className="text-[12px] font-medium text-[var(--mut)] mb-2">最近提交</div>
+                      <div className="divide rounded-[14px] border hair">
+                        {st.commits.map((c) => (
+                          <div
+                            key={c.hash}
+                            className="flex items-center gap-3 px-4 h-11 text-[13px]"
+                          >
+                            <span className="mono text-[12px] px-1.5 py-0.5 rounded-md bg-[var(--s2)] text-[var(--mut)]">
+                              {c.hash}
+                            </span>
+                            <span className="flex-1 truncate">{c.msg}</span>
+                            <span className="text-[12px] text-[var(--mut)] shrink-0">{c.time}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+
+          <button
+            onClick={onOpenBindGit}
+            className="add-dashed w-full justify-center h-11"
+          >
+            <Icon name="plus" className="w-3.5 h-3.5" />
+            绑定代码目录
+          </button>
+        </div>
+      )}
+
+      {/* TAB 6: PLANNED SERVICES */}
+      {activeTab === 'planned' && (
+        <div className="space-y-7">
+          {(
+            [
+              ['数据库与缓存', 'db', '#4f8bff'],
+              ['容器与编排', 'box', '#06b6d4'],
+              ['系统工具', 'cog', '#f59e0b'],
+            ] as const
+          ).map(([cat, ic, hue]) => (
+            <div key={cat}>
+              <div className="text-[13px] font-semibold mb-3">{cat}</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {PLANNED_ITEMS.filter((p) => p.cat === cat).map((p) => (
+                  <div key={p.name} className="panel p-4">
+                    <div className="flex items-center justify-between">
+                      <Tile icon={ic} hue={hue} sm />
+                      <span className="pill">即将支持</span>
+                    </div>
+                    <div className="mt-3 text-[14px] font-semibold">{p.name}</div>
+                    <div className="mt-1 text-[12.5px] text-[var(--mut)] leading-relaxed">
+                      {p.desc}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

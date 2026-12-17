@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -235,5 +236,45 @@ func TestLocalStreamAndPTY(t *testing.T) {
 	outMu.Unlock()
 	if !strings.Contains(ptyOut, "PTY_MARKER_OK") {
 		t.Fatalf("local PTY missing marker; got %q", ptyOut)
+	}
+}
+
+func TestDownloadPathsBatchAndFolder(t *testing.T) {
+	_, _, p := setupLocalPool(t)
+	ctx := context.Background()
+
+	srcRoot := t.TempDir()
+	dstRoot := t.TempDir()
+
+	fileA := filepath.Join(srcRoot, "a.txt")
+	if err := os.WriteFile(fileA, []byte("hello-a"), 0o644); err != nil {
+		t.Fatalf("write a.txt: %v", err)
+	}
+	subDir := filepath.Join(srcRoot, "configs", "nested")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	fileB := filepath.Join(subDir, "app.conf")
+	if err := os.WriteFile(fileB, []byte("port=8080"), 0o644); err != nil {
+		t.Fatalf("write app.conf: %v", err)
+	}
+
+	res, err := p.DownloadPaths(ctx, store.LocalHostID, "dlb-test", []string{
+		fileA,
+		filepath.Join(srcRoot, "configs"),
+	}, dstRoot, nil)
+	if err != nil {
+		t.Fatalf("DownloadPaths: %v", err)
+	}
+	if res.DestDir != dstRoot || res.FileCount != 2 || res.DirCount != 2 {
+		t.Fatalf("unexpected DownloadBatchResult: %+v", res)
+	}
+	gotA, err := os.ReadFile(filepath.Join(dstRoot, "a.txt"))
+	if err != nil || string(gotA) != "hello-a" {
+		t.Fatalf("a.txt got (%q, %v)", string(gotA), err)
+	}
+	gotB, err := os.ReadFile(filepath.Join(dstRoot, "configs", "nested", "app.conf"))
+	if err != nil || string(gotB) != "port=8080" {
+		t.Fatalf("app.conf got (%q, %v)", string(gotB), err)
 	}
 }

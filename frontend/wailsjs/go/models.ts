@@ -2476,6 +2476,22 @@ export namespace services {
 
 export namespace sshpool {
 	
+	export class DownloadBatchResult {
+	    destDir: string;
+	    fileCount: number;
+	    dirCount: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DownloadBatchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.destDir = source["destDir"];
+	        this.fileCount = source["fileCount"];
+	        this.dirCount = source["dirCount"];
+	    }
+	}
 	export class FileEntry {
 	    name: string;
 	    path: string;

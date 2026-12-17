@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -629,12 +632,27 @@ func (a *App) DeletePath(hostID, remotePath string) error {
 	return a.pool.DeletePath(ctx, hostID, remotePath)
 }
 
+func defaultDownloadDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	dl := filepath.Join(home, "Downloads")
+	if st, err := os.Stat(dl); err == nil && st.IsDir() {
+		return dl
+	}
+	return home
+}
+
 func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return 0, err
 	}
+	sanitizeMacWindowAppearance()
+	home, _ := os.UserHomeDir()
 	files, err := wailsRuntime.OpenMultipleFilesDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title: "选择要上传到 " + remoteDir + " 的文件",
+		Title:            "选择要上传到 " + remoteDir + " 的文件",
+		DefaultDirectory: home,
 	})
 	if err != nil || len(files) == 0 {
 		return 0, err
@@ -654,9 +672,12 @@ func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return "", err
 	}
+	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "保存远程文件到本地",
-		DefaultFilename: path.Base(remotePath),
+		Title:                "保存远程文件到本地",
+		DefaultDirectory:     defaultDownloadDir(),
+		DefaultFilename:      path.Base(remotePath),
+		CanCreateDirectories: true,
 	})
 	if err != nil || localPath == "" {
 		return "", err
@@ -668,6 +689,32 @@ func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
 		return "", err
 	}
 	return localPath, nil
+}
+
+func (a *App) DownloadPathsDialog(hostID string, remotePaths []string) (sshpool.DownloadBatchResult, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return sshpool.DownloadBatchResult{}, err
+	}
+	if len(remotePaths) == 0 {
+		return sshpool.DownloadBatchResult{}, errors.New("请先选择要下载的文件或文件夹")
+	}
+	sanitizeMacWindowAppearance()
+	title := fmt.Sprintf("选择保存 %d 项的目标文件夹", len(remotePaths))
+	if len(remotePaths) == 1 {
+		title = "选择保存 " + path.Base(path.Clean(remotePaths[0])) + " 的目标文件夹"
+	}
+	localDir, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title:                title,
+		DefaultDirectory:     defaultDownloadDir(),
+		CanCreateDirectories: true,
+	})
+	if err != nil || localDir == "" {
+		return sshpool.DownloadBatchResult{}, err
+	}
+	taskID := store.NewID("dlb")
+	return a.pool.DownloadPaths(a.ctx, hostID, taskID, remotePaths, localDir, func(p sshpool.TransferProgress) {
+		wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
+	})
 }
 
 // --- Systemd / PM2 / Nginx / Git / Discover ---

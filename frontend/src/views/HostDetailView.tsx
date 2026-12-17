@@ -155,6 +155,9 @@ export const HostDetailView: React.FC<Props> = ({
   const [cwd, setCwd] = useState(initialDir || '/');
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
+  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
+  const [downloading, setDownloading] = useState(false);
 
   // Nginx state
   const [nginxDirInput, setNginxDirInput] = useState(host.nginxDir || '/etc/nginx/conf.d');
@@ -230,12 +233,24 @@ export const HostDetailView: React.FC<Props> = ({
     if (initialNginxPath) setActiveConfPath(initialNginxPath);
   }, [initialNginxPath]);
 
+  useEffect(() => {
+    setSelectedPaths(new Set());
+    setLastSelectedIdx(null);
+  }, [host.id, cwd]);
+
   // Load tab data on switch
   const loadFiles = async (dir: string) => {
     setLoadingFiles(true);
     try {
       const list = await api.listDir(host.id, dir);
-      setFiles(list || []);
+      const next = list || [];
+      setFiles(next);
+      setSelectedPaths((prev) => {
+        if (prev.size === 0) return prev;
+        const valid = new Set(next.map((f) => f.path));
+        const filtered = new Set([...prev].filter((p) => valid.has(p)));
+        return filtered.size === prev.size ? prev : filtered;
+      });
     } catch (err: any) {
       onToast(`读取目录失败：${err?.message || err}`);
     } finally {
@@ -425,12 +440,71 @@ export const HostDetailView: React.FC<Props> = ({
     }
   };
 
+  const toggleSelectFile = (idx: number, filePath: string, shiftKey: boolean) => {
+    setSelectedPaths((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedIdx !== null && lastSelectedIdx >= 0 && lastSelectedIdx < files.length) {
+        const start = Math.min(lastSelectedIdx, idx);
+        const end = Math.max(lastSelectedIdx, idx);
+        const shouldSelect = !prev.has(filePath);
+        for (let i = start; i <= end; i++) {
+          if (shouldSelect) next.add(files[i].path);
+          else next.delete(files[i].path);
+        }
+      } else {
+        if (next.has(filePath)) next.delete(filePath);
+        else next.add(filePath);
+      }
+      return next;
+    });
+    setLastSelectedIdx(idx);
+  };
+
+  const allFilesSelected = files.length > 0 && files.every((f) => selectedPaths.has(f.path));
+  const someFilesSelected = files.some((f) => selectedPaths.has(f.path));
+
+  const toggleSelectAllFiles = () => {
+    if (allFilesSelected) {
+      setSelectedPaths(new Set());
+      setLastSelectedIdx(null);
+    } else {
+      setSelectedPaths(new Set(files.map((f) => f.path)));
+    }
+  };
+
   const handleDownload = async (remotePath: string) => {
+    if (downloading) return;
+    setDownloading(true);
     try {
       const dst = await api.downloadFileDialog(host.id, remotePath);
       if (dst) onToast(`已保存到 ${dst}`);
     } catch (err: any) {
       onToast(`下载失败：${err?.message || err}`);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleDownloadPaths = async (paths: string[], clearAfter = false) => {
+    if (downloading || paths.length === 0) return;
+    setDownloading(true);
+    try {
+      const res = await api.downloadPathsDialog(host.id, paths);
+      if (res?.destDir) {
+        const summary =
+          res.dirCount > 0
+            ? `已下载 ${res.fileCount} 个文件（${res.dirCount} 个文件夹）到 ${res.destDir}`
+            : `已下载 ${res.fileCount} 个文件到 ${res.destDir}`;
+        onToast(summary);
+        if (clearAfter) {
+          setSelectedPaths(new Set());
+          setLastSelectedIdx(null);
+        }
+      }
+    } catch (err: any) {
+      onToast(`下载失败：${err?.message || err}`);
+    } finally {
+      setDownloading(false);
     }
   };
 
@@ -904,7 +978,58 @@ export const HostDetailView: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-[1fr_90px_130px_110px] px-5 h-9 items-center text-[12px] text-[var(--mut)] border-b hair">
+            {selectedPaths.size > 0 && (
+              <div className="px-4 py-2 flex flex-wrap items-center gap-2 border-b hair bg-[var(--acc-s)]">
+                <span className="text-[12.5px] font-medium">
+                  已选 <span className="num">{selectedPaths.size}</span> 项
+                </span>
+                <button
+                  disabled={downloading}
+                  onClick={() => handleDownloadPaths([...selectedPaths], true)}
+                  className="btn btn-primary btn-sm"
+                >
+                  <Icon name="download" className="w-3.5 h-3.5" />
+                  <span>{downloading ? '下载中…' : '下载到文件夹'}</span>
+                </button>
+                {!allFilesSelected && (
+                  <button onClick={toggleSelectAllFiles} className="btn btn-ghost btn-sm">
+                    全选 ({files.length})
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setSelectedPaths(new Set());
+                    setLastSelectedIdx(null);
+                  }}
+                  className="btn btn-ghost btn-sm"
+                >
+                  取消选择
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-[36px_1fr_90px_130px_110px] px-4 h-9 items-center text-[12px] text-[var(--mut)] border-b hair">
+              <div className="flex items-center justify-center">
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={allFilesSelected ? true : someFilesSelected ? 'mixed' : false}
+                  disabled={files.length === 0}
+                  onClick={toggleSelectAllFiles}
+                  title={allFilesSelected ? '取消全选' : '全选当前目录'}
+                  className={`w-4 h-4 rounded-[5px] border grid place-items-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                    allFilesSelected || someFilesSelected
+                      ? 'bg-[var(--acc)] border-[var(--acc)] text-white'
+                      : 'border-[var(--line-2)] bg-transparent hover:border-[var(--mut)]'
+                  }`}
+                >
+                  {allFilesSelected ? (
+                    <Icon name="check" className="w-3 h-3" />
+                  ) : someFilesSelected ? (
+                    <span className="w-2 h-0.5 rounded-full bg-current" />
+                  ) : null}
+                </button>
+              </div>
               <span>名称</span>
               <span>大小</span>
               <span className="hidden sm:block">修改时间</span>
@@ -917,57 +1042,91 @@ export const HostDetailView: React.FC<Props> = ({
               ) : files.length === 0 ? (
                 <div className="py-14 text-center text-[13px] text-[var(--mut)]">这个文件夹是空的</div>
               ) : (
-                files.map((f) => (
-                  <div
-                    key={f.path}
-                    className="group row-hover grid grid-cols-[1fr_90px_130px_110px] px-5 h-12 items-center"
-                  >
-                    <button
-                      onClick={() => handleOpenFile(f)}
-                      className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                files.map((f, idx) => {
+                  const isSelected = selectedPaths.has(f.path);
+                  return (
+                    <div
+                      key={f.path}
+                      className={`group row-hover grid grid-cols-[36px_1fr_90px_130px_110px] px-4 h-12 items-center ${
+                        isSelected ? 'bg-[var(--acc-s)]' : ''
+                      }`}
                     >
-                      <Tile
-                        icon={f.isDir ? 'folder' : 'file'}
-                        hue={f.isDir ? '#4f8bff' : fileHue(f.name)}
-                        sm
-                      />
-                      <span className={`truncate text-[13px] ${f.isDir ? 'font-medium' : ''}`}>
-                        {f.name}
+                      <div className="flex items-center justify-center">
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isSelected}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectFile(idx, f.path, e.shiftKey);
+                          }}
+                          title="勾选（支持 Shift 连续多选）"
+                          className={`w-4 h-4 rounded-[5px] border grid place-items-center transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[var(--acc)] border-[var(--acc)] text-white'
+                              : 'border-[var(--line-2)] bg-transparent opacity-60 group-hover:opacity-100 hover:border-[var(--mut)]'
+                          }`}
+                        >
+                          {isSelected && <Icon name="check" className="w-3 h-3" />}
+                        </button>
+                      </div>
+                      <button
+                        onClick={() => handleOpenFile(f)}
+                        className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
+                      >
+                        <Tile
+                          icon={f.isDir ? 'folder' : 'file'}
+                          hue={f.isDir ? '#4f8bff' : fileHue(f.name)}
+                          sm
+                        />
+                        <span className={`truncate text-[13px] ${f.isDir ? 'font-medium' : ''}`}>
+                          {f.name}
+                        </span>
+                      </button>
+                      <span className="text-[12.5px] text-[var(--mut)] num">{f.sizeHuman}</span>
+                      <span className="text-[12.5px] text-[var(--mut)] hidden sm:block num">
+                        {f.modified}
                       </span>
-                    </button>
-                    <span className="text-[12.5px] text-[var(--mut)] num">{f.sizeHuman}</span>
-                    <span className="text-[12.5px] text-[var(--mut)] hidden sm:block num">
-                      {f.modified}
-                    </span>
-                    <div className="reveal flex items-center justify-end">
-                      {!f.isDir && (
-                        <>
+                      <div className="reveal flex items-center justify-end">
+                        {!f.isDir ? (
+                          <>
+                            <button
+                              onClick={() => handleOpenFile(f)}
+                              className="btn btn-ghost btn-sm btn-icon"
+                              title="编辑"
+                            >
+                              <Icon name="edit" className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              disabled={downloading}
+                              onClick={() => handleDownload(f.path)}
+                              className="btn btn-ghost btn-sm btn-icon"
+                              title="另存为…"
+                            >
+                              <Icon name="download" className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
                           <button
-                            onClick={() => handleOpenFile(f)}
+                            disabled={downloading}
+                            onClick={() => handleDownloadPaths([f.path])}
                             className="btn btn-ghost btn-sm btn-icon"
-                            title="编辑"
-                          >
-                            <Icon name="edit" className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => handleDownload(f.path)}
-                            className="btn btn-ghost btn-sm btn-icon"
-                            title="下载"
+                            title="下载文件夹到…"
                           >
                             <Icon name="download" className="w-3.5 h-3.5" />
                           </button>
-                        </>
-                      )}
-                      <button
-                        onClick={() => handleDeleteFile(f)}
-                        className="btn btn-danger btn-sm btn-icon"
-                        title="删除"
-                      >
-                        <Icon name="trash" className="w-3.5 h-3.5" />
-                      </button>
+                        )}
+                        <button
+                          onClick={() => handleDeleteFile(f)}
+                          className="btn btn-danger btn-sm btn-icon"
+                          title="删除"
+                        >
+                          <Icon name="trash" className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>

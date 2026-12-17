@@ -31,6 +31,7 @@ func main() {
 		},
 		BackgroundColour: &options.RGBA{R: 13, G: 15, B: 20, A: 1},
 		OnStartup: func(ctx context.Context) {
+			sanitizeMacWindowAppearance()
 			setDockIcon(appIcon)
 			app.startup(ctx)
 		},

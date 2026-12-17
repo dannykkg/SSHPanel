@@ -190,9 +190,7 @@ export const App: React.FC = () => {
       onEvent<TransferProgress>('sftp:progress', (p) => {
         if (p.err) {
           showToast(`${p.filename} 传输失败：${p.err}`);
-        } else if (p.done) {
-          showToast(`${p.direction === 'upload' ? '上传' : '下载'}完成：${p.filename}`);
-        } else {
+        } else if (!p.done) {
           showToast(`${p.direction === 'upload' ? '上传' : '下载'} ${p.filename} · ${p.pct}%`);
         }
       }),

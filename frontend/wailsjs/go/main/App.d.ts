@@ -65,6 +65,8 @@ export function DockerSystemDF(arg1:string):Promise<services.DockerDiskUsage>;
 
 export function DownloadFileDialog(arg1:string,arg2:string):Promise<string>;
 
+export function DownloadPathsDialog(arg1:string,arg2:Array<string>):Promise<sshpool.DownloadBatchResult>;
+
 export function ExportQueryResultDialog(arg1:dbclient.QueryResult,arg2:string,arg3:string):Promise<string>;
 
 export function GetAgentLogs():Promise<Array<agentvault.AgentLog>>;

@@ -137,9 +137,12 @@ func (a *App) MysqlBackupDialog(connID, dbName string) (string, error) {
 		name = "all-databases"
 	}
 	defName := fmt.Sprintf("%s_%s.sql.gz", name, time.Now().Format("20060102_150405"))
+	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "导出 MySQL 备份 (.sql.gz)",
-		DefaultFilename: defName,
+		Title:                "导出 MySQL 备份 (.sql.gz)",
+		DefaultDirectory:     defaultDownloadDir(),
+		DefaultFilename:      defName,
+		CanCreateDirectories: true,
 	})
 	if err != nil || localPath == "" {
 		return "", err
@@ -283,9 +286,12 @@ func (a *App) PgBackupDialog(connID, dbName string) (string, error) {
 		name = "postgres"
 	}
 	defName := fmt.Sprintf("%s_%s.sql.gz", name, time.Now().Format("20060102_150405"))
+	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "导出 PostgreSQL 备份 (.sql.gz)",
-		DefaultFilename: defName,
+		Title:                "导出 PostgreSQL 备份 (.sql.gz)",
+		DefaultDirectory:     defaultDownloadDir(),
+		DefaultFilename:      defName,
+		CanCreateDirectories: true,
 	})
 	if err != nil || localPath == "" {
 		return "", err
@@ -348,9 +354,12 @@ func (a *App) MongoBackupDialog(connID, dbName string) (string, error) {
 		name = "mongo_all"
 	}
 	defName := fmt.Sprintf("%s_%s.archive.gz", name, time.Now().Format("20060102_150405"))
+	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "导出 MongoDB 备份 (.archive.gz)",
-		DefaultFilename: defName,
+		Title:                "导出 MongoDB 备份 (.archive.gz)",
+		DefaultDirectory:     defaultDownloadDir(),
+		DefaultFilename:      defName,
+		CanCreateDirectories: true,
 	})
 	if err != nil || localPath == "" {
 		return "", err
@@ -376,9 +385,12 @@ func (a *App) ExportQueryResultDialog(res dbclient.QueryResult, format, baseName
 		baseName = "query_result"
 	}
 	defName := fmt.Sprintf("%s_%s.%s", baseName, time.Now().Format("20060102_150405"), format)
+	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:           "导出查询结果",
-		DefaultFilename: defName,
+		Title:                "导出查询结果",
+		DefaultDirectory:     defaultDownloadDir(),
+		DefaultFilename:      defName,
+		CanCreateDirectories: true,
 	})
 	if err != nil || localPath == "" {
 		return "", err

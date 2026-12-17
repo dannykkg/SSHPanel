@@ -40,12 +40,29 @@ static void disableMacAutoTextCorrection(void) {
 		[defaults setVolatileDomain:argDomain forName:NSArgumentDomain];
 	}
 }
+static void sanitizeMacWindowAppearance(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		@autoreleasepool {
+			NSApplication *app = [NSApplication sharedApplication];
+			for (NSWindow *win in [app windows]) {
+				NSAppearance *ap = [win appearance];
+				if (ap != nil && ([ap name] == nil || [[ap name] length] == 0)) {
+					[win setAppearance:nil];
+				}
+			}
+		}
+	});
+}
 */
 import "C"
 import "unsafe"
 
 func initMacPlatform() {
 	C.disableMacAutoTextCorrection()
+}
+
+func sanitizeMacWindowAppearance() {
+	C.sanitizeMacWindowAppearance()
 }
 
 func setDockIcon(iconPNG []byte) {

@@ -21,6 +21,7 @@ import type {
   DockerDiskUsage,
   DockerImage,
   DockerInspectInfo,
+  DownloadBatchResult,
   FileEntry,
   FileLogChunk,
   FirewallRuleInput,
@@ -146,6 +147,8 @@ export const api = {
   deletePath: (hostId: string, path: string) => appMethod<void>('DeletePath', hostId, path),
   uploadFilesDialog: (hostId: string, dir: string) => appMethod<number>('UploadFilesDialog', hostId, dir),
   downloadFileDialog: (hostId: string, remotePath: string) => appMethod<string>('DownloadFileDialog', hostId, remotePath),
+  downloadPathsDialog: (hostId: string, remotePaths: string[]) =>
+    appMethod<DownloadBatchResult>('DownloadPathsDialog', hostId, remotePaths),
 
   // Services
   listSystemd: (hostId: string) => appMethod<SystemdUnit[]>('ListSystemd', hostId),

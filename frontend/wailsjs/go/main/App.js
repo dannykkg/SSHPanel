@@ -114,6 +114,10 @@ export function DownloadFileDialog(arg1, arg2) {
   return window['go']['main']['App']['DownloadFileDialog'](arg1, arg2);
 }
 
+export function DownloadPathsDialog(arg1, arg2) {
+  return window['go']['main']['App']['DownloadPathsDialog'](arg1, arg2);
+}
+
 export function ExportQueryResultDialog(arg1, arg2, arg3) {
   return window['go']['main']['App']['ExportQueryResultDialog'](arg1, arg2, arg3);
 }

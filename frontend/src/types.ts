@@ -140,6 +140,12 @@ export interface TransferProgress {
   err?: string;
 }
 
+export interface DownloadBatchResult {
+  destDir: string;
+  fileCount: number;
+  dirCount: number;
+}
+
 export interface SystemdUnit {
   name: string;
   description: string;

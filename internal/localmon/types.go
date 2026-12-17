@@ -240,7 +240,7 @@ func parsePSOutput(raw string, memTotalBytes uint64, topLimit int) (int, []Proce
 		}
 		pid, err1 := strconv.Atoi(fields[0])
 		ppid, err2 := strconv.Atoi(fields[1])
-		cpuPct, err3 := strconv.ParseFloat(fields[2], 64)
+		cpuPct, err3 := strconv.ParseFloat(strings.ReplaceAll(fields[2], ",", "."), 64)
 		rssKB, err4 := strconv.ParseUint(fields[3], 10, 64)
 		if err1 != nil || err2 != nil || err3 != nil || err4 != nil || pid <= 0 {
 			continue

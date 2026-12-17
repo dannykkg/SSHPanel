@@ -35,13 +35,15 @@ static int sp_read_per_core_ticks(sp_core_ticks_t *out, int maxCores) {
 	natural_t numCPUs = 0;
 	processor_info_array_t cpuInfo = NULL;
 	mach_msg_type_number_t numCPUInfo = 0;
+	mach_port_t host = mach_host_self();
 	kern_return_t kr = host_processor_info(
-		mach_host_self(),
+		host,
 		PROCESSOR_CPU_LOAD_INFO,
 		&numCPUs,
 		&cpuInfo,
 		&numCPUInfo
 	);
+	mach_port_deallocate(mach_task_self(), host);
 	if (kr != KERN_SUCCESS || cpuInfo == NULL) {
 		return -1;
 	}
@@ -83,13 +85,16 @@ static int sp_read_mem_detail(sp_mem_detail_t *out) {
 	if (sysctlbyname("hw.memsize", &memsize, &sz, NULL, 0) != 0 || memsize == 0) {
 		return -1;
 	}
+	mach_port_t host = mach_host_self();
 	vm_size_t pageSize = 0;
-	if (host_page_size(mach_host_self(), &pageSize) != KERN_SUCCESS || pageSize == 0) {
+	if (host_page_size(host, &pageSize) != KERN_SUCCESS || pageSize == 0) {
 		pageSize = 4096;
 	}
 	vm_statistics64_data_t vm;
 	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-	if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) {
+	kern_return_t vmKr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+	mach_port_deallocate(mach_task_self(), host);
+	if (vmKr != KERN_SUCCESS) {
 		return -1;
 	}
 
@@ -833,10 +838,24 @@ func readDarwinVolumes() []DiskVolume {
 	return vols
 }
 
+func withPOSIXLocale(env []string) []string {
+	out := make([]string, 0, len(env)+3)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LANG=") || strings.HasPrefix(kv, "LC_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "LC_ALL=C", "LC_NUMERIC=C", "LANG=C")
+}
+
 func readDarwinProcesses(ctx context.Context, memTotalBytes uint64) (int, []ProcessInfo) {
 	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, "/bin/ps", "-axo", "pid=,ppid=,pcpu=,rss=,args=")
+	// Force C/POSIX numeric locale so `ps` always formats pcpu with '.' rather than ','
+	// (e.g. under LANG=hy_AM.UTF-8 or European locales).
+	cmd.Env = withPOSIXLocale(os.Environ())
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {

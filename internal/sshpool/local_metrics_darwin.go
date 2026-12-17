@@ -11,7 +11,9 @@ package sshpool
 static int sp_read_cpu_ticks(unsigned long long *user, unsigned long long *sys, unsigned long long *idle, unsigned long long *nice) {
 	host_cpu_load_info_data_t cpu;
 	mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
-	kern_return_t kr = host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&cpu, &count);
+	mach_port_t host = mach_host_self();
+	kern_return_t kr = host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&cpu, &count);
+	mach_port_deallocate(mach_task_self(), host);
 	if (kr != KERN_SUCCESS) {
 		return -1;
 	}
@@ -28,13 +30,16 @@ static int sp_read_vm_mem(unsigned long long *totalBytes, unsigned long long *us
 	if (sysctlbyname("hw.memsize", &memsize, &sz, NULL, 0) != 0 || memsize == 0) {
 		return -1;
 	}
+	mach_port_t host = mach_host_self();
 	vm_size_t pageSize = 0;
-	if (host_page_size(mach_host_self(), &pageSize) != KERN_SUCCESS || pageSize == 0) {
+	if (host_page_size(host, &pageSize) != KERN_SUCCESS || pageSize == 0) {
 		pageSize = 4096;
 	}
 	vm_statistics64_data_t vm;
 	mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-	if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) {
+	kern_return_t vmKr = host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &count);
+	mach_port_deallocate(mach_task_self(), host);
+	if (vmKr != KERN_SUCCESS) {
 		return -1;
 	}
 	// Match macOS Activity Monitor "Memory Used": app (internal - purgeable) + wired + compressed

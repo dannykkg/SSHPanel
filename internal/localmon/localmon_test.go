@@ -44,6 +44,21 @@ func TestParsePSOutputAndClassify(t *testing.T) {
 	}
 }
 
+func TestParsePSOutputCommaDecimalLocale(t *testing.T) {
+	sample := `
+    1     0   0,0  22688 /sbin/launchd
+   94     1   0,1  54496 /usr/libexec/logd
+  412     1  14,5 524288 /opt/homebrew/opt/mysql/bin/mysqld --datadir=/opt/homebrew/var/mysql
+`
+	total, procs := parsePSOutput(sample, 16*1024*1024*1024, 10)
+	if total != 3 || len(procs) != 3 {
+		t.Fatalf("expected 3 processes with comma decimals, got total=%d len=%d", total, len(procs))
+	}
+	if procs[0].PID != 412 || procs[0].CPUPct != 14.5 {
+		t.Fatalf("expected top CPU process PID=412 cpu=14.5, got %+v", procs[0])
+	}
+}
+
 func TestCollectorLiveSnapshot(t *testing.T) {
 	c := NewCollector()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

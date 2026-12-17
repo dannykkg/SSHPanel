@@ -3,9 +3,13 @@
 import {services} from '../models';
 import {store} from '../models';
 import {sshpool} from '../models';
+import {dbclient} from '../models';
 import {agentvault} from '../models';
+import {localmon} from '../models';
 import {netdial} from '../models';
 import {main} from '../models';
+
+export function AddFirewallRule(arg1:string,arg2:services.FirewallRuleInput):Promise<string>;
 
 export function ApplyConfigUpdate(arg1:services.ConfigApplyRequest):Promise<services.ConfigApplyResult>;
 
@@ -13,15 +17,31 @@ export function BindGitRepo(arg1:store.GitRepoBinding):Promise<store.GitRepoBind
 
 export function ChangeMasterPassword(arg1:string,arg2:string):Promise<void>;
 
+export function CloseDBConn(arg1:string):Promise<void>;
+
 export function CloseTerminal(arg1:string):Promise<void>;
+
+export function CollectDockerStats(arg1:string):Promise<Array<services.DockerContainerStats>>;
 
 export function CollectHostMetrics(arg1:string):Promise<sshpool.HostMetrics>;
 
+export function CompileCaddyPreview(arg1:Array<services.CaddySiteBlock>):Promise<string>;
+
 export function CompileNginxPreview(arg1:services.NginxDoc):Promise<string>;
+
+export function ControlDockerContainer(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function ControlPm2(arg1:string,arg2:string,arg3:string):Promise<string>;
 
+export function ControlSupervisorProc(arg1:string,arg2:string,arg3:string):Promise<string>;
+
 export function ControlSystemd(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function DeleteComposeProjectMeta(arg1:string):Promise<void>;
+
+export function DeleteDBConn(arg1:string):Promise<void>;
+
+export function DeleteFirewallRule(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function DeleteGitCred(arg1:string):Promise<void>;
 
@@ -33,15 +53,29 @@ export function DeleteHost(arg1:string):Promise<void>;
 
 export function DeletePath(arg1:string,arg2:string):Promise<void>;
 
+export function DetectCaddy(arg1:string):Promise<services.CaddyDoc>;
+
 export function DetectNginxDirs(arg1:string):Promise<Array<string>>;
+
+export function DiscoverHostDBs(arg1:string):Promise<Array<dbclient.DiscoveredDB>>;
 
 export function DiscoverHostServices(arg1:string):Promise<Array<services.DiscoveredItem>>;
 
+export function DockerSystemDF(arg1:string):Promise<services.DockerDiskUsage>;
+
 export function DownloadFileDialog(arg1:string,arg2:string):Promise<string>;
+
+export function ExportQueryResultDialog(arg1:dbclient.QueryResult,arg2:string,arg3:string):Promise<string>;
 
 export function GetAgentLogs():Promise<Array<agentvault.AgentLog>>;
 
 export function GetApprovedAgentHostIDs():Promise<Array<string>>;
+
+export function GetDockerExecCmd(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function GetFirewallStatus(arg1:string):Promise<services.FirewallStatus>;
+
+export function GetLocalMonitorSnapshot(arg1:boolean):Promise<localmon.Snapshot>;
 
 export function GetLocalNetStatus():Promise<netdial.LocalNetStatus>;
 
@@ -57,15 +91,31 @@ export function InitVault(arg1:string):Promise<void>;
 
 export function InspectConfigFile(arg1:string,arg2:string,arg3:string):Promise<services.ConfigInspectResult>;
 
+export function InspectDockerContainer(arg1:string,arg2:string):Promise<services.DockerInspectInfo>;
+
 export function InspectGitRepo(arg1:string):Promise<services.GitRepoStatus>;
 
 export function InspectSystemdContext(arg1:string,arg2:string):Promise<services.SystemdContext>;
 
 export function InstallSpCliSymlink():Promise<string>;
 
+export function KillLocalProcess(arg1:number,arg2:boolean):Promise<void>;
+
+export function ListActiveDBConns(arg1:string):Promise<Array<string>>;
+
 export function ListCandidateDirs(arg1:string):Promise<Array<services.CandidateDir>>;
 
+export function ListComposeProjects(arg1:string):Promise<Array<services.ComposeProject>>;
+
+export function ListCrontab(arg1:string,arg2:string):Promise<services.CronTabDoc>;
+
+export function ListDBConns(arg1:string):Promise<Array<store.DBConnMeta>>;
+
 export function ListDir(arg1:string,arg2:string):Promise<Array<sshpool.FileEntry>>;
+
+export function ListDockerContainers(arg1:string):Promise<Array<services.DockerContainer>>;
+
+export function ListDockerImages(arg1:string):Promise<Array<services.DockerImage>>;
 
 export function ListGitCreds():Promise<Array<store.GitCredMeta>>;
 
@@ -75,9 +125,15 @@ export function ListGroups():Promise<Array<store.ServiceGroup>>;
 
 export function ListHosts():Promise<Array<store.HostMeta>>;
 
+export function ListLocalForwards(arg1:string):Promise<Array<sshpool.TunnelInfo>>;
+
 export function ListNginxConfs(arg1:string,arg2:string):Promise<Array<services.NginxConfSummary>>;
 
 export function ListPm2(arg1:string):Promise<Array<services.Pm2Process>>;
+
+export function ListSupervisorConfs(arg1:string):Promise<Array<services.SupervisorConfFile>>;
+
+export function ListSupervisorProcs(arg1:string):Promise<Array<services.SupervisorProc>>;
 
 export function ListSystemd(arg1:string):Promise<Array<services.SystemdUnit>>;
 
@@ -87,15 +143,77 @@ export function LockVault():Promise<void>;
 
 export function Mkdir(arg1:string,arg2:string):Promise<void>;
 
+export function MongoBackupDialog(arg1:string,arg2:string):Promise<string>;
+
+export function MongoDeleteDoc(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
+
+export function MongoListCollections(arg1:string,arg2:string):Promise<Array<dbclient.MongoCollectionSummary>>;
+
+export function MongoListIndexes(arg1:string,arg2:string,arg3:string):Promise<Array<dbclient.MongoIndexInfo>>;
+
+export function MongoOverview(arg1:string):Promise<dbclient.MongoOverview>;
+
+export function MongoQueryDocs(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:number,arg7:number):Promise<dbclient.MongoQueryResult>;
+
+export function MongoSaveDoc(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<void>;
+
+export function MysqlBackupDialog(arg1:string,arg2:string):Promise<string>;
+
+export function MysqlDropTable(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<void>;
+
+export function MysqlExecSQL(arg1:string,arg2:string,arg3:string,arg4:number):Promise<dbclient.QueryResult>;
+
+export function MysqlKillProcess(arg1:string,arg2:string):Promise<void>;
+
+export function MysqlListTables(arg1:string,arg2:string):Promise<Array<dbclient.TableSummary>>;
+
+export function MysqlMutateRow(arg1:string,arg2:string,arg3:string,arg4:dbclient.RowMutation):Promise<number>;
+
+export function MysqlOverview(arg1:string):Promise<dbclient.SQLOverview>;
+
+export function MysqlQueryTableRows(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string,arg7:string,arg8:string):Promise<dbclient.QueryResult>;
+
+export function MysqlTableSchema(arg1:string,arg2:string,arg3:string):Promise<dbclient.TableSchema>;
+
 export function OpenExternalURL(arg1:string):Promise<void>;
 
 export function OpenTerminal(arg1:string,arg2:string,arg3:number,arg4:number):Promise<string>;
+
+export function OpenTerminalWithCmd(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number):Promise<string>;
 
 export function ParseINIConfig(arg1:string,arg2:string):Promise<Array<services.SystemdUnitBlock>>;
 
 export function ParseNginxConf(arg1:string,arg2:string):Promise<services.NginxDoc>;
 
+export function PgBackupDialog(arg1:string,arg2:string):Promise<string>;
+
+export function PgDropTable(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<void>;
+
+export function PgExecSQL(arg1:string,arg2:string,arg3:string,arg4:number):Promise<dbclient.QueryResult>;
+
+export function PgKillProcess(arg1:string,arg2:string):Promise<void>;
+
+export function PgListSchemas(arg1:string,arg2:string):Promise<Array<string>>;
+
+export function PgListTables(arg1:string,arg2:string,arg3:string):Promise<Array<dbclient.TableSummary>>;
+
+export function PgMutateRow(arg1:string,arg2:string,arg3:string,arg4:string,arg5:dbclient.RowMutation):Promise<number>;
+
+export function PgOverview(arg1:string):Promise<dbclient.SQLOverview>;
+
+export function PgQueryTableRows(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number,arg7:string,arg8:string,arg9:string):Promise<dbclient.QueryResult>;
+
+export function PgTableSchema(arg1:string,arg2:string,arg3:string,arg4:string):Promise<dbclient.TableSchema>;
+
 export function PreviewConfigPatches(arg1:string,arg2:string,arg3:string,arg4:Array<services.ConfigPatch>):Promise<string>;
+
+export function PreviewCronNextRuns(arg1:string):Promise<Array<string>>;
+
+export function PreviewMySQLDDL(arg1:dbclient.DDLTableSpec,arg2:boolean):Promise<string>;
+
+export function PreviewPGDDL(arg1:dbclient.DDLTableSpec,arg2:boolean):Promise<string>;
+
+export function PruneDocker(arg1:string,arg2:string):Promise<string>;
 
 export function PullGitRepo(arg1:string,arg2:services.GitPullOptions):Promise<Array<services.GitPullStep>>;
 
@@ -103,7 +221,27 @@ export function ReadFileLineRange(arg1:string,arg2:string,arg3:number,arg4:numbe
 
 export function ReadTextFile(arg1:string,arg2:string):Promise<string>;
 
+export function RedisDeleteKeys(arg1:string,arg2:number,arg3:Array<string>):Promise<number>;
+
+export function RedisDeletePrefix(arg1:string,arg2:number,arg3:string):Promise<number>;
+
+export function RedisExecCommand(arg1:string,arg2:number,arg3:string):Promise<dbclient.RedisCmdResult>;
+
+export function RedisGetKey(arg1:string,arg2:number,arg3:string):Promise<dbclient.RedisKeyValue>;
+
+export function RedisMutateCollection(arg1:string,arg2:number,arg3:dbclient.RedisCollectionOp):Promise<void>;
+
+export function RedisOverview(arg1:string,arg2:number):Promise<dbclient.RedisOverview>;
+
+export function RedisScanKeys(arg1:string,arg2:number,arg3:string,arg4:number,arg5:number):Promise<dbclient.RedisScanResult>;
+
+export function RedisSetString(arg1:string,arg2:number,arg3:string,arg4:string,arg5:number,arg6:boolean):Promise<void>;
+
+export function RedisSetTTL(arg1:string,arg2:number,arg3:string,arg4:number):Promise<void>;
+
 export function RefreshAllStatus():Promise<void>;
+
+export function RemoveDockerImage(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function RemoveWorkbenchItem(arg1:string):Promise<void>;
 
@@ -115,11 +253,25 @@ export function RevokeAgentHostApproval(arg1:string):Promise<void>;
 
 export function RollbackConfigBackup(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function RunComposeAction(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
+
+export function RunCronJobNow(arg1:string,arg2:string,arg3:Array<string>,arg4:string):Promise<string>;
+
 export function RunWorkbenchAction(arg1:string,arg2:string):Promise<string>;
 
 export function RunWorkbenchQuickAction(arg1:string,arg2:string):Promise<string>;
 
+export function SaveAndReloadCaddy(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<services.NginxSaveResult>;
+
 export function SaveAndReloadNginx(arg1:string,arg2:services.NginxDoc,arg3:boolean):Promise<services.NginxSaveResult>;
+
+export function SaveComposeFile(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean):Promise<string>;
+
+export function SaveComposeProjectMeta(arg1:store.ComposeProjectMeta):Promise<store.ComposeProjectMeta>;
+
+export function SaveCrontab(arg1:string,arg2:services.CronTabDoc,arg3:string):Promise<void>;
+
+export function SaveDBConn(arg1:store.DBConnMeta,arg2:string):Promise<store.DBConnMeta>;
 
 export function SaveGitCred(arg1:store.GitCredMeta,arg2:main.GitCredSecretInput):Promise<store.GitCredMeta>;
 
@@ -139,17 +291,43 @@ export function SetAgentGlobal(arg1:boolean):Promise<void>;
 
 export function SetHostAllowAgent(arg1:string,arg2:boolean):Promise<store.HostMeta>;
 
+export function SetHostSudoPassword(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+
 export function SimulateAgentCheck(arg1:string):Promise<agentvault.AgentLog>;
+
+export function StartComposeLogStream(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number):Promise<string>;
+
+export function StartDockerLogStream(arg1:string,arg2:string,arg3:number):Promise<string>;
+
+export function StartDockerPullStream(arg1:string,arg2:string):Promise<string>;
+
+export function StartLocalForward(arg1:string,arg2:string,arg3:string,arg4:number):Promise<sshpool.TunnelInfo>;
+
+export function StartSupervisorLogStream(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+
+export function StopLocalForward(arg1:string):Promise<void>;
+
+export function StopStream(arg1:string):Promise<void>;
+
+export function SupervisorRereadUpdate(arg1:string):Promise<string>;
+
+export function TailDockerLogs(arg1:string,arg2:string,arg3:number):Promise<string>;
 
 export function TailFile(arg1:string,arg2:string,arg3:number):Promise<string>;
 
 export function TailPm2Log(arg1:string,arg2:string,arg3:number):Promise<string>;
 
+export function TailSupervisorLog(arg1:string,arg2:string,arg3:boolean):Promise<string>;
+
 export function TailSystemdLog(arg1:string,arg2:string,arg3:number):Promise<string>;
 
 export function TestAndFetchHostKey(arg1:store.HostMeta,arg2:main.HostSecretInput):Promise<sshpool.TestConnectResult>;
 
+export function TestDBConn(arg1:store.DBConnMeta,arg2:string):Promise<string>;
+
 export function TestNginx(arg1:string):Promise<services.NginxSaveResult>;
+
+export function ToggleFirewall(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function ToggleHostBypassTun(arg1:string):Promise<store.HostMeta>;
 
@@ -162,6 +340,10 @@ export function UpdateHostBookmarks(arg1:string,arg2:Array<string>):Promise<void
 export function UpdateHostNginxDir(arg1:string,arg2:string):Promise<store.HostMeta>;
 
 export function UploadFilesDialog(arg1:string,arg2:string):Promise<number>;
+
+export function ValidateCaddyfile(arg1:string,arg2:string,arg3:string):Promise<services.NginxSaveResult>;
+
+export function ValidateComposeFile(arg1:string,arg2:string,arg3:string):Promise<services.NginxSaveResult>;
 
 export function WriteTerminal(arg1:string,arg2:string):Promise<void>;
 

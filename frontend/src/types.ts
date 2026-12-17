@@ -22,7 +22,8 @@ export interface HostMeta {
   host: string;
   port: number;
   username: string;
-  authType: 'ssh_key' | 'password';
+  authType: 'ssh_key' | 'password' | 'local';
+  isLocal?: boolean;
   bypassTun: boolean;
   allowAgent: boolean;
   hue: string;
@@ -71,7 +72,16 @@ export interface CustomCmds {
   logPath: string;
 }
 
-export type ServiceKind = 'nginx' | 'pm2' | 'systemd' | 'git' | 'custom';
+export type ServiceKind =
+  | 'nginx'
+  | 'pm2'
+  | 'systemd'
+  | 'git'
+  | 'custom'
+  | 'docker'
+  | 'compose'
+  | 'supervisor'
+  | 'caddy';
 
 export interface QuickAction {
   id: string;
@@ -380,4 +390,621 @@ export interface AgentApprovalRequest {
   bypassTun: boolean;
   command: string;
   expiresAt: number;
+}
+
+// --- Tunnel & Sudo ---
+
+export interface TunnelInfo {
+  id: string;
+  hostId: string;
+  label: string;
+  localAddr: string;
+  localPort: number;
+  remoteAddr: string;
+  activeConns: number;
+}
+
+// --- Databases ---
+
+export type DBEngine = 'mysql' | 'redis' | 'postgres' | 'mongo';
+
+export interface DBConnMeta {
+  id: string;
+  hostId: string;
+  engine: DBEngine;
+  name: string;
+  addr: string;
+  port: number;
+  username: string;
+  defaultDb: string;
+  source: 'host' | 'docker';
+  containerName?: string;
+  tlsMode?: '' | 'skip-verify' | 'required';
+}
+
+export interface DiscoveredDB {
+  engine: DBEngine;
+  name: string;
+  addr: string;
+  port: number;
+  source: 'host' | 'docker';
+  containerName?: string;
+  detail: string;
+  alreadySaved: boolean;
+}
+
+export interface DBDatabaseSummary {
+  name: string;
+  tables: number;
+  sizeBytes: number;
+  sizeHuman: string;
+  collation?: string;
+}
+
+export interface DBProcess {
+  id: string;
+  user: string;
+  host: string;
+  db: string;
+  command: string;
+  timeSec: number;
+  state: string;
+  info: string;
+}
+
+export interface SQLOverview {
+  engine: string;
+  version: string;
+  uptimeSec: number;
+  connections: number;
+  maxConns: number;
+  qps: number;
+  databases: DBDatabaseSummary[];
+  processes: DBProcess[];
+}
+
+export interface TableSummary {
+  schema?: string;
+  name: string;
+  engine?: string;
+  rows: number;
+  sizeBytes: number;
+  sizeHuman: string;
+  comment?: string;
+}
+
+export interface TableColumn {
+  name: string;
+  type: string;
+  nullable: boolean;
+  key: string;
+  default: string | null;
+  extra: string;
+  comment: string;
+}
+
+export interface TableIndex {
+  name: string;
+  unique: boolean;
+  primary: boolean;
+  columns: string[];
+  type?: string;
+}
+
+export interface TableSchema {
+  database: string;
+  schema?: string;
+  table: string;
+  columns: TableColumn[];
+  indexes: TableIndex[];
+  primaryKeys: string[];
+  ddl: string;
+}
+
+export interface DDLColumnSpec {
+  originalName?: string;
+  name: string;
+  type: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  autoIncrement: boolean;
+  default: string | null;
+  comment: string;
+  drop?: boolean;
+}
+
+export interface DDLIndexSpec {
+  name: string;
+  unique: boolean;
+  columns: string[];
+  drop?: boolean;
+}
+
+export interface DDLTableSpec {
+  database: string;
+  schema?: string;
+  table: string;
+  engine?: string;
+  charset?: string;
+  comment?: string;
+  columns: DDLColumnSpec[];
+  indexes?: DDLIndexSpec[];
+}
+
+export interface QueryColumn {
+  name: string;
+  type: string;
+  isBlob?: boolean;
+}
+
+export interface QueryCell {
+  null?: boolean;
+  value: string;
+  isBlob?: boolean;
+}
+
+export interface QueryResult {
+  columns: QueryColumn[];
+  rows: QueryCell[][];
+  totalCount?: number;
+  affectedRows: number;
+  durationMs: number;
+  truncated?: boolean;
+  message?: string;
+}
+
+export interface RowMutation {
+  op: 'insert' | 'update' | 'delete';
+  keys?: Record<string, string | null>;
+  values?: Record<string, string | null>;
+}
+
+export interface BackupProgress {
+  taskId: string;
+  connId: string;
+  database: string;
+  bytes: number;
+  done: boolean;
+  localPath?: string;
+  error?: string;
+}
+
+export interface RedisDBInfo {
+  index: number;
+  keys: number;
+  expires: number;
+}
+
+export interface RedisOverview {
+  version: string;
+  mode: string;
+  uptimeSec: number;
+  connectedClients: number;
+  usedMemory: number;
+  usedMemoryHuman: string;
+  maxMemory: number;
+  maxMemoryHuman: string;
+  memPct: number;
+  hitRate: number;
+  opsPerSec: number;
+  totalKeys: number;
+  dbs: RedisDBInfo[];
+}
+
+export interface RedisKeyMeta {
+  key: string;
+  type: string;
+  ttlSec: number;
+}
+
+export interface RedisScanResult {
+  cursor: number;
+  done: boolean;
+  keys: RedisKeyMeta[];
+}
+
+export interface RedisZSetItem {
+  member: string;
+  score: number;
+}
+
+export interface RedisKeyValue {
+  key: string;
+  type: string;
+  ttlSec: number;
+  size: number;
+  truncated?: boolean;
+  stringVal?: string;
+  hashVal?: Record<string, string>;
+  listVal?: string[];
+  setVal?: string[];
+  zsetVal?: RedisZSetItem[];
+}
+
+export interface RedisCollectionOp {
+  key: string;
+  type: 'hash' | 'list' | 'set' | 'zset';
+  action: 'set' | 'add' | 'remove' | 'set_index';
+  field?: string;
+  value?: string;
+  index?: number;
+  score?: number;
+}
+
+export interface RedisCmdResult {
+  output: string;
+  durationMs: number;
+}
+
+export interface MongoCollectionSummary {
+  name: string;
+  count: number;
+  sizeBytes: number;
+  sizeHuman: string;
+}
+
+export interface MongoDBSummary {
+  name: string;
+  sizeBytes: number;
+  sizeHuman: string;
+  collections: number;
+}
+
+export interface MongoOverview {
+  version: string;
+  uptimeSec: number;
+  connections: number;
+  storageEngine: string;
+  databases: MongoDBSummary[];
+}
+
+export interface MongoQueryResult {
+  documents: string[];
+  totalCount: number;
+  durationMs: number;
+}
+
+export interface MongoIndexInfo {
+  name: string;
+  keys: string;
+  unique: boolean;
+}
+
+// --- Docker & Compose ---
+
+export interface DockerPortMapping {
+  hostIp: string;
+  hostPort: number;
+  containerPort: string;
+  protocol: string;
+}
+
+export interface DockerContainer {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  ports: string;
+  portMappings: DockerPortMapping[];
+  composeProject?: string;
+  composeService?: string;
+  createdAt: string;
+  networks: string;
+}
+
+export interface DockerContainerStats {
+  id: string;
+  name: string;
+  cpuPerc: string;
+  memUsage: string;
+  memPerc: string;
+  netIo: string;
+  blockIo: string;
+  pids: string;
+}
+
+export interface DockerMount {
+  type: string;
+  source: string;
+  destination: string;
+  mode: string;
+  rw: boolean;
+}
+
+export interface DockerEnvVar {
+  key: string;
+  value: string;
+  sensitive: boolean;
+}
+
+export interface DockerInspectInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  restartPolicy: string;
+  command: string;
+  created: string;
+  ipAddress: string;
+  networks: string[];
+  ports: string[];
+  mounts: DockerMount[];
+  env: DockerEnvVar[];
+}
+
+export interface DockerImage {
+  id: string;
+  repository: string;
+  tag: string;
+  size: string;
+  createdSince: string;
+  inUse: boolean;
+}
+
+export interface DockerDiskUsage {
+  imagesSize: string;
+  containersSize: string;
+  volumesSize: string;
+  buildCacheSize: string;
+}
+
+export interface ComposeProjectMeta {
+  id: string;
+  hostId: string;
+  name: string;
+  configPath: string;
+  workdir: string;
+}
+
+export interface ComposeProject {
+  id: string;
+  name: string;
+  status: string;
+  workDir: string;
+  configFile: string;
+  running: number;
+  total: number;
+  source: 'auto' | 'manual';
+  savedId?: string;
+  composeCmd?: string;
+}
+
+// --- System Tools ---
+
+export interface CronJob {
+  id: string;
+  schedule: string;
+  command: string;
+  comment: string;
+  enabled: boolean;
+  nextRuns?: string[];
+  lineNo: number;
+}
+
+export interface CronTabDoc {
+  scope: 'user' | 'root';
+  envLines: string[];
+  jobs: CronJob[];
+  raw: string;
+}
+
+export interface FirewallRule {
+  id: string;
+  port: string;
+  proto: string;
+  action: string;
+  from: string;
+  comment?: string;
+  v6?: boolean;
+  protected?: boolean;
+}
+
+export interface ListeningPort {
+  proto: string;
+  addr: string;
+  port: number;
+  process: string;
+  publicBind: boolean;
+  firewallHas: boolean;
+}
+
+export interface FirewallStatus {
+  backend: 'ufw' | 'firewalld' | 'none';
+  enabled: boolean;
+  defaultIn?: string;
+  defaultOut?: string;
+  zone?: string;
+  protectedPorts: number[];
+  rules: FirewallRule[];
+  listeningPorts: ListeningPort[];
+  rawOutput?: string;
+}
+
+export interface FirewallRuleInput {
+  backend: string;
+  port: string;
+  proto: string;
+  action: string;
+  from: string;
+  comment: string;
+}
+
+export interface SupervisorProc {
+  name: string;
+  state: string;
+  pid: number;
+  uptime: string;
+  detail: string;
+}
+
+export interface SupervisorConfFile {
+  name: string;
+  path: string;
+}
+
+export interface CaddySiteBlock {
+  id: string;
+  addresses: string[];
+  upstreams?: string[];
+  root?: string;
+  fileServer?: boolean;
+  encode?: string;
+  rawDirectives: string[];
+}
+
+export interface CaddyDoc {
+  path: string;
+  raw: string;
+  blocks: CaddySiteBlock[];
+  canStruct: boolean;
+  reason?: string;
+  installed: boolean;
+  running: boolean;
+  version?: string;
+}
+
+// --- Local Performance Monitor ---
+
+export interface LocalSystemInfo {
+  hostname: string;
+  osName: string;
+  arch: string;
+  chipModel: string;
+  logicalCores: number;
+  perfCores: number;
+  effCores: number;
+  uptimeSeconds: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  processCount: number;
+}
+
+export interface LocalCoreUsage {
+  index: number;
+  kind: 'P' | 'E' | 'C' | string;
+  total: number;
+  user: number;
+  system: number;
+}
+
+export interface LocalCPUSnapshot {
+  totalPct: number;
+  userPct: number;
+  systemPct: number;
+  idlePct: number;
+  cores: LocalCoreUsage[];
+}
+
+export interface LocalMemorySnapshot {
+  totalBytes: number;
+  usedBytes: number;
+  appBytes: number;
+  wiredBytes: number;
+  compressedBytes: number;
+  cachedBytes: number;
+  freeBytes: number;
+  usedPct: number;
+  pressureLevel: 'normal' | 'warn' | 'critical' | string;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+  swapFreeBytes: number;
+  pageInsPerSec: number;
+  pageOutsPerSec: number;
+}
+
+export interface LocalGPUSnapshot {
+  available: boolean;
+  name: string;
+  deviceUtilPct: number;
+  rendererUtilPct: number;
+  tilerUtilPct: number;
+  inUseMemBytes: number;
+  allocMemBytes: number;
+}
+
+export interface LocalNetInterfaceStat {
+  name: string;
+  kind: 'physical' | 'tun' | 'other' | string;
+  ipv4?: string;
+  rxBytesSec: number;
+  txBytesSec: number;
+  totalRx: number;
+  totalTx: number;
+  up: boolean;
+}
+
+export interface LocalNetworkSnapshot {
+  rxBytesSec: number;
+  txBytesSec: number;
+  totalRx: number;
+  totalTx: number;
+  interfaces: LocalNetInterfaceStat[];
+}
+
+export interface LocalDiskVolume {
+  mountPoint: string;
+  name: string;
+  fsType: string;
+  totalBytes: number;
+  usedBytes: number;
+  availBytes: number;
+  usedPct: number;
+  isPrimary: boolean;
+}
+
+export interface LocalDiskSnapshot {
+  readBytesSec: number;
+  writeBytesSec: number;
+  readOpsSec: number;
+  writeOpsSec: number;
+  totalRead: number;
+  totalWrite: number;
+  volumes: LocalDiskVolume[];
+}
+
+export interface LocalBatterySnapshot {
+  present: boolean;
+  percent: number;
+  isCharging: boolean;
+  externalPower: boolean;
+  cycleCount: number;
+  healthPct: number;
+  timeRemainMin: number;
+  powerWatts: number;
+  temperatureC: number;
+}
+
+export interface LocalThermalSnapshot {
+  available: boolean;
+  pressureState: 'nominal' | 'fair' | 'serious' | 'critical' | string;
+  cpuTempC: number;
+  gpuTempC: number;
+  socTempC: number;
+  ssdTempC: number;
+}
+
+export interface LocalProcessInfo {
+  pid: number;
+  ppid: number;
+  name: string;
+  command: string;
+  cpuPct: number;
+  memBytes: number;
+  memPct: number;
+  category: 'db' | 'container' | 'runtime' | 'web' | 'app' | string;
+}
+
+export interface LocalMonitorSnapshot {
+  timestampMs: number;
+  system: LocalSystemInfo;
+  cpu: LocalCPUSnapshot;
+  memory: LocalMemorySnapshot;
+  gpu: LocalGPUSnapshot;
+  network: LocalNetworkSnapshot;
+  disk: LocalDiskSnapshot;
+  battery: LocalBatterySnapshot;
+  thermal: LocalThermalSnapshot;
+  processes: LocalProcessInfo[];
 }

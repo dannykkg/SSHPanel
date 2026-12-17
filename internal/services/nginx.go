@@ -888,7 +888,7 @@ func ListNginxConfs(ctx context.Context, pool *sshpool.Pool, hostID, dir string)
 
 const resolveNginxBinSnippet = `_NGINX_BIN="$(command -v nginx 2>/dev/null || true)"
 if [ -z "$_NGINX_BIN" ]; then
-  for _p in /usr/local/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx /www/server/nginx/sbin/nginx /usr/local/tengine/sbin/nginx /usr/sbin/nginx /sbin/nginx; do
+  for _p in /opt/homebrew/bin/nginx /usr/local/bin/nginx /usr/local/nginx/sbin/nginx /usr/local/openresty/nginx/sbin/nginx /www/server/nginx/sbin/nginx /usr/local/tengine/sbin/nginx /usr/sbin/nginx /sbin/nginx; do
     if [ -x "$_p" ]; then _NGINX_BIN="$_p"; break; fi
   done
 fi
@@ -905,11 +905,16 @@ conf_path=""
 base_dir=""
 [ -n "$conf_path" ] && base_dir="$(dirname "$conf_path")"
 for p in \
+  "$base_dir/servers" \
   "$base_dir/sites-enabled" \
   "$base_dir/conf.d" \
   "$base_dir/vhosts" \
   "$base_dir/vhost" \
   "$base_dir" \
+  /opt/homebrew/etc/nginx/servers \
+  /opt/homebrew/etc/nginx \
+  /usr/local/etc/nginx/servers \
+  /usr/local/etc/nginx \
   /etc/nginx/sites-enabled \
   /etc/nginx/conf.d \
   /etc/nginx/sites-available \

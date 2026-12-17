@@ -86,6 +86,29 @@ type GitSecret struct {
 	Username      string `json:"username,omitempty"`
 }
 
+type DBSecret struct {
+	ID       string `json:"id"`
+	Password []byte `json:"password,omitempty"`
+}
+
+func (d *DBSecret) Zero() {
+	if d == nil {
+		return
+	}
+	clear(d.Password)
+	d.Password = nil
+}
+
+func (d *DBSecret) Clone() *DBSecret {
+	if d == nil {
+		return nil
+	}
+	return &DBSecret{
+		ID:       d.ID,
+		Password: cloneBytes(d.Password),
+	}
+}
+
 func (g *GitSecret) Zero() {
 	if g == nil {
 		return
@@ -115,6 +138,7 @@ func (g *GitSecret) Clone() *GitSecret {
 type VaultSecrets struct {
 	HostCreds map[string]*HostSecret `json:"hostCreds"`
 	GitCreds  map[string]*GitSecret  `json:"gitCreds"`
+	DBCreds   map[string]*DBSecret   `json:"dbCreds,omitempty"`
 	AppState  json.RawMessage        `json:"appState,omitempty"`
 }
 
@@ -122,6 +146,7 @@ func newEmptySecrets() *VaultSecrets {
 	return &VaultSecrets{
 		HostCreds: make(map[string]*HostSecret),
 		GitCreds:  make(map[string]*GitSecret),
+		DBCreds:   make(map[string]*DBSecret),
 	}
 }
 
@@ -136,6 +161,10 @@ func (vs *VaultSecrets) Zero() {
 	for k, g := range vs.GitCreds {
 		g.Zero()
 		delete(vs.GitCreds, k)
+	}
+	for k, d := range vs.DBCreds {
+		d.Zero()
+		delete(vs.DBCreds, k)
 	}
 	clear(vs.AppState)
 	vs.AppState = nil
@@ -331,6 +360,9 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	if sec.GitCreds == nil {
 		sec.GitCreds = make(map[string]*GitSecret)
 	}
+	if sec.DBCreds == nil {
+		sec.DBCreds = make(map[string]*DBSecret)
+	}
 
 	v.zeroLocked()
 	v.salt = salt
@@ -482,6 +514,50 @@ func (v *Vault) DeleteGitSecret(credID string) error {
 	if old, ok := v.secrets.GitCreds[credID]; ok {
 		old.Zero()
 		delete(v.secrets.GitCreds, credID)
+		return v.persistLocked()
+	}
+	return nil
+}
+
+func (v *Vault) SetDBSecret(sec *DBSecret) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if v.secrets.DBCreds == nil {
+		v.secrets.DBCreds = make(map[string]*DBSecret)
+	}
+	if old, ok := v.secrets.DBCreds[sec.ID]; ok {
+		old.Zero()
+	}
+	v.secrets.DBCreds[sec.ID] = sec.Clone()
+	v.lastActivity = time.Now()
+	return v.persistLocked()
+}
+
+func (v *Vault) GetDBSecretCopy(connID string) (*DBSecret, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return nil, ErrVaultLocked
+	}
+	sec, ok := v.secrets.DBCreds[connID]
+	if !ok {
+		return &DBSecret{ID: connID}, nil
+	}
+	return sec.Clone(), nil
+}
+
+func (v *Vault) DeleteDBSecret(connID string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if old, ok := v.secrets.DBCreds[connID]; ok {
+		old.Zero()
+		delete(v.secrets.DBCreds, connID)
 		return v.persistLocked()
 	}
 	return nil

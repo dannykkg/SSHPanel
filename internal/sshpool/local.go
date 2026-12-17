@@ -1,0 +1,448 @@
+package sshpool
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+
+	"sshpanel/internal/store"
+)
+
+// IsLocalHost returns true if hostID refers to the built-in local machine.
+func (p *Pool) IsLocalHost(hostID string) bool {
+	if store.IsLocalHostID(hostID) {
+		return true
+	}
+	if meta, ok := p.store.GetHost(hostID); ok && meta.IsLocal {
+		return true
+	}
+	return false
+}
+
+func wrapLocalPathCmd(workdir, cmd string) string {
+	prelude := `export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin:$HOME/.orbstack/bin:$HOME/.rd/bin:$HOME/.local/bin:$HOME/.volta/bin:$PATH"; if [ -d "$HOME/.nvm/versions/node" ]; then _NVM_BIN="$(ls -d "$HOME/.nvm/versions/node"/*/bin 2>/dev/null | tail -n 1)"; [ -n "$_NVM_BIN" ] && export PATH="$_NVM_BIN:$PATH"; fi; `
+	if workdir != "" {
+		return prelude + "cd " + ShellQuote(workdir) + " && " + cmd
+	}
+	return prelude + cmd
+}
+
+func killProcessGroup(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	pgid, err := syscall.Getpgid(cmd.Process.Pid)
+	if err == nil && pgid > 0 {
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		go func(id int) {
+			time.Sleep(150 * time.Millisecond)
+			_ = syscall.Kill(-id, syscall.SIGKILL)
+		}(pgid)
+		return
+	}
+	_ = cmd.Process.Kill()
+}
+
+func (p *Pool) execLocalWithStdin(ctx context.Context, workdir, cmdStr string, stdinData []byte) (string, error) {
+	if err := p.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	if !isBackgroundProbe(ctx) {
+		p.vault.TouchActivity()
+	}
+
+	fullCmd := wrapLocalPathCmd(workdir, cmdStr)
+	c := exec.Command("/bin/sh", "-c", fullCmd)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.Env = os.Environ()
+
+	var buf syncBuffer
+	c.Stdout = &buf
+	c.Stderr = &buf
+	if len(stdinData) > 0 {
+		c.Stdin = bytes.NewReader(stdinData)
+	}
+
+	if err := c.Start(); err != nil {
+		return "", err
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Wait()
+	}()
+
+	select {
+	case <-ctx.Done():
+		killProcessGroup(c)
+		<-done
+		return buf.String(), ctx.Err()
+	case err := <-done:
+		return buf.String(), err
+	}
+}
+
+// execLocalWithGitAgent runs a local git command using an ephemeral Unix-domain SSH agent socket
+// loaded with only the provided private key, ensuring no key material touches disk.
+func (p *Pool) execLocalWithGitAgent(ctx context.Context, workdir, cmdStr string, privKeyPEM, passphrase []byte) (string, error) {
+	if err := p.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	p.vault.TouchActivity()
+
+	rawKey, _, err := ParsePrivateKey(privKeyPEM, passphrase)
+	if err != nil {
+		return "", err
+	}
+
+	kr := agent.NewKeyring()
+	if err := kr.Add(agent.AddedKey{
+		PrivateKey: rawKey,
+		Comment:    "sshpanel-git-temp",
+	}); err != nil {
+		return "", fmt.Errorf("加载临时 Git 私钥失败: %w", err)
+	}
+
+	tmpDir, err := os.MkdirTemp("", "sp-git-agent-*")
+	if err != nil {
+		return "", fmt.Errorf("创建临时目录失败: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+	_ = os.Chmod(tmpDir, 0o700)
+
+	sockPath := filepath.Join(tmpDir, "agent.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return "", fmt.Errorf("启动临时 SSH Agent 失败: %w", err)
+	}
+	_ = os.Chmod(sockPath, 0o600)
+
+	stopSrv := make(chan struct{})
+	var srvWg sync.WaitGroup
+	srvWg.Add(1)
+	go func() {
+		defer srvWg.Done()
+		for {
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				select {
+				case <-stopSrv:
+					return
+				default:
+					return
+				}
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_ = agent.ServeAgent(kr, c)
+			}(conn)
+		}
+	}()
+	defer func() {
+		close(stopSrv)
+		_ = ln.Close()
+		srvWg.Wait()
+	}()
+
+	fullCmd := wrapLocalPathCmd(workdir, cmdStr)
+	c := exec.Command("/bin/sh", "-c", fullCmd)
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	env := make([]string, 0, len(os.Environ())+1)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "SSH_AUTH_SOCK=") {
+			env = append(env, kv)
+		}
+	}
+	env = append(env, "SSH_AUTH_SOCK="+sockPath)
+	c.Env = env
+
+	var buf syncBuffer
+	c.Stdout = &buf
+	c.Stderr = &buf
+
+	if err := c.Start(); err != nil {
+		return "", err
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Wait()
+	}()
+
+	select {
+	case <-ctx.Done():
+		killProcessGroup(c)
+		<-done
+		return buf.String(), ctx.Err()
+	case err := <-done:
+		return buf.String(), err
+	}
+}
+
+// PipeCommand wraps either a remote SSH session or a local /bin/sh process with separate
+// stdin, stdout, and stderr streams (used by database backup streaming).
+type PipeCommand struct {
+	Stdin  io.WriteCloser
+	Stdout io.Reader
+	Stderr *syncBuffer
+
+	waitFn  func() error
+	closeFn func()
+	once    sync.Once
+}
+
+func (pc *PipeCommand) Wait() error {
+	if pc.waitFn == nil {
+		return nil
+	}
+	return pc.waitFn()
+}
+
+func (pc *PipeCommand) Close() {
+	pc.once.Do(func() {
+		if pc.closeFn != nil {
+			pc.closeFn()
+		}
+	})
+}
+
+// StartPipeCommand starts cmd on either the local machine or a remote SSH host,
+// returning live stdin/stdout pipes and a combined stderr buffer.
+func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeCommand, error) {
+	if err := p.vault.RequireUnlocked(); err != nil {
+		return nil, err
+	}
+	p.vault.TouchActivity()
+
+	if p.IsLocalHost(hostID) {
+		c := exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", cmd))
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.Env = os.Environ()
+
+		stdin, err := c.StdinPipe()
+		if err != nil {
+			return nil, err
+		}
+		stdout, err := c.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			return nil, err
+		}
+		stderrBuf := &syncBuffer{}
+		c.Stderr = stderrBuf
+
+		if err := c.Start(); err != nil {
+			_ = stdin.Close()
+			return nil, err
+		}
+
+		stopWatch := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				killProcessGroup(c)
+			case <-stopWatch:
+			}
+		}()
+
+		return &PipeCommand{
+			Stdin:  stdin,
+			Stdout: stdout,
+			Stderr: stderrBuf,
+			waitFn: func() error {
+				err := c.Wait()
+				close(stopWatch)
+				return err
+			},
+			closeFn: func() {
+				_ = stdin.Close()
+				killProcessGroup(c)
+			},
+		}, nil
+	}
+
+	sess, err := p.OpenSession(ctx, hostID)
+	if err != nil {
+		return nil, err
+	}
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+	stderrBuf := &syncBuffer{}
+	sess.Stderr = stderrBuf
+
+	if err := sess.Start(cmd); err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+
+	stopWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = sess.Signal(ssh.SIGKILL)
+			_ = sess.Close()
+		case <-stopWatch:
+		}
+	}()
+
+	return &PipeCommand{
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: stderrBuf,
+		waitFn: func() error {
+			err := sess.Wait()
+			close(stopWatch)
+			return err
+		},
+		closeFn: func() {
+			_ = stdin.Close()
+			_ = sess.Close()
+		},
+	}, nil
+}
+
+// --- Local Filesystem Operations (used by Nginx / Config / Compose / Picker on local host) ---
+
+func listLocalDir(dirPath string) ([]FileEntry, error) {
+	if dirPath == "" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			dirPath = home
+		} else {
+			dirPath = "/"
+		}
+	}
+	dirEntries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil, fmt.Errorf("读取目录 %s 失败: %w", dirPath, err)
+	}
+	entries := make([]FileEntry, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		info, ierr := de.Info()
+		if ierr != nil {
+			continue
+		}
+		full := filepath.Join(dirPath, de.Name())
+		isSymlink := info.Mode()&os.ModeSymlink != 0
+		isDir := info.IsDir()
+		if isSymlink {
+			if targetInfo, serr := os.Stat(full); serr == nil {
+				isDir = targetInfo.IsDir()
+			}
+		}
+		sizeHuman := "—"
+		if !isDir {
+			sizeHuman = humanBytes(info.Size())
+		}
+		entries = append(entries, FileEntry{
+			Name:      de.Name(),
+			Path:      full,
+			IsDir:     isDir,
+			Size:      info.Size(),
+			SizeHuman: sizeHuman,
+			Modified:  info.ModTime().Format("2006-01-02 15:04"),
+			Perms:     info.Mode().String(),
+			IsSymlink: isSymlink,
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries, nil
+}
+
+func readLocalTextFile(targetPath string) (string, error) {
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", errors.New("目标是目录，无法作为文本编辑")
+	}
+	if info.Size() > MaxEditableFileBytes {
+		return "", fmt.Errorf("%w: 文件大小 %s 超过 2 MB 编辑上限，建议查看末尾日志", ErrFileTooLarge, humanBytes(info.Size()))
+	}
+	f, err := os.Open(targetPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, MaxEditableFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	sampleLen := len(data)
+	if sampleLen > 512 {
+		sampleLen = 512
+	}
+	if bytes.IndexByte(data[:sampleLen], 0) != -1 {
+		return "", fmt.Errorf("%w: 检测到二进制文件", ErrBinaryFile)
+	}
+	return string(data), nil
+}
+
+func writeLocalTextFile(targetPath, content string) error {
+	f, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("写入文件 %s 失败: %w", targetPath, err)
+	}
+	defer f.Close()
+	if _, err := io.WriteString(f, content); err != nil {
+		return err
+	}
+	return nil
+}
+
+func mkdirLocal(targetPath string) error {
+	return os.MkdirAll(targetPath, 0o755)
+}
+
+func deleteLocalPath(targetPath string) error {
+	if targetPath == "" || targetPath == "/" {
+		return errors.New("禁止删除根目录")
+	}
+	return os.RemoveAll(targetPath)
+}
+
+func copyLocalFileWithProgress(ctx context.Context, srcPath, dstPath, taskID, direction string, onProgress func(TransferProgress)) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	st, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	return copyWithProgress(ctx, dst, src, st.Size(), taskID, filepath.Base(srcPath), direction, onProgress)
+}

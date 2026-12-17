@@ -7,10 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sync"
 )
+
+const LocalHostID = "local"
+
+func IsLocalHostID(id string) bool {
+	return id == LocalHostID
+}
 
 var aliasRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
 
@@ -21,7 +29,8 @@ type HostMeta struct {
 	Host       string   `json:"host"`
 	Port       int      `json:"port"`
 	Username   string   `json:"username"`
-	AuthType   string   `json:"authType"` // "ssh_key" | "password"
+	AuthType   string   `json:"authType"` // "ssh_key" | "password" | "local"
+	IsLocal    bool     `json:"isLocal,omitempty"`
 	BypassTun  bool     `json:"bypassTun"`
 	AllowAgent bool     `json:"allowAgent"`
 	Hue        string   `json:"hue"`
@@ -86,6 +95,28 @@ type GitCredMeta struct {
 	Username string `json:"username,omitempty"`
 }
 
+type DBConnMeta struct {
+	ID            string `json:"id"`
+	HostID        string `json:"hostId"`
+	Engine        string `json:"engine"` // "mysql" | "redis" | "postgres" | "mongo"
+	Name          string `json:"name"`
+	Addr          string `json:"addr"`
+	Port          int    `json:"port"`
+	Username      string `json:"username"`
+	DefaultDB     string `json:"defaultDb"`
+	Source        string `json:"source"` // "host" | "docker"
+	ContainerName string `json:"containerName,omitempty"`
+	TLSMode       string `json:"tlsMode,omitempty"` // "" | "skip-verify" | "required"
+}
+
+type ComposeProjectMeta struct {
+	ID         string `json:"id"`
+	HostID     string `json:"hostId"`
+	Name       string `json:"name"`
+	ConfigPath string `json:"configPath"`
+	Workdir    string `json:"workdir"`
+}
+
 type Settings struct {
 	AgentGlobalEnabled bool   `json:"agentGlobalEnabled"`
 	AutoLockMinutes    int    `json:"autoLockMinutes"`
@@ -93,12 +124,14 @@ type Settings struct {
 }
 
 type AppState struct {
-	Hosts        []HostMeta       `json:"hosts"`
-	Groups       []ServiceGroup   `json:"groups"`
-	Workbench    []WorkbenchItem  `json:"workbench"`
-	GitRepos     []GitRepoBinding `json:"gitRepos"`
-	GitCredMetas []GitCredMeta    `json:"gitCredMetas"`
-	Settings     Settings         `json:"settings"`
+	Hosts           []HostMeta           `json:"hosts"`
+	Groups          []ServiceGroup       `json:"groups"`
+	Workbench       []WorkbenchItem      `json:"workbench"`
+	GitRepos        []GitRepoBinding     `json:"gitRepos"`
+	GitCredMetas    []GitCredMeta        `json:"gitCredMetas"`
+	DBConns         []DBConnMeta         `json:"dbConns,omitempty"`
+	ComposeProjects []ComposeProjectMeta `json:"composeProjects,omitempty"`
+	Settings        Settings             `json:"settings"`
 }
 
 type SecureBackend interface {
@@ -146,11 +179,13 @@ func NewStore(dataDir string) (*Store, error) {
 		dataDir: dataDir,
 		path:    filepath.Join(dataDir, "state.json"),
 		state: AppState{
-			Hosts:        []HostMeta{},
-			Groups:       []ServiceGroup{},
-			Workbench:    []WorkbenchItem{},
-			GitRepos:     []GitRepoBinding{},
-			GitCredMetas: []GitCredMeta{},
+			Hosts:           []HostMeta{},
+			Groups:          []ServiceGroup{},
+			Workbench:       []WorkbenchItem{},
+			GitRepos:        []GitRepoBinding{},
+			GitCredMetas:    []GitCredMeta{},
+			DBConns:         []DBConnMeta{},
+			ComposeProjects: []ComposeProjectMeta{},
 			Settings: Settings{
 				AgentGlobalEnabled: false,
 				AutoLockMinutes:    15,
@@ -192,6 +227,8 @@ func (s *Store) clearSensitiveLocked() {
 	s.state.Workbench = []WorkbenchItem{}
 	s.state.GitRepos = []GitRepoBinding{}
 	s.state.GitCredMetas = []GitCredMeta{}
+	s.state.DBConns = []DBConnMeta{}
+	s.state.ComposeProjects = []ComposeProjectMeta{}
 	s.state.Settings.AgentGlobalEnabled = false
 }
 
@@ -247,6 +284,12 @@ func normalizeAppState(st *AppState) {
 	}
 	if st.GitCredMetas == nil {
 		st.GitCredMetas = []GitCredMeta{}
+	}
+	if st.DBConns == nil {
+		st.DBConns = []DBConnMeta{}
+	}
+	if st.ComposeProjects == nil {
+		st.ComposeProjects = []ComposeProjectMeta{}
 	}
 	if st.Settings.AutoLockMinutes <= 0 {
 		st.Settings.AutoLockMinutes = 15
@@ -380,27 +423,190 @@ func (s *Store) GetHostByAlias(alias string) (HostMeta, bool) {
 	return HostMeta{}, false
 }
 
+func currentLocalUsername() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	if env := os.Getenv("USER"); env != "" {
+		return env
+	}
+	return "local"
+}
+
+func defaultLocalNginxDir() string {
+	candidates := []string{
+		"/opt/homebrew/etc/nginx/servers",
+		"/usr/local/etc/nginx/servers",
+		"/opt/homebrew/etc/nginx",
+		"/usr/local/etc/nginx",
+		"/etc/nginx/conf.d",
+	}
+	for _, p := range candidates {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			return p
+		}
+	}
+	return "/opt/homebrew/etc/nginx/servers"
+}
+
+func defaultLocalHost() HostMeta {
+	home, _ := os.UserHomeDir()
+	bookmarks := []string{}
+	if home != "" {
+		bookmarks = append(bookmarks, home)
+	}
+	bookmarks = append(bookmarks, "/opt/homebrew/etc", "/etc")
+	osLabel := runtime.GOOS
+	if runtime.GOOS == "darwin" {
+		osLabel = "macOS"
+	}
+	return HostMeta{
+		ID:         LocalHostID,
+		Alias:      "local",
+		Name:       "本机",
+		Host:       "127.0.0.1",
+		Port:       0,
+		Username:   currentLocalUsername(),
+		AuthType:   "local",
+		IsLocal:    true,
+		BypassTun:  false,
+		AllowAgent: false,
+		Hue:        "#10b981",
+		Bookmarks:  bookmarks,
+		OSName:     osLabel,
+		NginxDir:   defaultLocalNginxDir(),
+	}
+}
+
+// EnsureLocalHost guarantees the built-in local host exists at the head of state.Hosts
+// while preserving any persisted user preferences (e.g. nginxDir, bookmarks, osName).
+func (s *Store) EnsureLocalHost() (HostMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	def := defaultLocalHost()
+	idx := -1
+	for i, h := range s.state.Hosts {
+		if h.ID == LocalHostID || h.IsLocal {
+			idx = i
+			break
+		}
+	}
+
+	if idx == -1 {
+		s.state.Hosts = append([]HostMeta{def}, s.state.Hosts...)
+		if err := s.saveLocked(); err != nil {
+			return HostMeta{}, err
+		}
+		return def, nil
+	}
+
+	cur := s.state.Hosts[idx]
+	merged := cur
+	merged.ID = LocalHostID
+	merged.Alias = "local"
+	if merged.Name == "" {
+		merged.Name = def.Name
+	}
+	merged.Host = "127.0.0.1"
+	merged.Port = 0
+	merged.Username = def.Username
+	merged.AuthType = "local"
+	merged.IsLocal = true
+	merged.BypassTun = false
+	merged.AllowAgent = false
+	if merged.Hue == "" {
+		merged.Hue = def.Hue
+	}
+	if merged.NginxDir == "" {
+		merged.NginxDir = def.NginxDir
+	}
+	if len(merged.Bookmarks) == 0 {
+		merged.Bookmarks = def.Bookmarks
+	}
+	if merged.OSName == "" {
+		merged.OSName = def.OSName
+	}
+
+	changed := idx != 0 ||
+		cur.ID != merged.ID ||
+		cur.Alias != merged.Alias ||
+		cur.Name != merged.Name ||
+		cur.Host != merged.Host ||
+		cur.Port != merged.Port ||
+		cur.Username != merged.Username ||
+		cur.AuthType != merged.AuthType ||
+		cur.IsLocal != merged.IsLocal ||
+		cur.BypassTun != merged.BypassTun ||
+		cur.AllowAgent != merged.AllowAgent ||
+		cur.Hue != merged.Hue ||
+		cur.NginxDir != merged.NginxDir ||
+		cur.OSName != merged.OSName
+
+	if idx != 0 {
+		rest := append([]HostMeta{}, s.state.Hosts[:idx]...)
+		rest = append(rest, s.state.Hosts[idx+1:]...)
+		s.state.Hosts = append([]HostMeta{merged}, rest...)
+	} else {
+		s.state.Hosts[0] = merged
+	}
+	if changed {
+		if err := s.saveLocked(); err != nil {
+			return HostMeta{}, err
+		}
+	}
+	return merged, nil
+}
+
 func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
-	if err := ValidateAlias(h.Alias); err != nil {
-		return HostMeta{}, err
-	}
-	if h.Host == "" || h.Username == "" {
-		return HostMeta{}, errors.New("主机地址与用户名不能为空")
-	}
-	if h.Port <= 0 {
-		h.Port = 22
-	}
-	if h.AuthType != "password" && h.AuthType != "ssh_key" {
-		h.AuthType = "ssh_key"
-	}
-	if h.Hue == "" {
-		h.Hue = "#7c6cff"
-	}
-	if h.NginxDir == "" {
-		h.NginxDir = "/etc/nginx/conf.d"
-	}
-	if len(h.Bookmarks) == 0 {
-		h.Bookmarks = []string{"/", "/etc/nginx", "/var/www", "/opt"}
+	if h.ID == LocalHostID || h.IsLocal {
+		def := defaultLocalHost()
+		h.ID = LocalHostID
+		h.Alias = "local"
+		if h.Name == "" {
+			h.Name = def.Name
+		}
+		h.Host = "127.0.0.1"
+		h.Port = 0
+		h.Username = def.Username
+		h.AuthType = "local"
+		h.IsLocal = true
+		h.BypassTun = false
+		h.AllowAgent = false
+		if h.Hue == "" {
+			h.Hue = def.Hue
+		}
+		if h.NginxDir == "" {
+			h.NginxDir = def.NginxDir
+		}
+		if len(h.Bookmarks) == 0 {
+			h.Bookmarks = def.Bookmarks
+		}
+	} else {
+		if err := ValidateAlias(h.Alias); err != nil {
+			return HostMeta{}, err
+		}
+		if h.Alias == "local" {
+			return HostMeta{}, errors.New(`别名 "local" 为内置本机保留`)
+		}
+		if h.Host == "" || h.Username == "" {
+			return HostMeta{}, errors.New("主机地址与用户名不能为空")
+		}
+		if h.Port <= 0 {
+			h.Port = 22
+		}
+		if h.AuthType != "password" && h.AuthType != "ssh_key" {
+			h.AuthType = "ssh_key"
+		}
+		if h.Hue == "" {
+			h.Hue = "#7c6cff"
+		}
+		if h.NginxDir == "" {
+			h.NginxDir = "/etc/nginx/conf.d"
+		}
+		if len(h.Bookmarks) == 0 {
+			h.Bookmarks = []string{"/", "/etc/nginx", "/var/www", "/opt"}
+		}
 	}
 
 	s.mu.Lock()
@@ -430,7 +636,11 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 			}
 		}
 		if !found {
-			s.state.Hosts = append(s.state.Hosts, h)
+			if h.IsLocal {
+				s.state.Hosts = append([]HostMeta{h}, s.state.Hosts...)
+			} else {
+				s.state.Hosts = append(s.state.Hosts, h)
+			}
 		}
 	}
 	if err := s.saveLocked(); err != nil {
@@ -494,6 +704,9 @@ func (s *Store) UpdateHostNginxDir(hostID, nginxDir string) (HostMeta, error) {
 }
 
 func (s *Store) DeleteHost(id string) error {
+	if IsLocalHostID(id) {
+		return errors.New("内置本机节点不可删除")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.state.Hosts[:0]
@@ -518,6 +731,20 @@ func (s *Store) DeleteHost(id string) error {
 		}
 	}
 	s.state.GitRepos = gr
+	dc := s.state.DBConns[:0]
+	for _, c := range s.state.DBConns {
+		if c.HostID != id {
+			dc = append(dc, c)
+		}
+	}
+	s.state.DBConns = dc
+	cp := s.state.ComposeProjects[:0]
+	for _, p := range s.state.ComposeProjects {
+		if p.HostID != id {
+			cp = append(cp, p)
+		}
+	}
+	s.state.ComposeProjects = cp
 	return s.saveLocked()
 }
 
@@ -763,5 +990,153 @@ func (s *Store) SaveSettings(cfg Settings) error {
 		cfg.Theme = "system"
 	}
 	s.state.Settings = cfg
+	return s.saveLocked()
+}
+
+// --- DB Connections ---
+
+func (s *Store) ListDBConns(hostID string) []DBConnMeta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []DBConnMeta
+	for _, c := range s.state.DBConns {
+		if hostID == "" || c.HostID == hostID {
+			out = append(out, c)
+		}
+	}
+	if out == nil {
+		out = []DBConnMeta{}
+	}
+	return out
+}
+
+func (s *Store) GetDBConn(id string) (DBConnMeta, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, c := range s.state.DBConns {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return DBConnMeta{}, false
+}
+
+func (s *Store) SaveDBConn(c DBConnMeta) (DBConnMeta, error) {
+	if c.HostID == "" || c.Engine == "" {
+		return DBConnMeta{}, errors.New("所属主机与数据库类型不能为空")
+	}
+	if c.Addr == "" {
+		c.Addr = "127.0.0.1"
+	}
+	if c.Port <= 0 {
+		switch c.Engine {
+		case "mysql":
+			c.Port = 3306
+		case "redis":
+			c.Port = 6379
+		case "postgres":
+			c.Port = 5432
+		case "mongo":
+			c.Port = 27017
+		}
+	}
+	if c.Source == "" {
+		c.Source = "host"
+	}
+	if c.Name == "" {
+		c.Name = fmt.Sprintf("%s (%s:%d)", c.Engine, c.Addr, c.Port)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.ID == "" {
+		c.ID = NewID("db")
+		s.state.DBConns = append(s.state.DBConns, c)
+	} else {
+		found := false
+		for i := range s.state.DBConns {
+			if s.state.DBConns[i].ID == c.ID {
+				s.state.DBConns[i] = c
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.DBConns = append(s.state.DBConns, c)
+		}
+	}
+	return c, s.saveLocked()
+}
+
+func (s *Store) DeleteDBConn(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.DBConns[:0]
+	for _, c := range s.state.DBConns {
+		if c.ID != id {
+			next = append(next, c)
+		}
+	}
+	s.state.DBConns = next
+	return s.saveLocked()
+}
+
+// --- Compose Projects ---
+
+func (s *Store) ListComposeProjects(hostID string) []ComposeProjectMeta {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []ComposeProjectMeta
+	for _, p := range s.state.ComposeProjects {
+		if hostID == "" || p.HostID == hostID {
+			out = append(out, p)
+		}
+	}
+	if out == nil {
+		out = []ComposeProjectMeta{}
+	}
+	return out
+}
+
+func (s *Store) SaveComposeProject(p ComposeProjectMeta) (ComposeProjectMeta, error) {
+	if p.HostID == "" || p.ConfigPath == "" {
+		return ComposeProjectMeta{}, errors.New("主机与 Compose 配置文件路径不能为空")
+	}
+	if p.Workdir == "" {
+		p.Workdir = filepath.Dir(p.ConfigPath)
+	}
+	if p.Name == "" {
+		p.Name = filepath.Base(p.Workdir)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.ID == "" {
+		p.ID = NewID("cmp")
+		s.state.ComposeProjects = append(s.state.ComposeProjects, p)
+	} else {
+		found := false
+		for i := range s.state.ComposeProjects {
+			if s.state.ComposeProjects[i].ID == p.ID {
+				s.state.ComposeProjects[i] = p
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.ComposeProjects = append(s.state.ComposeProjects, p)
+		}
+	}
+	return p, s.saveLocked()
+}
+
+func (s *Store) DeleteComposeProject(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.ComposeProjects[:0]
+	for _, p := range s.state.ComposeProjects {
+		if p.ID != id {
+			next = append(next, p)
+		}
+	}
+	s.state.ComposeProjects = next
 	return s.saveLocked()
 }

@@ -29,8 +29,9 @@ export const AgentVaultView: React.FC<Props> = ({
   const [installing, setInstalling] = useState(false);
   const [promptMode, setPromptMode] = useState<'full' | 'brief'>('full');
 
-  const allowedHosts = hosts.filter((h) => h.allowAgent);
-  const sampleAlias = allowedHosts[0]?.alias || hosts[0]?.alias || 'aliyun-main';
+  const remoteHosts = hosts.filter((h) => !h.isLocal);
+  const allowedHosts = remoteHosts.filter((h) => h.allowAgent);
+  const sampleAlias = allowedHosts[0]?.alias || remoteHosts[0]?.alias || 'aliyun-main';
 
   const briefPrompt = `需要连接或操作远程服务器时，请使用本机已安装的 \`sp\` 命令（由 SSHPanel 加密 Vault 托管鉴权），不要翻找 ~/.ssh 或索要密码/私钥。首次使用请先运行 \`sp guide\` 获取完整用法和当前已授权的主机别名列表。`;
 
@@ -195,14 +196,14 @@ ${hostLines}`;
         <div className="px-5 h-12 flex items-center justify-between border-b hair">
           <span className="text-[14px] font-semibold">主机授权</span>
           <span className="text-[12px] text-[var(--mut)]">
-            {hosts.filter((h) => h.allowAgent).length} / {hosts.length} 已允许
+            {allowedHosts.length} / {remoteHosts.length} 已允许
           </span>
         </div>
         <div className="divide">
-          {hosts.length === 0 ? (
-            <div className="py-10 text-center text-[13px] text-[var(--mut)]">暂无主机</div>
+          {remoteHosts.length === 0 ? (
+            <div className="py-10 text-center text-[13px] text-[var(--mut)]">暂无远程主机</div>
           ) : (
-            hosts.map((h) => (
+            remoteHosts.map((h) => (
               <div key={h.id} className="group row-hover flex items-center gap-4 px-5 py-3.5">
                 <Tile icon="server" hue={h.hue} sm />
                 <div className="flex-1 min-w-0">

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"sync"
 
 	"golang.org/x/crypto/ssh"
@@ -12,16 +14,24 @@ import (
 )
 
 type ptySession struct {
-	id      string
-	hostID  string
-	session *ssh.Session
-	stdin   io.WriteCloser
-	once    sync.Once
+	id          string
+	hostID      string
+	session     *ssh.Session
+	stdin       io.WriteCloser
+	localMaster *os.File
+	localCmd    *exec.Cmd
+	once        sync.Once
 }
 
 func (s *ptySession) close() {
 	s.once.Do(func() {
-		if s.stdin != nil {
+		if s.localMaster != nil {
+			_ = s.localMaster.Close()
+		}
+		if s.localCmd != nil {
+			killProcessGroup(s.localCmd)
+		}
+		if s.stdin != nil && s.localMaster == nil {
 			_ = s.stdin.Close()
 		}
 		if s.session != nil {
@@ -31,11 +41,18 @@ func (s *ptySession) close() {
 }
 
 func (p *Pool) OpenTerminal(ctx context.Context, hostID, cwd string, cols, rows int, onOutput func(string, []byte), onExit func(string)) (string, error) {
+	return p.OpenTerminalWithCmd(ctx, hostID, cwd, "", cols, rows, onOutput, onExit)
+}
+
+func (p *Pool) OpenTerminalWithCmd(ctx context.Context, hostID, cwd, initCmd string, cols, rows int, onOutput func(string, []byte), onExit func(string)) (string, error) {
 	if cols <= 0 {
 		cols = 100
 	}
 	if rows <= 0 {
 		rows = 24
+	}
+	if p.IsLocalHost(hostID) {
+		return p.openLocalTerminal(ctx, hostID, cwd, initCmd, cols, rows, onOutput, onExit)
 	}
 	pc, err := p.getOrConnect(ctx, hostID)
 	if err != nil {
@@ -97,7 +114,9 @@ func (p *Pool) OpenTerminal(ctx context.Context, hostID, cwd string, cols, rows 
 
 	p.vault.TouchActivity()
 
-	if cwd != "" && cwd != "/" {
+	if initCmd != "" {
+		_, _ = io.WriteString(stdin, initCmd+"\n")
+	} else if cwd != "" && cwd != "/" {
 		_, _ = io.WriteString(stdin, "cd "+ShellQuote(cwd)+" && clear\n")
 	}
 
@@ -159,6 +178,9 @@ func (p *Pool) ResizeTerminal(sessionID string, cols, rows int) error {
 	p.ptyMu.Unlock()
 	if ps == nil {
 		return nil
+	}
+	if ps.localMaster != nil {
+		return resizeLocalPTY(ps.localMaster, cols, rows)
 	}
 	return ps.session.WindowChange(rows, cols)
 }

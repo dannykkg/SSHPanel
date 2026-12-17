@@ -13,6 +13,8 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"sshpanel/internal/agentvault"
+	"sshpanel/internal/dbclient"
+	"sshpanel/internal/localmon"
 	"sshpanel/internal/netdial"
 	"sshpanel/internal/services"
 	"sshpanel/internal/sshpool"
@@ -37,6 +39,8 @@ type App struct {
 	store            *store.Store
 	vault            *vault.Vault
 	pool             *sshpool.Pool
+	dbMgr            *dbclient.Manager
+	localMon         *localmon.Collector
 	agentSrv         *agentvault.Server
 	refreshing       atomic.Bool
 	refreshPending   atomic.Bool
@@ -62,6 +66,8 @@ func (a *App) startup(ctx context.Context) {
 	st.BindSecureBackend(v)
 	a.vault = v
 	a.pool = sshpool.NewPool(st, v)
+	a.dbMgr = dbclient.NewManager(st, v, a.pool)
+	a.localMon = localmon.NewCollector()
 
 	v.OnLock(func(reason string) {
 		st.ClearSensitiveInMemory()
@@ -105,6 +111,9 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.agentSrv != nil {
 		a.agentSrv.Stop()
 	}
+	if a.dbMgr != nil {
+		a.dbMgr.Shutdown()
+	}
 	if a.pool != nil {
 		a.pool.CloseAll()
 	}
@@ -129,6 +138,7 @@ func (a *App) InitVault(masterPwd string) error {
 		a.vault.Lock("sync_error")
 		return err
 	}
+	_, _ = a.store.EnsureLocalHost()
 	a.vault.SetAutoLockMinutes(a.store.GetSettings().AutoLockMinutes)
 	return nil
 }
@@ -143,6 +153,7 @@ func (a *App) UnlockVault(masterPwd string) error {
 		a.vault.Lock("sync_error")
 		return err
 	}
+	_, _ = a.store.EnsureLocalHost()
 	a.vault.SetAutoLockMinutes(a.store.GetSettings().AutoLockMinutes)
 	return nil
 }
@@ -230,6 +241,12 @@ func (a *App) TestAndFetchHostKey(meta store.HostMeta, secInput HostSecretInput)
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return sshpool.TestConnectResult{}, err
 	}
+	if meta.IsLocal || store.IsLocalHostID(meta.ID) {
+		return sshpool.TestConnectResult{
+			OSName:    meta.OSName,
+			LatencyMs: 0,
+		}, nil
+	}
 	var sec *vault.HostSecret
 	if secInput.Password == "" && secInput.PrivateKeyPEM == "" && meta.ID != "" {
 		var err error
@@ -279,6 +296,13 @@ func (a *App) DeleteHost(id string) error {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return err
 	}
+	if store.IsLocalHostID(id) {
+		return errors.New("内置本机节点不可删除")
+	}
+	for _, c := range a.store.ListDBConns(id) {
+		a.dbMgr.CloseConn(c.ID)
+		_ = a.vault.DeleteDBSecret(c.ID)
+	}
 	a.pool.CloseHost(id)
 	_ = a.vault.DeleteHostSecret(id)
 	return a.store.DeleteHost(id)
@@ -287,6 +311,9 @@ func (a *App) DeleteHost(id string) error {
 func (a *App) ToggleHostBypassTun(id string) (store.HostMeta, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return store.HostMeta{}, err
+	}
+	if store.IsLocalHostID(id) {
+		return store.HostMeta{}, errors.New("本机节点无需绕过 TUN")
 	}
 	meta, ok := a.store.GetHost(id)
 	if !ok {
@@ -465,6 +492,45 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 				return out, errors.New("nginx -t 语法校验失败: " + out)
 			}
 			return services.ReloadNginx(ctx, a.pool, item.HostID)
+		}
+		return "", nil
+	case "docker":
+		if action == "log" {
+			return services.TailDockerLogs(ctx, a.pool, item.HostID, item.Target, 200)
+		}
+		out, err := services.ControlDockerContainer(ctx, a.pool, item.HostID, item.Target, action)
+		if err == nil && action == "stop" {
+			a.markSkipConfirm(item.ID)
+		}
+		return out, err
+	case "compose":
+		mapped := action
+		if action == "start" {
+			mapped = "up"
+		} else if action == "stop" {
+			mapped = "down"
+		}
+		cfg := ""
+		if strings.HasSuffix(item.Target, ".yml") || strings.HasSuffix(item.Target, ".yaml") {
+			cfg = item.Target
+		}
+		out, err := services.RunComposeAction(ctx, a.pool, item.HostID, item.Workdir, cfg, mapped)
+		if err == nil && mapped == "down" {
+			a.markSkipConfirm(item.ID)
+		}
+		return out, err
+	case "supervisor":
+		if action == "log" {
+			return services.TailSupervisorLog(ctx, a.pool, item.HostID, item.Target, false)
+		}
+		out, err := services.ControlSupervisorProc(ctx, a.pool, item.HostID, item.Target, action)
+		if err == nil && action == "stop" {
+			a.markSkipConfirm(item.ID)
+		}
+		return out, err
+	case "caddy":
+		if action == "reload" {
+			return services.ReloadCaddy(ctx, a.pool, item.HostID, item.Target)
 		}
 		return "", nil
 	case "custom":
@@ -809,6 +875,23 @@ func (a *App) OpenTerminal(hostID, cwd string, cols, rows int) (string, error) {
 	)
 }
 
+func (a *App) OpenTerminalWithCmd(hostID, cwd, initCmd string, cols, rows int) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.pool.OpenTerminalWithCmd(ctx, hostID, cwd, initCmd, cols, rows,
+		func(id string, chunk []byte) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "terminal:output:"+id, base64.StdEncoding.EncodeToString(chunk))
+			}
+		},
+		func(id string) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "terminal:exit:"+id, true)
+			}
+		},
+	)
+}
+
 func (a *App) WriteTerminal(sessionID, dataBase64 string) error {
 	raw, err := base64.StdEncoding.DecodeString(dataBase64)
 	if err != nil {
@@ -845,6 +928,9 @@ func (a *App) SetAgentGlobal(enabled bool) error {
 func (a *App) SetHostAllowAgent(hostID string, allow bool) (store.HostMeta, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return store.HostMeta{}, err
+	}
+	if store.IsLocalHostID(hostID) {
+		return store.HostMeta{}, errors.New("内置本机节点不支持 AI 鉴权代理")
 	}
 	meta, ok := a.store.GetHost(hostID)
 	if !ok {
@@ -904,4 +990,49 @@ func (a *App) SimulateAgentCheck(alias string) agentvault.AgentLog {
 
 func (a *App) InstallSpCliSymlink() (string, error) {
 	return agentvault.InstallSpSymlink()
+}
+
+// --- Sudo / Local Port Forwarding / Streaming ---
+
+func (a *App) SetHostSudoPassword(hostID, password string, useHostSSHPassword bool) error {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	b := []byte(password)
+	defer clear(b)
+	return a.pool.SetHostSudoPassword(ctx, hostID, b, useHostSSHPassword)
+}
+
+func (a *App) StartLocalForward(hostID, label, remoteAddr string, localPort int) (sshpool.TunnelInfo, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.pool.StartLocalForward(ctx, hostID, label, remoteAddr, localPort)
+}
+
+func (a *App) StopLocalForward(tunnelID string) {
+	a.pool.StopLocalForward(tunnelID)
+}
+
+func (a *App) ListLocalForwards(hostID string) []sshpool.TunnelInfo {
+	return a.pool.ListLocalForwards(hostID)
+}
+
+func (a *App) startStreamInternal(hostID, cmd string, useSudo bool) (string, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+	defer cancel()
+	return a.pool.StartStream(ctx, hostID, cmd, useSudo,
+		func(streamID string, lines []string) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "stream:log:"+streamID, lines)
+			}
+		},
+		func(streamID string, errMsg string) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "stream:done:"+streamID, errMsg)
+			}
+		},
+	)
+}
+
+func (a *App) StopStream(streamID string) {
+	a.pool.StopStream(streamID)
 }

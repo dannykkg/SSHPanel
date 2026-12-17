@@ -24,6 +24,7 @@ import { AgentApprovalModal } from './components/AgentApprovalModal';
 import { ConfirmActionModal, type ConfirmActionSpec } from './components/ConfirmActionModal';
 import { ConfigEditorModal } from './components/ConfigEditorModal';
 import { LogViewerModal } from './components/LogViewerModal';
+import { SudoPasswordModal, type SudoPromptState } from './components/SudoPasswordModal';
 import {
   BindGitRepoModal,
   GitCredModal,
@@ -56,6 +57,7 @@ type ModalState =
       type: 'logs';
       title: string;
       content: string;
+      streamId?: string;
       onRefresh?: (lines: number) => Promise<string>;
       onFetchRange?: (startLine: number, endLine: number) => Promise<FileLogChunk>;
     }
@@ -93,12 +95,15 @@ export const App: React.FC = () => {
   const [termOpen, setTermOpen] = useState(false);
   const [termHostId, setTermHostId] = useState('');
   const [termCwd, setTermCwd] = useState('/');
+  const [termInitCmd, setTermInitCmd] = useState<string | undefined>(undefined);
+  const [termBadge, setTermBadge] = useState<string | undefined>(undefined);
   const [termNonce, setTermNonce] = useState(0);
 
-  // Palette, Modal, Confirm, Toast
+  // Palette, Modal, Confirm, Sudo, Toast
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modal, setModal] = useState<ModalState>(null);
   const [confirmSpec, setConfirmSpec] = useState<ConfirmActionSpec | null>(null);
+  const [sudoPrompt, setSudoPrompt] = useState<SudoPromptState | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | null>(null);
 
@@ -264,17 +269,41 @@ export const App: React.FC = () => {
     }
     setTermHostId(targetHost);
     setTermCwd(cwd || '/');
+    setTermInitCmd(undefined);
+    setTermBadge(undefined);
     setTermOpen(true);
     setTermNonce((n) => n + 1);
   };
 
-  const selectHost = (hostId: string, tab: HostTab = 'files') => {
+  const openExecTerminal = (hostId: string, cwd: string, initCmd: string, badge: string) => {
+    setTermHostId(hostId);
+    setTermCwd(cwd || '/');
+    setTermInitCmd(initCmd);
+    setTermBadge(badge);
+    setTermOpen(true);
+    setTermNonce((n) => n + 1);
+  };
+
+  const selectHost = (hostId: string, tab?: HostTab) => {
+    const target = hosts.find((h) => h.id === hostId);
+    let nextTab: HostTab = tab || (target?.isLocal ? 'database' : 'files');
+    if (target?.isLocal && (nextTab === 'files' || nextTab === 'systemd')) {
+      nextTab = 'database';
+    }
+    if (!target?.isLocal && nextTab === 'monitor') {
+      nextTab = 'files';
+    }
     setActiveHostId(hostId);
-    setActiveHostTab(tab);
+    setActiveHostTab(nextTab);
     setView('host');
   };
 
   const jumpToHostDir = (hostId: string, dir: string) => {
+    const target = hosts.find((h) => h.id === hostId);
+    if (target?.isLocal) {
+      openContextualTerminal(hostId, dir);
+      return;
+    }
     setHostInitDir(dir);
     selectHost(hostId, 'files');
   };
@@ -289,6 +318,10 @@ export const App: React.FC = () => {
       selectHost(item.hostId, 'pm2');
     } else if (item.kind === 'systemd') {
       selectHost(item.hostId, 'systemd');
+    } else if (item.kind === 'docker' || item.kind === 'compose') {
+      selectHost(item.hostId, 'containers');
+    } else if (item.kind === 'supervisor' || item.kind === 'caddy') {
+      selectHost(item.hostId, 'systools');
     } else {
       jumpToHostDir(item.hostId, item.workdir || '/');
     }
@@ -324,6 +357,10 @@ export const App: React.FC = () => {
     if (action === 'edit' && item.kind === 'nginx') {
       setHostInitNginx(item.target);
       selectHost(item.hostId, 'nginx');
+      return;
+    }
+    if (action === 'edit' && item.kind === 'caddy') {
+      selectHost(item.hostId, 'systools');
       return;
     }
     if (action === 'pull' && item.kind === 'git') {
@@ -477,19 +514,21 @@ export const App: React.FC = () => {
             return (
               <button
                 key={h.id}
-                onClick={() => selectHost(h.id, 'files')}
+                onClick={() => selectHost(h.id, h.isLocal ? 'database' : 'files')}
                 className={`nav nav-host ${
                   view === 'host' && activeHostId === h.id ? 'on' : ''
                 }`}
               >
                 <span
                   className={`dot dot-still ${
-                    !m ? 'dot-off' : m.online ? 'dot-ok' : 'dot-err'
+                    h.isLocal ? 'dot-ok' : !m ? 'dot-off' : m.online ? 'dot-ok' : 'dot-err'
                   }`}
                 />
                 <span className="flex-1 min-w-0 truncate">{h.name}</span>
-                {m?.online && (
-                  <span className="text-[12px] num opacity-50">{m.latencyMs}ms</span>
+                {h.isLocal ? (
+                  <span className="text-[11px] opacity-55">本机</span>
+                ) : (
+                  m?.online && <span className="text-[12px] num opacity-50">{m.latencyMs}ms</span>
                 )}
               </button>
             );
@@ -618,7 +657,7 @@ export const App: React.FC = () => {
               }}
               onAddHost={() => setModal({ type: 'host', host: null })}
               onAddService={() => setModal({ type: 'wizard' })}
-              onSelectHost={(hid, t) => selectHost(hid, (t as HostTab) || 'files')}
+              onSelectHost={(hid, t) => selectHost(hid, t as HostTab | undefined)}
               onWorkbenchAction={handleWorkbenchAction}
               onEditItem={(item) => setModal({ type: 'wb_edit', item })}
               onOpenConfig={(item) => {
@@ -717,6 +756,7 @@ export const App: React.FC = () => {
                 setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)))
               }
               onOpenTerminal={openContextualTerminal}
+              onOpenExecTerminal={openExecTerminal}
               onQuickPin={async (kind, target, label, workdir) => {
                 let realWorkdir = workdir;
                 let endpoint = '';
@@ -775,6 +815,12 @@ export const App: React.FC = () => {
               onOpenLogModal={(title, content, onRefresh, onFetchRange) =>
                 setModal({ type: 'logs', title, content, onRefresh, onFetchRange })
               }
+              onOpenStreamLog={(title, streamId) =>
+                setModal({ type: 'logs', title, content: '', streamId })
+              }
+              onNeedSudo={(actionDesc, retry) =>
+                setSudoPrompt({ host: activeHost, actionDesc, onSuccess: retry })
+              }
               onOpenSystemdBlocks={(unit, blocks) =>
                 setModal({ type: 'systemd_blocks', unit, blocks })
               }
@@ -820,10 +866,14 @@ export const App: React.FC = () => {
           hosts={hosts}
           hostId={termHostId}
           cwd={termCwd}
+          initCmd={termInitCmd}
+          titleBadge={termBadge}
           connectNonce={termNonce}
           onChangeHost={(hid) => {
             setTermHostId(hid);
             setTermCwd('/');
+            setTermInitCmd(undefined);
+            setTermBadge(undefined);
             setTermNonce((n) => n + 1);
           }}
           onClose={() => setTermOpen(false)}
@@ -978,6 +1028,7 @@ export const App: React.FC = () => {
         <LogViewerModal
           title={modal.title}
           content={modal.content}
+          streamId={modal.streamId}
           onRefresh={modal.onRefresh}
           onFetchRange={modal.onFetchRange}
           onToast={showToast}
@@ -1042,6 +1093,13 @@ export const App: React.FC = () => {
       {confirmSpec && (
         <ConfirmActionModal spec={confirmSpec} onClose={() => setConfirmSpec(null)} />
       )}
+
+      {/* Session-Only Sudo Password Modal */}
+      <SudoPasswordModal
+        prompt={sudoPrompt}
+        onClose={() => setSudoPrompt(null)}
+        onToast={showToast}
+      />
 
       {/* Floating Bottom Toast */}
       {toast && (

@@ -55,6 +55,8 @@ type pooledConn struct {
 	stopKeep    chan struct{}
 	latencyMs   int64
 	lastCPU     *cpuSample
+	sudoMode    int    // 0=unknown, 1=root, 2=nopasswd, 3=needs_password
+	sudoPwd     []byte // session-only memory, zeroed on close/lock
 }
 
 type Pool struct {
@@ -66,6 +68,21 @@ type Pool struct {
 
 	ptyMu    sync.Mutex
 	ptyConns map[string]*ptySession
+
+	tunMu   sync.Mutex
+	tunnels map[string]*localTunnel
+
+	streamMu sync.Mutex
+	streams  map[string]*streamSession
+
+	localMu       sync.Mutex
+	localLastCPU  *cpuSample
+	localOSName   string
+	localSudoMode int
+	localSudoPwd  []byte
+
+	hookMu      sync.Mutex
+	onHostClose []func(hostID string)
 }
 
 func NewPool(st *store.Store, v *vault.Vault) *Pool {
@@ -75,11 +92,20 @@ func NewPool(st *store.Store, v *vault.Vault) *Pool {
 		conns:    make(map[string]*pooledConn),
 		dialFunc: netdial.DialContext,
 		ptyConns: make(map[string]*ptySession),
+		tunnels:  make(map[string]*localTunnel),
+		streams:  make(map[string]*streamSession),
 	}
 	v.OnLock(func(_ string) {
 		p.CloseAll()
 	})
 	return p
+}
+
+// OnHostClose registers a callback invoked whenever a host connection is closed or Vault locks.
+func (p *Pool) OnHostClose(fn func(hostID string)) {
+	p.hookMu.Lock()
+	defer p.hookMu.Unlock()
+	p.onHostClose = append(p.onHostClose, fn)
 }
 
 // SetDialFunc allows overriding the underlying dialer in tests.
@@ -325,6 +351,16 @@ func (p *Pool) keepaliveLoop(pc *pooledConn) {
 }
 
 func (p *Pool) CloseHost(hostID string) {
+	if p.IsLocalHost(hostID) {
+		p.localMu.Lock()
+		if len(p.localSudoPwd) > 0 {
+			clear(p.localSudoPwd)
+			p.localSudoPwd = nil
+		}
+		p.localSudoMode = sudoUnknown
+		p.localMu.Unlock()
+	}
+
 	p.mu.Lock()
 	pc := p.conns[hostID]
 	delete(p.conns, hostID)
@@ -337,6 +373,10 @@ func (p *Pool) CloseHost(hostID string) {
 			close(pc.stopKeep)
 		}
 		pc.mu.Lock()
+		if len(pc.sudoPwd) > 0 {
+			clear(pc.sudoPwd)
+			pc.sudoPwd = nil
+		}
 		if pc.sftpClient != nil {
 			_ = pc.sftpClient.Close()
 			pc.sftpClient = nil
@@ -358,15 +398,36 @@ func (p *Pool) CloseHost(hostID string) {
 	for _, s := range toClose {
 		s.close()
 	}
+
+	// Close local port forwards on this host
+	p.closeHostTunnels(hostID)
+
+	// Close active log streams on this host
+	p.closeHostStreams(hostID)
+
+	p.hookMu.Lock()
+	hooks := make([]func(string), len(p.onHostClose))
+	copy(hooks, p.onHostClose)
+	p.hookMu.Unlock()
+	for _, fn := range hooks {
+		fn(hostID)
+	}
 }
 
 func (p *Pool) CloseAll() {
 	p.mu.Lock()
-	ids := make([]string, 0, len(p.conns))
+	ids := make([]string, 0, len(p.conns)+1)
+	seenLocal := false
 	for id := range p.conns {
 		ids = append(ids, id)
+		if store.IsLocalHostID(id) {
+			seenLocal = true
+		}
 	}
 	p.mu.Unlock()
+	if !seenLocal {
+		ids = append(ids, store.LocalHostID)
+	}
 	for _, id := range ids {
 		p.CloseHost(id)
 	}
@@ -414,6 +475,9 @@ func isBackgroundProbe(ctx context.Context) bool {
 }
 
 func (p *Pool) ExecWithStdin(ctx context.Context, hostID, workdir, cmd string, stdinData []byte) (string, error) {
+	if p.IsLocalHost(hostID) {
+		return p.execLocalWithStdin(ctx, workdir, cmd, stdinData)
+	}
 	if !isBackgroundProbe(ctx) {
 		p.vault.TouchActivity()
 	}
@@ -441,6 +505,9 @@ func (p *Pool) ExecWithStdin(ctx context.Context, hostID, workdir, cmd string, s
 // ExecWithGitAgent mounts privKeyPEM into the host's ScopedAgentRouter for a single session only,
 // requests SSH agent forwarding, executes cmd, and immediately unmounts the key on defer.
 func (p *Pool) ExecWithGitAgent(ctx context.Context, hostID, workdir, cmd string, privKeyPEM, passphrase []byte) (string, error) {
+	if p.IsLocalHost(hostID) {
+		return p.execLocalWithGitAgent(ctx, workdir, cmd, privKeyPEM, passphrase)
+	}
 	p.vault.TouchActivity()
 	rawKey, _, err := ParsePrivateKey(privKeyPEM, passphrase)
 	if err != nil {
@@ -528,6 +595,12 @@ func runSessionWithContext(ctx context.Context, sess *ssh.Session, cmd string, s
 
 // CollectMetrics gathers accurate differential CPU %, memory, disk, OS, and live RTT latency.
 func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return HostMetrics{HostID: hostID, Error: err.Error()}
+		}
+		return p.collectLocalMetrics(ctx, hostID)
+	}
 	res := HostMetrics{HostID: hostID}
 	pc, err := p.getOrConnect(ctx, hostID)
 	if err != nil {

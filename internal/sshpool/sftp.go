@@ -99,6 +99,12 @@ func (p *Pool) getSFTP(ctx context.Context, hostID string) (*sftp.Client, error)
 
 func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry, error) {
 	p.vault.TouchActivity()
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return nil, err
+		}
+		return listLocalDir(dirPath)
+	}
 	if dirPath == "" {
 		dirPath = "/"
 	}
@@ -147,6 +153,12 @@ func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry
 // ReadTextFile safely reads a text file with 2MB size guard and binary NUL byte detection.
 func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (string, error) {
 	p.vault.TouchActivity()
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return "", err
+		}
+		return readLocalTextFile(remotePath)
+	}
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return "", err
@@ -239,6 +251,12 @@ func parseFileLineRangeOutput(out string) (int, string) {
 
 func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content string) error {
 	p.vault.TouchActivity()
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return err
+		}
+		return writeLocalTextFile(remotePath, content)
+	}
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return err
@@ -256,6 +274,12 @@ func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content st
 
 func (p *Pool) Mkdir(ctx context.Context, hostID, remotePath string) error {
 	p.vault.TouchActivity()
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return err
+		}
+		return mkdirLocal(remotePath)
+	}
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return err
@@ -265,6 +289,12 @@ func (p *Pool) Mkdir(ctx context.Context, hostID, remotePath string) error {
 
 func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error {
 	p.vault.TouchActivity()
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return err
+		}
+		return deleteLocalPath(remotePath)
+	}
 	if remotePath == "" || remotePath == "/" {
 		return errors.New("禁止删除根目录")
 	}
@@ -286,6 +316,13 @@ func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error 
 func (p *Pool) UploadFile(ctx context.Context, hostID, taskID, localPath, remoteDir string, onProgress func(TransferProgress)) error {
 	p.vault.BeginActiveOp()
 	defer p.vault.EndActiveOp()
+
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return err
+		}
+		return copyLocalFileWithProgress(ctx, localPath, filepath.Join(remoteDir, filepath.Base(localPath)), taskID, "upload", onProgress)
+	}
 
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
@@ -315,6 +352,13 @@ func (p *Pool) UploadFile(ctx context.Context, hostID, taskID, localPath, remote
 func (p *Pool) DownloadFile(ctx context.Context, hostID, taskID, remotePath, localPath string, onProgress func(TransferProgress)) error {
 	p.vault.BeginActiveOp()
 	defer p.vault.EndActiveOp()
+
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return err
+		}
+		return copyLocalFileWithProgress(ctx, remotePath, localPath, taskID, "download", onProgress)
+	}
 
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {

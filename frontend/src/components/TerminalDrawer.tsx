@@ -10,6 +10,8 @@ interface Props {
   hosts: HostMeta[];
   hostId: string;
   cwd: string;
+  initCmd?: string;
+  titleBadge?: string;
   connectNonce: number;
   onChangeHost: (hostId: string) => void;
   onClose: () => void;
@@ -34,6 +36,8 @@ export const TerminalDrawer: React.FC<Props> = ({
   hosts,
   hostId,
   cwd,
+  initCmd,
+  titleBadge,
   connectNonce,
   onChangeHost,
   onClose,
@@ -147,7 +151,9 @@ export const TerminalDrawer: React.FC<Props> = ({
       const host = hostsRef.current.find((h) => h.id === hostId);
       termRef.current.reset();
       termRef.current.writeln(
-        `\x1b[38;5;110m→ 正在连接 ${host?.name || hostId} (${cwd || '/'})\x1b[0m`,
+        host?.isLocal
+          ? `\x1b[38;5;110m→ 正在启动本机终端${cwd && cwd !== '/' ? ` (${cwd})` : ''}\x1b[0m`
+          : `\x1b[38;5;110m→ 正在连接 ${host?.name || hostId} (${cwd || '/'})\x1b[0m`,
       );
       setStatus('connecting');
 
@@ -158,7 +164,9 @@ export const TerminalDrawer: React.FC<Props> = ({
       const rows = termRef.current.rows || 18;
 
       try {
-        const sid = await api.openTerminal(hostId, cwd, cols, rows);
+        const sid = initCmd
+          ? await api.openTerminalWithCmd(hostId, cwd, initCmd, cols, rows)
+          : await api.openTerminal(hostId, cwd, cols, rows);
         if (cancelled) {
           api.closeTerminal(sid).catch(() => {});
           return;
@@ -198,7 +206,7 @@ export const TerminalDrawer: React.FC<Props> = ({
         api.closeTerminal(old).catch(() => {});
       }
     };
-  }, [open, hostId, cwd, connectNonce]);
+  }, [open, hostId, cwd, initCmd, connectNonce]);
 
   const sendQuick = (cmd: string) => {
     const sid = sessionIdRef.current;
@@ -224,6 +232,8 @@ export const TerminalDrawer: React.FC<Props> = ({
   };
 
   if (!open) return null;
+
+  const activeTermHost = hosts.find((h) => h.id === hostId);
 
   return (
     <section className="term shrink-0 flex flex-col" style={{ height }}>
@@ -255,7 +265,9 @@ export const TerminalDrawer: React.FC<Props> = ({
           ))}
         </select>
 
-        <span className="mono text-[12px] text-white/40 truncate">{cwd || '/'}</span>
+        <span className="mono text-[12px] text-white/40 truncate">
+          {titleBadge ? titleBadge : activeTermHost?.isLocal ? (cwd && cwd !== '/' ? cwd : '~') : cwd || '/'}
+        </span>
 
         <div className="ml-auto flex items-center gap-1.5">
           <button className="t-chip mono" onClick={() => sendQuick('ls -la')}>
@@ -264,8 +276,11 @@ export const TerminalDrawer: React.FC<Props> = ({
           <button className="t-chip mono" onClick={() => sendQuick('df -h')}>
             df -h
           </button>
-          <button className="t-chip mono" onClick={() => sendQuick('ss -tulpn')}>
-            ss -tulpn
+          <button
+            className="t-chip mono"
+            onClick={() => sendQuick(activeTermHost?.isLocal ? 'lsof -nP -iTCP -sTCP:LISTEN' : 'ss -tulpn')}
+          >
+            {activeTermHost?.isLocal ? 'lsof LISTEN' : 'ss -tulpn'}
           </button>
           <button className="t-chip mono hidden lg:inline-flex" onClick={() => sendQuick('pm2 list')}>
             pm2 list

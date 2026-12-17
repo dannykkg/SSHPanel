@@ -1,15 +1,19 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { api, onEvent } from '../api/backend';
 import type { FileLogChunk } from '../types';
 import { parseLogContent, type LogLevel, type ParsedLogEntry } from '../utils/logParser';
 import { Icon } from './Icons';
+import { JsonTreeView } from './JsonTreeView';
 
 const DEFAULT_LOG_LINES = 120;
 const MAX_LOG_LINES = 1000;
 const PRESET_LINES = [50, 120, 300, 500, 1000];
+const MAX_STREAM_LINES = 2500;
 
 interface Props {
   title: string;
   content: string;
+  streamId?: string;
   onClose: () => void;
   onRefresh?: (lines: number) => Promise<string>;
   onFetchRange?: (startLine: number, endLine: number) => Promise<FileLogChunk>;
@@ -24,85 +28,52 @@ const LEVEL_PILL: Record<LogLevel, string> = {
   other: '',
 };
 
-const JsonTreeNode: React.FC<{
-  label?: string;
-  value: any;
-  depth?: number;
-  onCopy?: (text: string) => void;
-}> = ({ label, value, depth = 0, onCopy }) => {
-  const isObj = value !== null && typeof value === 'object';
-  const [open, setOpen] = useState(depth < 2);
-
-  if (!isObj) {
-    const valClass =
-      typeof value === 'string'
-        ? 'c-str'
-        : typeof value === 'number'
-        ? 'c-num'
-        : typeof value === 'boolean'
-        ? 'c-var'
-        : 'c-com';
-    const display = typeof value === 'string' ? JSON.stringify(value) : String(value);
-    return (
-      <div className="flex items-start gap-1.5 leading-[1.6] group/jn">
-        {label !== undefined && <span className="c-key shrink-0">{label}:</span>}
-        <span className={`${valClass} break-all whitespace-pre-wrap`}>{display}</span>
-        {onCopy && (
-          <button
-            type="button"
-            onClick={() => onCopy(typeof value === 'string' ? value : String(value))}
-            className="opacity-0 group-hover/jn:opacity-80 hover:!opacity-100 text-[#8a94a8] cursor-pointer ml-1"
-            title="复制值"
-          >
-            <Icon name="copy" className="w-3 h-3" />
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  const isArr = Array.isArray(value);
-  const entries = isArr ? value.map((v, i) => [String(i), v] as const) : Object.entries(value);
-
-  return (
-    <div className="leading-[1.6]">
-      <button
-        type="button"
-        onClick={() => setOpen((p) => !p)}
-        className="inline-flex items-center gap-1 text-left cursor-pointer hover:text-white"
-      >
-        <Icon name={open ? 'chevronDown' : 'chevronRight'} className="w-3 h-3 opacity-60" />
-        {label !== undefined && <span className="c-key">{label}:</span>}
-        <span className="text-[#8a94a8] text-[11.5px]">
-          {isArr ? `[${entries.length}]` : `{${entries.length}}`}
-        </span>
-      </button>
-      {open && (
-        <div className="pl-4 border-l border-white/[0.08] ml-1.5 space-y-0.5">
-          {entries.map(([k, v]) => (
-            <JsonTreeNode
-              key={k}
-              label={isArr ? `[${k}]` : k}
-              value={v}
-              depth={depth + 1}
-              onCopy={onCopy}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const LogViewerModal: React.FC<Props> = ({
   title,
   content: initialContent,
+  streamId,
   onClose,
   onRefresh,
   onFetchRange,
   onToast,
 }) => {
   const [content, setContent] = useState(initialContent);
+  const [streamActive, setStreamActive] = useState(Boolean(streamId));
+  const [autoScroll, setAutoScroll] = useState(true);
+  const bodyScrollRef = useRef<HTMLDivElement | HTMLPreElement | null>(null);
+
+  // Live streaming subscription when streamId is provided (e.g. docker logs -f / docker pull)
+  useEffect(() => {
+    if (!streamId) return;
+    setStreamActive(true);
+    const offLog = onEvent<string[]>('stream:log:' + streamId, (lines) => {
+      if (!Array.isArray(lines) || lines.length === 0) return;
+      setContent((prev) => {
+        const next = prev ? prev + '\n' + lines.join('\n') : lines.join('\n');
+        const arr = next.split('\n');
+        if (arr.length > MAX_STREAM_LINES) {
+          return arr.slice(arr.length - MAX_STREAM_LINES).join('\n');
+        }
+        return next;
+      });
+    });
+    const offDone = onEvent<string>('stream:done:' + streamId, (errMsg) => {
+      setStreamActive(false);
+      if (errMsg) {
+        setContent((prev) => (prev ? prev + '\n[流结束] ' + errMsg : '[流结束] ' + errMsg));
+      }
+    });
+    return () => {
+      offLog();
+      offDone();
+      api.stopStream(streamId).catch(() => {});
+    };
+  }, [streamId]);
+
+  useEffect(() => {
+    if (!streamId || !autoScroll || !bodyScrollRef.current) return;
+    bodyScrollRef.current.scrollTop = bodyScrollRef.current.scrollHeight;
+  }, [content, streamId, autoScroll]);
   const [rangeMode, setRangeMode] = useState<'tail' | 'range'>('tail');
   const [lineInput, setLineInput] = useState(String(DEFAULT_LOG_LINES));
   const [activeTailLines, setActiveTailLines] = useState(DEFAULT_LOG_LINES);
@@ -322,7 +293,7 @@ export const LogViewerModal: React.FC<Props> = ({
         </div>
         {isExp && e.jsonObj && (
           <div className="px-12 pb-3 pt-1 bg-black/25 text-[12px] mono selectable">
-            <JsonTreeNode value={e.jsonObj} depth={0} onCopy={(t) => copyText(t, '已复制字段值')} />
+            <JsonTreeView value={e.jsonObj} depth={0} onCopy={(t) => copyText(t, '已复制字段值')} />
           </div>
         )}
       </div>
@@ -343,12 +314,46 @@ export const LogViewerModal: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-[17px] font-semibold tracking-tight m-0 truncate">{title}</h3>
               <span className="pill num">
-                {rangeMode === 'range' && rangeMeta
+                {streamId
+                  ? streamActive
+                    ? `实时追踪中 · ${parsed.totalCount} 行`
+                    : `流已结束 · ${parsed.totalCount} 行`
+                  : rangeMode === 'range' && rangeMeta
                   ? `第 ${rangeMeta.start} ~ ${rangeMeta.end} 行${
                       rangeMeta.total > 0 ? ` / 共 ${rangeMeta.total} 行` : ''
                     }`
                   : `最新 ${activeTailLines} 行（已载 ${parsed.totalCount} 行）`}
               </span>
+              {streamId && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    className={`chipbtn ${autoScroll ? 'on' : ''}`}
+                    onClick={() => setAutoScroll((p) => !p)}
+                  >
+                    {autoScroll ? '自动滚动: 开' : '自动滚动: 暂停'}
+                  </button>
+                  <button
+                    type="button"
+                    className="chipbtn"
+                    onClick={() => setContent('')}
+                  >
+                    清屏
+                  </button>
+                  {streamActive && (
+                    <button
+                      type="button"
+                      className="chipbtn text-[var(--err)]"
+                      onClick={() => {
+                        api.stopStream(streamId).catch(() => {});
+                        setStreamActive(false);
+                      }}
+                    >
+                      停止追踪
+                    </button>
+                  )}
+                </div>
+              )}
               {parsed.hasJson && (
                 <span className="pill pill-acc num">
                   <Icon name="sparkles" className="w-3 h-3" />
@@ -567,15 +572,29 @@ export const LogViewerModal: React.FC<Props> = ({
         {/* Body */}
         <div className="p-5 flex-1 min-h-0 overflow-hidden flex flex-col">
           {viewMode === 'raw' ? (
-            <pre className="code p-4 m-0 flex-1 overflow-auto whitespace-pre-wrap selectable">
-              {content || '（暂无日志输出）'}
+            <pre
+              ref={(el) => {
+                bodyScrollRef.current = el;
+              }}
+              className="code p-4 m-0 flex-1 overflow-auto whitespace-pre-wrap selectable"
+            >
+              {content || (streamActive ? '等待日志流输出…' : '（暂无日志输出）')}
             </pre>
           ) : filteredEntries.length === 0 ? (
             <div className="code p-10 text-center text-[13px] text-[#8a94a8] flex-1">
-              {parsed.totalCount === 0 ? '（暂无日志输出）' : '没有匹配当前筛选条件的日志行'}
+              {parsed.totalCount === 0
+                ? streamActive
+                  ? '等待日志流输出…'
+                  : '（暂无日志输出）'
+                : '没有匹配当前筛选条件的日志行'}
             </div>
           ) : (
-            <div className="code flex-1 overflow-auto scroll selectable">
+            <div
+              ref={(el) => {
+                bodyScrollRef.current = el;
+              }}
+              className="code flex-1 overflow-auto scroll selectable"
+            >
               {filteredEntries.map(renderEntry)}
             </div>
           )}

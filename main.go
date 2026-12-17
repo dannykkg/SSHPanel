@@ -17,6 +17,7 @@ var assets embed.FS
 var appIcon []byte
 
 func main() {
+	initMacPlatform()
 	app := NewApp()
 
 	err := wails.Run(&options.App{

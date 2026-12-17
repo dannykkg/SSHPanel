@@ -144,24 +144,26 @@ export const WorkbenchView: React.FC<Props> = ({
               return (
                 <button
                   key={h.id}
-                  onClick={() => onSelectHost(h.id, 'files')}
+                  onClick={() => onSelectHost(h.id, h.isLocal ? 'database' : 'files')}
                   className="panel lift text-left p-4 cursor-pointer"
                 >
                   <div className="flex items-center gap-3">
-                    <Tile icon="server" hue={h.hue} />
+                    <Tile icon={h.isLocal ? 'laptop' : 'server'} hue={h.hue} />
                     <div className="flex-1 min-w-0">
                       <div className="text-[14px] font-semibold truncate">{h.name}</div>
                       <div className="text-[12px] text-[var(--mut)] truncate mt-0.5">
-                        {h.osName || h.host} · {h.bypassTun ? `${physName} 直连` : '系统路由'}
+                        {h.isLocal
+                          ? `${h.osName || '本机'} · 免 SSH 直连`
+                          : `${h.osName || h.host} · ${h.bypassTun ? `${physName} 直连` : '系统路由'}`}
                       </div>
                     </div>
                     <span className="flex items-center gap-1.5 text-[12px] text-[var(--mut)] num shrink-0">
                       <span
                         className={`dot ${
-                          !hasMetrics ? 'dot-off' : online ? 'dot-ok' : 'dot-err'
+                          h.isLocal ? 'dot-ok' : !hasMetrics ? 'dot-off' : online ? 'dot-ok' : 'dot-err'
                         }`}
                       />
-                      {!hasMetrics ? '待测' : online ? `${m.latencyMs} ms` : '离线'}
+                      {h.isLocal ? '本机' : !hasMetrics ? '待测' : online ? `${m.latencyMs} ms` : '离线'}
                     </span>
                   </div>
                   <div className="mt-5 grid grid-cols-3 gap-4">
@@ -352,7 +354,7 @@ export const WorkbenchView: React.FC<Props> = ({
                           仓库
                         </button>
                       </>
-                    ) : item.kind === 'nginx' ? (
+                    ) : item.kind === 'nginx' || item.kind === 'caddy' ? (
                       <>
                         <button
                           onClick={() => onWorkbenchAction(item, 'edit')}

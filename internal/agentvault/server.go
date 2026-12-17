@@ -554,7 +554,7 @@ func (s *Server) handleListAllowed() RPCResponse {
 	}
 	var allowed []AllowedHost
 	for _, h := range s.store.ListHosts() {
-		if h.AllowAgent {
+		if h.AllowAgent && !h.IsLocal {
 			allowed = append(allowed, AllowedHost{
 				Alias:        h.Alias,
 				Name:         h.Name,
@@ -586,7 +586,7 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 		s.recordLog(cmdLog, req.Alias, "未知主机别名", false)
 		return RPCResponse{OK: false, Error: fmt.Sprintf("未找到主机别名 %q", req.Alias)}
 	}
-	if !meta.AllowAgent {
+	if meta.IsLocal || !meta.AllowAgent {
 		s.recordLog(cmdLog, meta.Alias, "该主机未授权 AI 调用", false)
 		return RPCResponse{OK: false, Error: fmt.Sprintf("主机 %q 未开启「允许 AI 调用」", meta.Alias)}
 	}

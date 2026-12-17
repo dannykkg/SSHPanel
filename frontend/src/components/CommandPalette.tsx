@@ -62,10 +62,10 @@ export const CommandPalette: React.FC<Props> = ({
       ...hosts.map((h) => ({
         group: '主机',
         label: h.name,
-        hint: h.host,
-        icon: 'server',
+        hint: h.isLocal ? '本机直连' : h.host,
+        icon: h.isLocal ? 'laptop' : 'server',
         hue: h.hue,
-        run: () => onSelectHost(h.id, 'files'),
+        run: () => onSelectHost(h.id, h.isLocal ? 'database' : 'files'),
       })),
       ...workbench.map((w) => ({
         group: '工作台',
@@ -82,8 +82,34 @@ export const CommandPalette: React.FC<Props> = ({
         icon: 'terminal',
         run: () => onOpenTerminal(h.id),
       })),
+      ...hosts.flatMap((h) => [
+        {
+          group: '快速跳转',
+          label: `${h.name} · 数据库`,
+          hint: 'MySQL / Redis / PG / Mongo',
+          icon: 'db',
+          hue: '#0ea5e9',
+          run: () => onSelectHost(h.id, 'database'),
+        },
+        {
+          group: '快速跳转',
+          label: `${h.name} · 容器与 Compose`,
+          hint: 'Docker / Compose',
+          icon: 'box',
+          hue: '#38bdf8',
+          run: () => onSelectHost(h.id, 'containers'),
+        },
+        {
+          group: '快速跳转',
+          label: `${h.name} · 系统工具`,
+          hint: 'Crontab / 防火墙 / Supervisor / Caddy',
+          icon: 'shield',
+          hue: '#f59e0b',
+          run: () => onSelectHost(h.id, 'systools'),
+        },
+      ]),
     ];
-    if (!q) return all.filter((i) => i.group !== '终端');
+    if (!q) return all.filter((i) => i.group !== '终端' && i.group !== '快速跳转');
     return all.filter((i) => (i.label + ' ' + (i.hint || '')).toLowerCase().includes(q));
   }, [query, hosts, workbench]);
 

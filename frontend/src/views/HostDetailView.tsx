@@ -9,11 +9,13 @@ import type {
   GitRepoStatus,
   HostMeta,
   HostMetrics,
+  LocalMonitorSnapshot,
   LocalNetStatus,
   NginxConfSummary,
   NginxDoc,
   NginxSaveResult,
   Pm2Process,
+  ServiceKind,
   SystemdUnit,
   SystemdUnitBlock,
 } from '../types';
@@ -22,8 +24,21 @@ import { NginxEditorPanel } from '../components/NginxEditorPanel';
 import { RemoteFilePickerModal } from '../components/RemoteFilePickerModal';
 import { ConfigDiffConfirmModal } from '../components/ConfigDiffConfirmModal';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
+import { DatabaseTab } from './DatabaseTab';
+import { ContainersTab } from './ContainersTab';
+import { SysToolsTab } from './SysToolsTab';
+import { LocalMonitorTab } from './LocalMonitorTab';
 
-export type HostTab = 'files' | 'nginx' | 'systemd' | 'pm2' | 'git' | 'planned';
+export type HostTab =
+  | 'files'
+  | 'monitor'
+  | 'nginx'
+  | 'systemd'
+  | 'pm2'
+  | 'git'
+  | 'database'
+  | 'containers'
+  | 'systools';
 
 interface Props {
   host: HostMeta;
@@ -38,7 +53,8 @@ interface Props {
   onEditHost: () => void;
   onHostUpdated: (h: HostMeta) => void;
   onOpenTerminal: (hostId: string, cwd: string) => void;
-  onQuickPin: (kind: 'systemd' | 'pm2' | 'nginx' | 'git', target: string, label: string, workdir: string) => void;
+  onOpenExecTerminal: (hostId: string, cwd: string, initCmd: string, badge: string) => void;
+  onQuickPin: (kind: ServiceKind, target: string, label: string, workdir: string) => void;
   onOpenFileEditor: (hostId: string, path: string, content: string, readOnly?: boolean) => void;
   onOpenLogModal: (
     title: string,
@@ -46,6 +62,8 @@ interface Props {
     onRefresh?: (lines: number) => Promise<string>,
     onFetchRange?: (startLine: number, endLine: number) => Promise<FileLogChunk>,
   ) => void;
+  onOpenStreamLog: (title: string, streamId: string) => void;
+  onNeedSudo: (actionDesc: string, retry: () => void | Promise<void>) => void;
   onOpenSystemdBlocks: (unit: string, blocks: SystemdUnitBlock[]) => void;
   onOpenGitCreds: () => void;
   onOpenBindGit: () => void;
@@ -53,19 +71,6 @@ interface Props {
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
   onToast: (msg: string) => void;
 }
-
-const PLANNED_ITEMS = [
-  { name: 'MySQL / MariaDB', cat: '数据库与缓存', desc: '状态、连接数、库表概览与一键备份' },
-  { name: 'Redis', cat: '数据库与缓存', desc: '内存水位、连接数与 Key 浏览' },
-  { name: 'PostgreSQL', cat: '数据库与缓存', desc: '活跃连接与数据库容量' },
-  { name: 'MongoDB', cat: '数据库与缓存', desc: '实例状态与集合概览' },
-  { name: 'Docker', cat: '容器与编排', desc: '容器卡片、端口映射与实时日志' },
-  { name: 'Docker Compose', cat: '容器与编排', desc: '按项目一键拉起与重启' },
-  { name: 'Crontab', cat: '系统工具', desc: '可视化定时任务与开关' },
-  { name: 'Caddy', cat: '系统工具', desc: 'Caddyfile 分块编辑与自动 HTTPS' },
-  { name: 'UFW / Firewalld', cat: '系统工具', desc: '端口放行一键开关' },
-  { name: 'Supervisor', cat: '系统工具', desc: '守护进程启停与日志' },
-];
 
 const BLOCK_META: Record<string, [string, string]> = {
   base: ['globe', '#4f8bff'],
@@ -129,9 +134,12 @@ export const HostDetailView: React.FC<Props> = ({
   onEditHost,
   onHostUpdated,
   onOpenTerminal,
+  onOpenExecTerminal,
   onQuickPin,
   onOpenFileEditor,
   onOpenLogModal,
+  onOpenStreamLog,
+  onNeedSudo,
   onOpenSystemdBlocks,
   onOpenGitCreds,
   onOpenBindGit,
@@ -140,6 +148,8 @@ export const HostDetailView: React.FC<Props> = ({
   onToast,
 }) => {
   const [latencyHist, setLatencyHist] = useState<number[]>([]);
+  const [localLive, setLocalLive] = useState<LocalMonitorSnapshot | null>(null);
+  const [localCpuHist, setLocalCpuHist] = useState<number[]>([]);
 
   // Files state
   const [cwd, setCwd] = useState(initialDir || '/');
@@ -178,28 +188,39 @@ export const HostDetailView: React.FC<Props> = ({
   const [pullingRepo, setPullingRepo] = useState<string>('');
   const [loadingGit, setLoadingGit] = useState(false);
 
-  // Record latency history + periodic 5s metric polling while viewing host
+  // Record latency / local CPU history + periodic metric polling while viewing host
   useEffect(() => {
     if (metrics?.online && metrics.latencyMs >= 0) {
       setLatencyHist((prev) => [...prev.slice(-24), metrics.latencyMs]);
+      if (host.isLocal && activeTab !== 'monitor') {
+        setLocalCpuHist((prev) => [...prev.slice(-24), metrics.cpu]);
+      }
     }
-  }, [metrics?.latencyMs, metrics?.online]);
+  }, [metrics?.latencyMs, metrics?.cpu, metrics?.online, host.isLocal, activeTab]);
 
   useEffect(() => {
     setLatencyHist([]);
+    setLocalLive(null);
+    setLocalCpuHist([]);
     setCwd(initialDir || '/');
     setActiveConfPath(initialNginxPath || '');
     setNginxDirInput(host.nginxDir || '/etc/nginx/conf.d');
     setDetectedNginxDirs([]);
     setNginxDoc(null);
     setNginxBanner(null);
+  }, [host.id]);
 
+  useEffect(() => {
+    // When viewing the local Performance Monitor tab, LocalMonitorTab drives 2s native sampling directly.
+    if (host.isLocal && activeTab === 'monitor') {
+      return;
+    }
     api.collectHostMetrics(host.id).catch(() => {});
     const timer = setInterval(() => {
       api.collectHostMetrics(host.id).catch(() => {});
     }, 15000);
     return () => clearInterval(timer);
-  }, [host.id]);
+  }, [host.id, host.isLocal, activeTab]);
 
   useEffect(() => {
     if (initialDir) setCwd(initialDir);
@@ -331,6 +352,10 @@ export const HostDetailView: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    if (host.isLocal && (activeTab === 'files' || activeTab === 'systemd')) {
+      onChangeTab('database');
+      return;
+    }
     if (activeTab === 'files') loadFiles(cwd);
     else if (activeTab === 'nginx') loadNginxList();
     else if (activeTab === 'systemd') loadSystemd();
@@ -339,7 +364,7 @@ export const HostDetailView: React.FC<Props> = ({
   }, [host.id, activeTab]);
 
   useEffect(() => {
-    if (activeTab === 'files') loadFiles(cwd);
+    if (!host.isLocal && activeTab === 'files') loadFiles(cwd);
   }, [cwd]);
 
   // Live Git pull steps subscription
@@ -547,14 +572,26 @@ export const HostDetailView: React.FC<Props> = ({
 
   const physName = netStatus?.physIface || '物理网卡';
   const online = metrics?.online ?? false;
-  const tabs: [HostTab, string, string][] = [
-    ['files', 'folder', '文件'],
-    ['nginx', 'globe', 'Nginx'],
-    ['systemd', 'cog', 'Systemd'],
-    ['pm2', 'zap', 'PM2'],
-    ['git', 'git', '代码仓库'],
-    ['planned', 'box', '更多'],
-  ];
+  const tabs: [HostTab, string, string][] = host.isLocal
+    ? [
+        ['database', 'db', '数据库'],
+        ['monitor', 'activity', '性能监控'],
+        ['containers', 'box', '容器'],
+        ['pm2', 'zap', 'PM2'],
+        ['nginx', 'globe', 'Nginx'],
+        ['git', 'git', '代码仓库'],
+        ['systools', 'shield', '系统工具'],
+      ]
+    : [
+        ['files', 'folder', '文件'],
+        ['nginx', 'globe', 'Nginx'],
+        ['systemd', 'cog', 'Systemd'],
+        ['pm2', 'zap', 'PM2'],
+        ['git', 'git', '代码仓库'],
+        ['database', 'db', '数据库'],
+        ['containers', 'box', '容器'],
+        ['systools', 'shield', '系统工具'],
+      ];
 
   const filteredUnits = units.filter(
     (u) =>
@@ -569,7 +606,7 @@ export const HostDetailView: React.FC<Props> = ({
       {/* Host Header */}
       <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
-          <Tile icon="server" hue={host.hue} size={52} />
+          <Tile icon={host.isLocal ? 'laptop' : 'server'} hue={host.hue} size={52} />
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <h1 className="text-[24px] font-semibold tracking-tight m-0 truncate">{host.name}</h1>
@@ -579,49 +616,69 @@ export const HostDetailView: React.FC<Props> = ({
                     online ? 'dot-ok' : metrics ? 'dot-err' : 'dot-off'
                   }`}
                 />
-                {online ? '在线' : metrics ? '离线' : '连接中'}
+                {online ? (host.isLocal ? '本机就绪' : '在线') : metrics ? '离线' : '连接中'}
               </span>
             </div>
             <div className="mt-1 text-[13px] text-[var(--mut)] flex flex-wrap items-center gap-x-2">
-              <span className="mono">
-                {host.username}@{host.host}
-                {host.port !== 22 ? `:${host.port}` : ''}
-              </span>
-              {host.osName && (
+              {host.isLocal ? (
                 <>
+                  <span className="mono">{host.username}@localhost</span>
+                  {host.osName && (
+                    <>
+                      <span className="opacity-40">·</span>
+                      <span>{host.osName}</span>
+                    </>
+                  )}
                   <span className="opacity-40">·</span>
-                  <span>{host.osName}</span>
+                  <span>免 SSH 本机直连</span>
+                </>
+              ) : (
+                <>
+                  <span className="mono">
+                    {host.username}@{host.host}
+                    {host.port !== 22 ? `:${host.port}` : ''}
+                  </span>
+                  {host.osName && (
+                    <>
+                      <span className="opacity-40">·</span>
+                      <span>{host.osName}</span>
+                    </>
+                  )}
+                  <span className="opacity-40">·</span>
+                  <span>{host.authType === 'ssh_key' ? '密钥登录' : '密码登录'}</span>
                 </>
               )}
-              <span className="opacity-40">·</span>
-              <span>{host.authType === 'ssh_key' ? '密钥登录' : '密码登录'}</span>
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <label
-            className="flex items-center gap-2.5 h-8 pl-3 pr-2 rounded-[10px] bg-[var(--s2)] border hair text-[13px] cursor-pointer"
-            title="绑定物理网卡直连，绕过 Clash / Surge 虚拟网卡"
-          >
-            <Icon name="shield" className="w-3.5 h-3.5 text-[var(--mut)]" />
-            <span>绕过 TUN</span>
-            <input
-              type="checkbox"
-              className="swc"
-              checked={host.bypassTun}
-              onChange={onToggleBypassTun}
-            />
-          </label>
-          <button onClick={onEditHost} className="btn btn-secondary btn-icon" title="编辑主机">
-            <Icon name="edit" className="w-4 h-4" />
-          </button>
+          {!host.isLocal && (
+            <>
+              <label
+                className="flex items-center gap-2.5 h-8 pl-3 pr-2 rounded-[10px] bg-[var(--s2)] border hair text-[13px] cursor-pointer"
+                title="绑定物理网卡直连，绕过 Clash / Surge 虚拟网卡"
+              >
+                <Icon name="shield" className="w-3.5 h-3.5 text-[var(--mut)]" />
+                <span>绕过 TUN</span>
+                <input
+                  type="checkbox"
+                  className="swc"
+                  checked={host.bypassTun}
+                  onChange={onToggleBypassTun}
+                />
+              </label>
+              <button onClick={onEditHost} className="btn btn-secondary btn-icon" title="编辑主机">
+                <Icon name="edit" className="w-4 h-4" />
+              </button>
+            </>
+          )}
           <button
-            onClick={() => onOpenTerminal(host.id, cwd)}
+            onClick={() => onOpenTerminal(host.id, host.isLocal ? '' : cwd)}
             className="btn btn-primary"
           >
             <Icon name="terminal" className="w-4 h-4" />
-            <span>终端</span>
+            <span>{host.isLocal ? '本机终端' : '终端'}</span>
           </button>
         </div>
       </section>
@@ -634,49 +691,134 @@ export const HostDetailView: React.FC<Props> = ({
       )}
 
       {/* 4 Metric Stat Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          ['CPU', `${online ? metrics!.cpu : 0}%`, online ? metrics!.cpu : 0, '实时差分'],
-          [
-            '内存',
-            `${online ? metrics!.memPct : 0}%`,
-            online ? metrics!.memPct : 0,
-            online ? `${metrics!.memUsed} / ${metrics!.memTotal}` : '—',
-          ],
-          [
-            '磁盘',
-            `${online ? metrics!.diskPct : 0}%`,
-            online ? metrics!.diskPct : 0,
-            online ? metrics!.diskTotal || '/' : '—',
-          ],
-        ].map(([label, val, pct, sub]) => (
-          <div key={String(label)} className="panel p-4">
-            <div className="text-[12px] text-[var(--mut)]">{label}</div>
-            <div className="mt-1 flex items-baseline justify-between gap-2">
-              <span className="text-[22px] font-semibold tracking-tight num">{val}</span>
-              <span className="text-[12px] text-[var(--mut)]">{sub}</span>
-            </div>
-            <div className="bar mt-3.5">
-              <i style={{ width: `${pct}%` }} />
-            </div>
-          </div>
-        ))}
-        <div className="panel p-4">
-          <div className="text-[12px] text-[var(--mut)]">延迟</div>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="text-[22px] font-semibold tracking-tight num">
-              {online ? metrics!.latencyMs : '—'}
-              {online && (
-                <span className="text-[13px] font-medium text-[var(--mut)] ml-0.5">ms</span>
+      {(() => {
+        const useLive = host.isLocal && localLive != null;
+        const cpuVal = useLive ? Math.round(localLive!.cpu.totalPct) : online ? metrics!.cpu : 0;
+        const memPctVal = useLive
+          ? Math.round(localLive!.memory.usedPct)
+          : online
+            ? metrics!.memPct
+            : 0;
+        const memSub = useLive
+          ? `${(localLive!.memory.usedBytes / 1073741824).toFixed(1)}G / ${(localLive!.memory.totalBytes / 1073741824).toFixed(1)}G`
+          : online
+            ? `${metrics!.memUsed} / ${metrics!.memTotal}`
+            : '—';
+        const primaryVol = useLive
+          ? localLive!.disk.volumes.find((v) => v.isPrimary) || localLive!.disk.volumes[0]
+          : undefined;
+        const diskPctVal = primaryVol
+          ? Math.round(primaryVol.usedPct)
+          : online
+            ? metrics!.diskPct
+            : 0;
+        const diskSub = primaryVol
+          ? `${Math.round(primaryVol.totalBytes / 1073741824)} GB`
+          : online
+            ? metrics!.diskTotal || '/'
+            : '—';
+
+        const formatCompactNet = (bps: number) => {
+          if (!bps || bps < 1024) return `${Math.round(bps || 0)} B/s`;
+          if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`;
+          return `${(bps / 1048576).toFixed(1)} MB/s`;
+        };
+
+        return (
+          <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              [
+                'CPU',
+                `${cpuVal}%`,
+                cpuVal,
+                useLive
+                  ? `Load ${localLive!.system.load1.toFixed(1)}`
+                  : '实时差分',
+              ],
+              [
+                '内存',
+                `${memPctVal}%`,
+                memPctVal,
+                memSub,
+              ],
+              [
+                '磁盘',
+                `${diskPctVal}%`,
+                diskPctVal,
+                diskSub,
+              ],
+            ].map(([label, val, pct, sub]) => (
+              <div
+                key={String(label)}
+                onClick={host.isLocal ? () => onChangeTab('monitor') : undefined}
+                className={`panel p-4 ${host.isLocal ? 'cursor-pointer hover:border-[var(--line-2)] transition-colors' : ''}`}
+                title={host.isLocal ? '点击查看本机详细性能监控' : undefined}
+              >
+                <div className="text-[12px] text-[var(--mut)]">{label}</div>
+                <div className="mt-1 flex items-baseline justify-between gap-2">
+                  <span className="text-[22px] font-semibold tracking-tight num">{val}</span>
+                  <span className="text-[12px] text-[var(--mut)]">{sub}</span>
+                </div>
+                <div className="bar mt-3.5">
+                  <i style={{ width: `${pct}%` }} />
+                </div>
+              </div>
+            ))}
+            <div
+              onClick={host.isLocal ? () => onChangeTab('monitor') : undefined}
+              className={`panel p-4 ${host.isLocal ? 'cursor-pointer hover:border-[var(--line-2)] transition-colors' : ''}`}
+              title={host.isLocal ? '点击打开性能监控面板' : undefined}
+            >
+              <div className="text-[12px] text-[var(--mut)]">
+                {host.isLocal ? (useLive ? '本机网络 / 趋势' : '连接方式') : '延迟'}
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                {host.isLocal ? (
+                  useLive ? (
+                    <>
+                      <span className="text-[15px] font-semibold tracking-tight mono num truncate" style={{ color: '#38bdf8' }}>
+                        ↓ {formatCompactNet(localLive!.network.rxBytesSec)}
+                      </span>
+                      <span className="text-[12px] mono num text-[var(--mut)] shrink-0">
+                        ↑ {formatCompactNet(localLive!.network.txBytesSec)}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-[20px] font-semibold tracking-tight">本机直连</span>
+                      <span className="text-[12px] text-[var(--mut)]">0 ms</span>
+                    </>
+                  )
+                ) : (
+                  <>
+                    <span className="text-[22px] font-semibold tracking-tight num">
+                      {online ? metrics!.latencyMs : '—'}
+                      {online && (
+                        <span className="text-[13px] font-medium text-[var(--mut)] ml-0.5">ms</span>
+                      )}
+                    </span>
+                    <span className="text-[12px] text-[var(--mut)]">
+                      {host.bypassTun ? `${physName} 直连` : '系统路由'}
+                    </span>
+                  </>
+                )}
+              </div>
+              {host.isLocal ? (
+                localCpuHist.length >= 2 ? (
+                  <LatencySparkline points={localCpuHist} />
+                ) : (
+                  <div className="mt-3.5 text-[12px] text-[var(--mut)] truncate flex items-center justify-between">
+                    <span>点击查看实时性能监控</span>
+                    <Icon name="chevronRight" className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                  </div>
+                )
+              ) : (
+                <LatencySparkline points={latencyHist} />
               )}
-            </span>
-            <span className="text-[12px] text-[var(--mut)]">
-              {host.bypassTun ? `${physName} 直连` : '系统路由'}
-            </span>
-          </div>
-          <LatencySparkline points={latencyHist} />
-        </div>
-      </section>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Underline Tabs */}
       <nav className="tabs">
@@ -1543,35 +1685,48 @@ export const HostDetailView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 6: PLANNED SERVICES */}
-      {activeTab === 'planned' && (
-        <div className="space-y-7">
-          {(
-            [
-              ['数据库与缓存', 'db', '#4f8bff'],
-              ['容器与编排', 'box', '#06b6d4'],
-              ['系统工具', 'cog', '#f59e0b'],
-            ] as const
-          ).map(([cat, ic, hue]) => (
-            <div key={cat}>
-              <div className="text-[13px] font-semibold mb-3">{cat}</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {PLANNED_ITEMS.filter((p) => p.cat === cat).map((p) => (
-                  <div key={p.name} className="panel p-4">
-                    <div className="flex items-center justify-between">
-                      <Tile icon={ic} hue={hue} sm />
-                      <span className="pill">即将支持</span>
-                    </div>
-                    <div className="mt-3 text-[14px] font-semibold">{p.name}</div>
-                    <div className="mt-1 text-[12.5px] text-[var(--mut)] leading-relaxed">
-                      {p.desc}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
+      {/* TAB 6: DATABASES (MySQL / Redis / PostgreSQL / MongoDB) */}
+      {activeTab === 'database' && (
+        <DatabaseTab host={host} onRequestConfirm={onRequestConfirm} onToast={onToast} />
+      )}
+
+      {/* TAB: LOCAL PERFORMANCE MONITOR */}
+      {activeTab === 'monitor' && host.isLocal && (
+        <LocalMonitorTab
+          onLiveSnapshot={(snap) => {
+            setLocalLive(snap);
+            setLocalCpuHist((prev) => [...prev.slice(-24), Math.round(snap.cpu.totalPct)]);
+          }}
+          onRequestConfirm={onRequestConfirm}
+          onToast={onToast}
+        />
+      )}
+
+      {/* TAB 7: CONTAINERS (Docker / Docker Compose) */}
+      {activeTab === 'containers' && (
+        <ContainersTab
+          host={host}
+          onQuickPin={onQuickPin}
+          onOpenStreamLog={onOpenStreamLog}
+          onOpenExecTerminal={onOpenExecTerminal}
+          onNeedSudo={onNeedSudo}
+          onRequestConfirm={onRequestConfirm}
+          onToast={onToast}
+        />
+      )}
+
+      {/* TAB 8: SYSTEM TOOLS (Crontab / Firewall / Supervisor / Caddy) */}
+      {activeTab === 'systools' && (
+        <SysToolsTab
+          host={host}
+          onQuickPin={onQuickPin}
+          onOpenStreamLog={onOpenStreamLog}
+          onOpenLogText={(title, content) => onOpenLogModal(title, content)}
+          onOpenFileEditor={(hid, p, content) => onOpenFileEditor(hid, p, content)}
+          onNeedSudo={onNeedSudo}
+          onRequestConfirm={onRequestConfirm}
+          onToast={onToast}
+        />
       )}
     </div>
   );

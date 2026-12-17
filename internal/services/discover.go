@@ -103,16 +103,18 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 		}
 	}
 
-	if units, err := ListSystemd(ctx, pool, hostID); err == nil {
-		for _, u := range units {
-			if u.ActiveState == "active" || u.ActiveState == "failed" {
-				items = append(items, DiscoveredItem{
-					Kind:    "systemd",
-					Label:   u.Name,
-					Sub:     u.Description,
-					Target:  u.Name,
-					Workdir: "/etc/systemd/system",
-				})
+	if !meta.IsLocal {
+		if units, err := ListSystemd(ctx, pool, hostID); err == nil {
+			for _, u := range units {
+				if u.ActiveState == "active" || u.ActiveState == "failed" {
+					items = append(items, DiscoveredItem{
+						Kind:    "systemd",
+						Label:   u.Name,
+						Sub:     u.Description,
+						Target:  u.Name,
+						Workdir: "/etc/systemd/system",
+					})
+				}
 			}
 		}
 	}
@@ -127,6 +129,52 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 		})
 	}
 
+	if containers, err := ListDockerContainers(ctx, pool, hostID); err == nil {
+		for _, c := range containers {
+			items = append(items, DiscoveredItem{
+				Kind:    "docker",
+				Label:   c.Name,
+				Sub:     c.Image,
+				Target:  c.Name,
+				Workdir: "",
+			})
+		}
+	}
+
+	if projs, err := ListComposeProjects(ctx, st, pool, hostID); err == nil {
+		for _, p := range projs {
+			items = append(items, DiscoveredItem{
+				Kind:    "compose",
+				Label:   p.Name,
+				Sub:     firstNonEmpty(p.ConfigFile, p.Status),
+				Target:  firstNonEmpty(p.ConfigFile, p.Name),
+				Workdir: p.WorkDir,
+			})
+		}
+	}
+
+	if procs, err := ListSupervisorProcs(ctx, pool, hostID); err == nil {
+		for _, p := range procs {
+			items = append(items, DiscoveredItem{
+				Kind:    "supervisor",
+				Label:   p.Name,
+				Sub:     "Supervisor · " + p.State,
+				Target:  p.Name,
+				Workdir: "/etc/supervisor/conf.d",
+			})
+		}
+	}
+
+	if cdoc, err := DetectCaddy(ctx, pool, hostID); err == nil && cdoc.Installed {
+		items = append(items, DiscoveredItem{
+			Kind:    "caddy",
+			Label:   "Caddy Web Server",
+			Sub:     cdoc.Path,
+			Target:  cdoc.Path,
+			Workdir: path.Dir(cdoc.Path),
+		})
+	}
+
 	if items == nil {
 		items = []DiscoveredItem{}
 	}
@@ -134,7 +182,12 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 }
 
 func ListCandidateDirs(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) ([]CandidateDir, error) {
-	cmd := `for base in /var/www /opt "$HOME"; do
+	meta, _ := st.GetHost(hostID)
+	bases := `/var/www /opt "$HOME"`
+	if meta.IsLocal {
+		bases = `"$HOME/Documents" "$HOME/Projects" "$HOME/Code" "$HOME/workspace" "$HOME/dev" "$HOME"`
+	}
+	cmd := `for base in ` + bases + `; do
   if [ -d "$base" ]; then
     for d in "$base"/*/; do
       [ -d "$d" ] || continue
@@ -409,9 +462,7 @@ func RefreshAllStatusWithOptions(
 
 			// Probe all pinned workbench items on this host with independent per-item timeouts.
 			// Healthy items run only once; abnormal items trigger rapid confirmation retries.
-			var pm2Cache []Pm2Process
-			var pm2Err error
-			pm2Loaded := false
+			var caches hostProbeCaches
 			for _, it := range items {
 				itemCfg := cfg
 				if opts.SkipConfirmItemIDs[it.ID] {
@@ -422,13 +473,19 @@ func RefreshAllStatusWithOptions(
 					ctx,
 					itemCfg,
 					func(pctx context.Context, attempt int) WorkbenchLiveStatus {
-						if attempt > 0 && it.Kind == "pm2" {
-							// Force a fresh PM2 query on retry instead of reusing the failed cache.
-							pm2Loaded = false
+						if attempt > 0 {
+							switch it.Kind {
+							case "pm2":
+								caches.pm2Loaded = false
+							case "docker", "compose":
+								caches.dockerLoaded = false
+							case "supervisor":
+								caches.supLoaded = false
+							}
 						}
 						itemCtx, itemCancel := context.WithTimeout(pctx, 6*time.Second)
 						defer itemCancel()
-						return probeWorkbenchItem(itemCtx, st, pool, host, it, &pm2Cache, &pm2Err, &pm2Loaded)
+						return probeWorkbenchItem(itemCtx, st, pool, host, it, &caches)
 					},
 					func(s WorkbenchLiveStatus) bool {
 						if it.Kind == "git" {
@@ -493,15 +550,25 @@ func sleepWithContext(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+type hostProbeCaches struct {
+	pm2Cache     []Pm2Process
+	pm2Err       error
+	pm2Loaded    bool
+	dockerCache  []DockerContainer
+	dockerErr    error
+	dockerLoaded bool
+	supCache     []SupervisorProc
+	supErr       error
+	supLoaded    bool
+}
+
 func probeWorkbenchItem(
 	itemCtx context.Context,
 	st *store.Store,
 	pool *sshpool.Pool,
 	host store.HostMeta,
 	it store.WorkbenchItem,
-	pm2Cache *[]Pm2Process,
-	pm2Err *error,
-	pm2Loaded *bool,
+	caches *hostProbeCaches,
 ) WorkbenchLiveStatus {
 	var status WorkbenchLiveStatus
 	status.ItemID = it.ID
@@ -521,16 +588,16 @@ func probeWorkbenchItem(
 			log.Printf("[workbench] systemd probe attention host=%s unit=%q err=%v out=%q", host.Alias, unit, err, strings.TrimSpace(out))
 		}
 	case "pm2":
-		if !*pm2Loaded {
-			*pm2Cache, *pm2Err = ListPm2(itemCtx, pool, host.ID)
-			*pm2Loaded = true
+		if !caches.pm2Loaded {
+			caches.pm2Cache, caches.pm2Err = ListPm2(itemCtx, pool, host.ID)
+			caches.pm2Loaded = true
 		}
-		if *pm2Err != nil && len(*pm2Cache) == 0 {
+		if caches.pm2Err != nil && len(caches.pm2Cache) == 0 {
 			status.Status = "attention"
 			status.Detail = "PM2 状态检测超时或连接异常"
 		} else {
 			found := false
-			for _, p := range *pm2Cache {
+			for _, p := range caches.pm2Cache {
 				if p.Name == it.Target {
 					found = true
 					if p.Status == "online" {
@@ -547,6 +614,117 @@ func probeWorkbenchItem(
 				status.Status = "stopped"
 				status.Detail = "未在 PM2 列表中找到"
 			}
+		}
+	case "docker":
+		if !caches.dockerLoaded {
+			caches.dockerCache, caches.dockerErr = ListDockerContainers(itemCtx, pool, host.ID)
+			caches.dockerLoaded = true
+		}
+		if caches.dockerErr != nil && len(caches.dockerCache) == 0 {
+			status.Status = "attention"
+			status.Detail = "Docker 状态检测异常"
+		} else {
+			found := false
+			for _, c := range caches.dockerCache {
+				if c.Name == it.Target || c.ID == it.Target {
+					found = true
+					if c.State == "running" {
+						status.Status = "running"
+						status.Detail = c.Status
+					} else if c.State == "paused" || c.State == "restarting" {
+						status.Status = "attention"
+						status.Detail = c.Status
+					} else {
+						status.Status = "stopped"
+						status.Detail = c.Status
+					}
+					break
+				}
+			}
+			if !found {
+				status.Status = "stopped"
+				status.Detail = "容器不存在"
+			}
+		}
+	case "compose":
+		if !caches.dockerLoaded {
+			caches.dockerCache, caches.dockerErr = ListDockerContainers(itemCtx, pool, host.ID)
+			caches.dockerLoaded = true
+		}
+		if caches.dockerErr != nil && len(caches.dockerCache) == 0 {
+			status.Status = "attention"
+			status.Detail = "Compose 状态检测异常"
+		} else {
+			projName := it.Title
+			if it.Workdir != "" && (projName == "" || strings.Contains(projName, "/")) {
+				projName = path.Base(it.Workdir)
+			}
+			running, total := 0, 0
+			for _, c := range caches.dockerCache {
+				if c.ComposeProject != "" && (c.ComposeProject == projName || c.ComposeProject == it.Target || c.ComposeProject == path.Base(it.Workdir)) {
+					total++
+					if c.State == "running" {
+						running++
+					}
+				}
+			}
+			if total == 0 {
+				status.Status = "stopped"
+				status.Detail = "Compose 编排未运行"
+			} else if running == total {
+				status.Status = "running"
+				status.Detail = fmt.Sprintf("运行中 (%d/%d 容器)", running, total)
+			} else if running > 0 {
+				status.Status = "attention"
+				status.Detail = fmt.Sprintf("部分运行 (%d/%d 容器)", running, total)
+			} else {
+				status.Status = "stopped"
+				status.Detail = fmt.Sprintf("已停止 (0/%d 容器)", total)
+			}
+		}
+	case "supervisor":
+		if !caches.supLoaded {
+			caches.supCache, caches.supErr = ListSupervisorProcs(itemCtx, pool, host.ID)
+			caches.supLoaded = true
+		}
+		if caches.supErr != nil && len(caches.supCache) == 0 {
+			status.Status = "attention"
+			status.Detail = "Supervisor 状态检测异常"
+		} else {
+			found := false
+			for _, p := range caches.supCache {
+				if p.Name == it.Target {
+					found = true
+					switch p.State {
+					case "RUNNING":
+						status.Status = "running"
+						status.Detail = firstNonEmpty("运行中 · "+p.Uptime, p.Detail)
+					case "STOPPED", "EXITED":
+						status.Status = "stopped"
+						status.Detail = p.State
+					default:
+						status.Status = "attention"
+						status.Detail = p.State + " " + p.Detail
+					}
+					break
+				}
+			}
+			if !found {
+				status.Status = "stopped"
+				status.Detail = "未在 Supervisor 中找到"
+			}
+		}
+	case "caddy":
+		out, err := pool.Exec(itemCtx, host.ID, "", "systemctl is-active caddy 2>/dev/null || (pgrep -x caddy >/dev/null && echo active || echo inactive)")
+		if err != nil && strings.TrimSpace(out) == "" {
+			status.Status = "attention"
+			status.Detail = "Caddy 检测异常"
+		} else if strings.TrimSpace(out) == "active" {
+			status.Status = "running"
+			status.Detail = "Caddy 运行中"
+		} else {
+			status.Status = "stopped"
+			status.Detail = "Caddy 未运行"
 		}
 	case "nginx":
 		ok, _ := TestNginx(itemCtx, pool, host.ID)

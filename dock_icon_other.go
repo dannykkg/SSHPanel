@@ -2,4 +2,6 @@
 
 package main
 
+func initMacPlatform() {}
+
 func setDockIcon(_ []byte) {}

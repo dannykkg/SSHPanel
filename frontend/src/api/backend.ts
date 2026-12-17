@@ -1,15 +1,30 @@
 import type {
   AgentApprovalRequest,
   AgentLog,
+  CaddyDoc,
+  CaddySiteBlock,
   CandidateDir,
+  ComposeProject,
+  ComposeProjectMeta,
   ConfigApplyRequest,
   ConfigApplyResult,
   ConfigInspectResult,
   ConfigPatch,
+  CronTabDoc,
+  DBConnMeta,
+  DDLTableSpec,
   DirScanResult,
+  DiscoveredDB,
   DiscoveredItem,
+  DockerContainer,
+  DockerContainerStats,
+  DockerDiskUsage,
+  DockerImage,
+  DockerInspectInfo,
   FileEntry,
   FileLogChunk,
+  FirewallRuleInput,
+  FirewallStatus,
   GitCredMeta,
   GitCredSecretInput,
   GitPullOptions,
@@ -19,17 +34,35 @@ import type {
   HostMeta,
   HostMetrics,
   HostSecretInput,
+  LocalMonitorSnapshot,
   LocalNetStatus,
+  MongoCollectionSummary,
+  MongoIndexInfo,
+  MongoOverview,
+  MongoQueryResult,
   NginxConfSummary,
   NginxDoc,
   NginxSaveResult,
   Pm2Process,
+  QueryResult,
+  RedisCmdResult,
+  RedisCollectionOp,
+  RedisKeyValue,
+  RedisOverview,
+  RedisScanResult,
+  RowMutation,
   ServiceGroup,
   Settings,
+  SQLOverview,
+  SupervisorConfFile,
+  SupervisorProc,
   SystemdContext,
   SystemdUnit,
   SystemdUnitBlock,
+  TableSchema,
+  TableSummary,
   TestConnectResult,
+  TunnelInfo,
   VaultState,
   WorkbenchItem,
 } from '../types';
@@ -154,9 +187,178 @@ export const api = {
 
   // Terminal PTY
   openTerminal: (hostId: string, cwd: string, cols: number, rows: number) => appMethod<string>('OpenTerminal', hostId, cwd, cols, rows),
+  openTerminalWithCmd: (hostId: string, cwd: string, initCmd: string, cols: number, rows: number) =>
+    appMethod<string>('OpenTerminalWithCmd', hostId, cwd, initCmd, cols, rows),
   writeTerminal: (sessionId: string, dataBase64: string) => appMethod<void>('WriteTerminal', sessionId, dataBase64),
   resizeTerminal: (sessionId: string, cols: number, rows: number) => appMethod<void>('ResizeTerminal', sessionId, cols, rows),
   closeTerminal: (sessionId: string) => appMethod<void>('CloseTerminal', sessionId),
+
+  // Sudo / Local Forward / Streaming
+  setHostSudoPassword: (hostId: string, password: string, useHostSSHPassword: boolean) =>
+    appMethod<void>('SetHostSudoPassword', hostId, password, useHostSSHPassword),
+  startLocalForward: (hostId: string, label: string, remoteAddr: string, localPort: number) =>
+    appMethod<TunnelInfo>('StartLocalForward', hostId, label, remoteAddr, localPort),
+  stopLocalForward: (tunnelId: string) => appMethod<void>('StopLocalForward', tunnelId),
+  listLocalForwards: (hostId: string) => appMethod<TunnelInfo[]>('ListLocalForwards', hostId),
+  stopStream: (streamId: string) => appMethod<void>('StopStream', streamId),
+
+  // Databases
+  discoverHostDBs: (hostId: string) => appMethod<DiscoveredDB[]>('DiscoverHostDBs', hostId),
+  listDBConns: (hostId: string) => appMethod<DBConnMeta[]>('ListDBConns', hostId),
+  saveDBConn: (meta: DBConnMeta, password: string) => appMethod<DBConnMeta>('SaveDBConn', meta, password),
+  deleteDBConn: (id: string) => appMethod<void>('DeleteDBConn', id),
+  testDBConn: (meta: DBConnMeta, password: string) => appMethod<string>('TestDBConn', meta, password),
+  closeDBConn: (id: string) => appMethod<void>('CloseDBConn', id),
+  listActiveDBConns: (hostId: string) => appMethod<string[]>('ListActiveDBConns', hostId),
+
+  mysqlOverview: (connId: string) => appMethod<SQLOverview>('MysqlOverview', connId),
+  mysqlKillProcess: (connId: string, procId: string) => appMethod<void>('MysqlKillProcess', connId, procId),
+  mysqlListTables: (connId: string, dbName: string) => appMethod<TableSummary[]>('MysqlListTables', connId, dbName),
+  mysqlTableSchema: (connId: string, dbName: string, table: string) => appMethod<TableSchema>('MysqlTableSchema', connId, dbName, table),
+  previewMySQLDDL: (spec: DDLTableSpec, isAlter: boolean) => appMethod<string>('PreviewMySQLDDL', spec, isAlter),
+  mysqlDropTable: (connId: string, dbName: string, table: string, truncate: boolean) =>
+    appMethod<void>('MysqlDropTable', connId, dbName, table, truncate),
+  mysqlQueryTableRows: (
+    connId: string,
+    dbName: string,
+    table: string,
+    page: number,
+    pageSize: number,
+    orderBy: string,
+    orderDir: string,
+    whereSQL: string,
+  ) => appMethod<QueryResult>('MysqlQueryTableRows', connId, dbName, table, page, pageSize, orderBy, orderDir, whereSQL),
+  mysqlMutateRow: (connId: string, dbName: string, table: string, mut: RowMutation) =>
+    appMethod<number>('MysqlMutateRow', connId, dbName, table, mut),
+  mysqlExecSQL: (connId: string, dbName: string, sqlText: string, maxRows: number) =>
+    appMethod<QueryResult>('MysqlExecSQL', connId, dbName, sqlText, maxRows),
+  mysqlBackupDialog: (connId: string, dbName: string) => appMethod<string>('MysqlBackupDialog', connId, dbName),
+
+  redisOverview: (connId: string, dbIndex: number) => appMethod<RedisOverview>('RedisOverview', connId, dbIndex),
+  redisScanKeys: (connId: string, dbIndex: number, pattern: string, cursor: number, count: number) =>
+    appMethod<RedisScanResult>('RedisScanKeys', connId, dbIndex, pattern, cursor, count),
+  redisGetKey: (connId: string, dbIndex: number, key: string) => appMethod<RedisKeyValue>('RedisGetKey', connId, dbIndex, key),
+  redisSetString: (connId: string, dbIndex: number, key: string, value: string, ttlSec: number, keepTTL: boolean) =>
+    appMethod<void>('RedisSetString', connId, dbIndex, key, value, ttlSec, keepTTL),
+  redisMutateCollection: (connId: string, dbIndex: number, op: RedisCollectionOp) =>
+    appMethod<void>('RedisMutateCollection', connId, dbIndex, op),
+  redisSetTTL: (connId: string, dbIndex: number, key: string, ttlSec: number) =>
+    appMethod<void>('RedisSetTTL', connId, dbIndex, key, ttlSec),
+  redisDeleteKeys: (connId: string, dbIndex: number, keys: string[]) =>
+    appMethod<number>('RedisDeleteKeys', connId, dbIndex, keys),
+  redisDeletePrefix: (connId: string, dbIndex: number, prefix: string) =>
+    appMethod<number>('RedisDeletePrefix', connId, dbIndex, prefix),
+  redisExecCommand: (connId: string, dbIndex: number, cmdLine: string) =>
+    appMethod<RedisCmdResult>('RedisExecCommand', connId, dbIndex, cmdLine),
+
+  pgOverview: (connId: string) => appMethod<SQLOverview>('PgOverview', connId),
+  pgKillProcess: (connId: string, pid: string) => appMethod<void>('PgKillProcess', connId, pid),
+  pgListSchemas: (connId: string, dbName: string) => appMethod<string[]>('PgListSchemas', connId, dbName),
+  pgListTables: (connId: string, dbName: string, schema: string) => appMethod<TableSummary[]>('PgListTables', connId, dbName, schema),
+  pgTableSchema: (connId: string, dbName: string, schema: string, table: string) =>
+    appMethod<TableSchema>('PgTableSchema', connId, dbName, schema, table),
+  previewPGDDL: (spec: DDLTableSpec, isAlter: boolean) => appMethod<string>('PreviewPGDDL', spec, isAlter),
+  pgDropTable: (connId: string, dbName: string, schema: string, table: string, truncate: boolean) =>
+    appMethod<void>('PgDropTable', connId, dbName, schema, table, truncate),
+  pgQueryTableRows: (
+    connId: string,
+    dbName: string,
+    schema: string,
+    table: string,
+    page: number,
+    pageSize: number,
+    orderBy: string,
+    orderDir: string,
+    whereSQL: string,
+  ) => appMethod<QueryResult>('PgQueryTableRows', connId, dbName, schema, table, page, pageSize, orderBy, orderDir, whereSQL),
+  pgMutateRow: (connId: string, dbName: string, schema: string, table: string, mut: RowMutation) =>
+    appMethod<number>('PgMutateRow', connId, dbName, schema, table, mut),
+  pgExecSQL: (connId: string, dbName: string, sqlText: string, maxRows: number) =>
+    appMethod<QueryResult>('PgExecSQL', connId, dbName, sqlText, maxRows),
+  pgBackupDialog: (connId: string, dbName: string) => appMethod<string>('PgBackupDialog', connId, dbName),
+
+  mongoOverview: (connId: string) => appMethod<MongoOverview>('MongoOverview', connId),
+  mongoListCollections: (connId: string, dbName: string) => appMethod<MongoCollectionSummary[]>('MongoListCollections', connId, dbName),
+  mongoQueryDocs: (connId: string, dbName: string, coll: string, filterJSON: string, sortJSON: string, page: number, pageSize: number) =>
+    appMethod<MongoQueryResult>('MongoQueryDocs', connId, dbName, coll, filterJSON, sortJSON, page, pageSize),
+  mongoSaveDoc: (connId: string, dbName: string, coll: string, docExtJSON: string, isNew: boolean) =>
+    appMethod<void>('MongoSaveDoc', connId, dbName, coll, docExtJSON, isNew),
+  mongoDeleteDoc: (connId: string, dbName: string, coll: string, idFilterExtJSON: string) =>
+    appMethod<void>('MongoDeleteDoc', connId, dbName, coll, idFilterExtJSON),
+  mongoListIndexes: (connId: string, dbName: string, coll: string) => appMethod<MongoIndexInfo[]>('MongoListIndexes', connId, dbName, coll),
+  mongoBackupDialog: (connId: string, dbName: string) => appMethod<string>('MongoBackupDialog', connId, dbName),
+
+  exportQueryResultDialog: (res: QueryResult, format: 'csv' | 'json', baseName: string) =>
+    appMethod<string>('ExportQueryResultDialog', res, format, baseName),
+
+  // Docker & Compose
+  listDockerContainers: (hostId: string) => appMethod<DockerContainer[]>('ListDockerContainers', hostId),
+  collectDockerStats: (hostId: string) => appMethod<DockerContainerStats[]>('CollectDockerStats', hostId),
+  controlDockerContainer: (hostId: string, containerId: string, action: string) =>
+    appMethod<string>('ControlDockerContainer', hostId, containerId, action),
+  inspectDockerContainer: (hostId: string, containerId: string) =>
+    appMethod<DockerInspectInfo>('InspectDockerContainer', hostId, containerId),
+  tailDockerLogs: (hostId: string, containerId: string, tail: number) =>
+    appMethod<string>('TailDockerLogs', hostId, containerId, tail),
+  startDockerLogStream: (hostId: string, containerId: string, tail: number) =>
+    appMethod<string>('StartDockerLogStream', hostId, containerId, tail),
+  getDockerExecCmd: (hostId: string, containerId: string, shell: string) =>
+    appMethod<string>('GetDockerExecCmd', hostId, containerId, shell),
+  listDockerImages: (hostId: string) => appMethod<DockerImage[]>('ListDockerImages', hostId),
+  startDockerPullStream: (hostId: string, imageRef: string) => appMethod<string>('StartDockerPullStream', hostId, imageRef),
+  removeDockerImage: (hostId: string, imageId: string, force: boolean) =>
+    appMethod<string>('RemoveDockerImage', hostId, imageId, force),
+  dockerSystemDF: (hostId: string) => appMethod<DockerDiskUsage>('DockerSystemDF', hostId),
+  pruneDocker: (hostId: string, target: string) => appMethod<string>('PruneDocker', hostId, target),
+
+  listComposeProjects: (hostId: string) => appMethod<ComposeProject[]>('ListComposeProjects', hostId),
+  saveComposeProjectMeta: (meta: ComposeProjectMeta) => appMethod<ComposeProjectMeta>('SaveComposeProjectMeta', meta),
+  deleteComposeProjectMeta: (id: string) => appMethod<void>('DeleteComposeProjectMeta', id),
+  validateComposeFile: (hostId: string, workDir: string, content: string) =>
+    appMethod<NginxSaveResult>('ValidateComposeFile', hostId, workDir, content),
+  saveComposeFile: (hostId: string, workDir: string, filePath: string, content: string, isEnv: boolean) =>
+    appMethod<string>('SaveComposeFile', hostId, workDir, filePath, content, isEnv),
+  runComposeAction: (hostId: string, workDir: string, configFile: string, action: string) =>
+    appMethod<string>('RunComposeAction', hostId, workDir, configFile, action),
+  startComposeLogStream: (hostId: string, workDir: string, configFile: string, service: string, tail: number) =>
+    appMethod<string>('StartComposeLogStream', hostId, workDir, configFile, service, tail),
+
+  // System Tools
+  listCrontab: (hostId: string, scope: 'user' | 'root') => appMethod<CronTabDoc>('ListCrontab', hostId, scope),
+  previewCronNextRuns: (expr: string) => appMethod<string[]>('PreviewCronNextRuns', expr),
+  saveCrontab: (hostId: string, doc: CronTabDoc, rawOverride: string) => appMethod<void>('SaveCrontab', hostId, doc, rawOverride),
+  runCronJobNow: (hostId: string, scope: 'user' | 'root', envLines: string[], command: string) =>
+    appMethod<string>('RunCronJobNow', hostId, scope, envLines, command),
+
+  getFirewallStatus: (hostId: string) => appMethod<FirewallStatus>('GetFirewallStatus', hostId),
+  addFirewallRule: (hostId: string, input: FirewallRuleInput) => appMethod<string>('AddFirewallRule', hostId, input),
+  deleteFirewallRule: (hostId: string, backend: string, ruleId: string) =>
+    appMethod<string>('DeleteFirewallRule', hostId, backend, ruleId),
+  toggleFirewall: (hostId: string, backend: string, enable: boolean) =>
+    appMethod<string>('ToggleFirewall', hostId, backend, enable),
+
+  listSupervisorProcs: (hostId: string) => appMethod<SupervisorProc[]>('ListSupervisorProcs', hostId),
+  controlSupervisorProc: (hostId: string, name: string, action: string) =>
+    appMethod<string>('ControlSupervisorProc', hostId, name, action),
+  supervisorRereadUpdate: (hostId: string) => appMethod<string>('SupervisorRereadUpdate', hostId),
+  listSupervisorConfs: (hostId: string) => appMethod<SupervisorConfFile[]>('ListSupervisorConfs', hostId),
+  tailSupervisorLog: (hostId: string, name: string, stderr: boolean) =>
+    appMethod<string>('TailSupervisorLog', hostId, name, stderr),
+  startSupervisorLogStream: (hostId: string, name: string, stderr: boolean) =>
+    appMethod<string>('StartSupervisorLogStream', hostId, name, stderr),
+
+  detectCaddy: (hostId: string) => appMethod<CaddyDoc>('DetectCaddy', hostId),
+  compileCaddyPreview: (blocks: CaddySiteBlock[]) => appMethod<string>('CompileCaddyPreview', blocks),
+  validateCaddyfile: (hostId: string, cfgPath: string, content: string) =>
+    appMethod<NginxSaveResult>('ValidateCaddyfile', hostId, cfgPath, content),
+  saveAndReloadCaddy: (hostId: string, cfgPath: string, content: string, doReload: boolean) =>
+    appMethod<NginxSaveResult>('SaveAndReloadCaddy', hostId, cfgPath, content, doReload),
+
+  // Local Performance Monitor
+  getLocalMonitorSnapshot: (includeProcesses: boolean) =>
+    appMethod<LocalMonitorSnapshot>('GetLocalMonitorSnapshot', includeProcesses),
+  killLocalProcess: (pid: number, force: boolean) =>
+    appMethod<void>('KillLocalProcess', pid, force),
 
   // AI Agent
   setAgentGlobal: (enabled: boolean) => appMethod<void>('SetAgentGlobal', enabled),

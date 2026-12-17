@@ -1,0 +1,254 @@
+package sshpool
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"sshpanel/internal/store"
+)
+
+type streamSession struct {
+	id       string
+	hostID   string
+	session  *ssh.Session
+	localCmd *exec.Cmd
+	stdin    io.WriteCloser
+	once     sync.Once
+}
+
+func (s *streamSession) close() {
+	s.once.Do(func() {
+		if s.stdin != nil {
+			_ = s.stdin.Close()
+		}
+		if s.localCmd != nil {
+			killProcessGroup(s.localCmd)
+		}
+		if s.session != nil {
+			_ = s.session.Close()
+		}
+	})
+}
+
+// StartStream runs a long-running streaming command (e.g., docker logs -f) and emits batched lines.
+// Closing the stream closes remote stdin which cleanly terminates the remote child process.
+func (p *Pool) StartStream(
+	ctx context.Context,
+	hostID, cmd string,
+	useSudo bool,
+	onLines func(streamID string, lines []string),
+	onDone func(streamID string, errMsg string),
+) (string, error) {
+	if err := p.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	p.vault.TouchActivity()
+
+	var sudoPwd []byte
+	finalCmd := cmd
+	if useSudo {
+		mode, pwd, err := p.resolveSudoMode(ctx, hostID)
+		if err != nil {
+			return "", err
+		}
+		switch mode {
+		case sudoRoot:
+			finalCmd = cmd
+		case sudoNoPasswd:
+			finalCmd = "sudo -n -- sh -c " + ShellQuote(cmd)
+		case sudoNeedsPasswd:
+			if len(pwd) == 0 {
+				return "", ErrSudoPasswordRequired
+			}
+			sudoPwd = pwd
+			defer clear(sudoPwd)
+			finalCmd = fmt.Sprintf(
+				`IFS= read -r _SP_PW; (printf '%%s\n' "$_SP_PW" | sudo -S -p '' -- sh -c %s) & _P=$!; (cat >/dev/null; pkill -P $_P 2>/dev/null; kill $_P 2>/dev/null) & wait $_P`,
+				ShellQuote("exec "+cmd),
+			)
+		}
+	}
+
+	if len(sudoPwd) == 0 {
+		// Wrap with stdin-EOF watcher so closing stdin cleanly kills streaming child processes.
+		finalCmd = fmt.Sprintf(
+			`(%s) & _P=$!; (cat >/dev/null; pkill -P $_P 2>/dev/null; kill $_P 2>/dev/null) & wait $_P`,
+			finalCmd,
+		)
+	}
+
+	var (
+		sess     *ssh.Session
+		localCmd *exec.Cmd
+		stdin    io.WriteCloser
+		stdout   io.Reader
+		stderr   io.Reader
+		waitFn   func() error
+	)
+
+	if p.IsLocalHost(hostID) {
+		c := exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", finalCmd))
+		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.Env = os.Environ()
+		var err error
+		stdin, err = c.StdinPipe()
+		if err != nil {
+			return "", err
+		}
+		stdout, err = c.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			return "", err
+		}
+		stderr, err = c.StderrPipe()
+		if err != nil {
+			_ = stdin.Close()
+			return "", err
+		}
+		if err := c.Start(); err != nil {
+			_ = stdin.Close()
+			return "", err
+		}
+		localCmd = c
+		waitFn = c.Wait
+	} else {
+		var err error
+		sess, err = p.OpenSession(ctx, hostID)
+		if err != nil {
+			return "", err
+		}
+		stdin, err = sess.StdinPipe()
+		if err != nil {
+			_ = sess.Close()
+			return "", err
+		}
+		stdout, err = sess.StdoutPipe()
+		if err != nil {
+			_ = sess.Close()
+			return "", err
+		}
+		stderr, err = sess.StderrPipe()
+		if err != nil {
+			_ = sess.Close()
+			return "", err
+		}
+		if err := sess.Start(wrapLoginPathCmd("", finalCmd)); err != nil {
+			_ = sess.Close()
+			return "", err
+		}
+		waitFn = sess.Wait
+	}
+
+	if len(sudoPwd) > 0 {
+		_, _ = stdin.Write(append(append([]byte(nil), sudoPwd...), '\n'))
+	}
+
+	id := store.NewID("str")
+	ss := &streamSession{
+		id:       id,
+		hostID:   hostID,
+		session:  sess,
+		localCmd: localCmd,
+		stdin:    stdin,
+	}
+
+	p.streamMu.Lock()
+	p.streams[id] = ss
+	p.streamMu.Unlock()
+
+	lineCh := make(chan string, 256)
+	var readWg sync.WaitGroup
+	readWg.Add(2)
+	readLines := func(r io.Reader) {
+		defer readWg.Done()
+		sc := bufio.NewScanner(r)
+		sc.Buffer(make([]byte, 0, 16*1024), 512*1024)
+		for sc.Scan() {
+			lineCh <- sc.Text()
+		}
+	}
+	go readLines(stdout)
+	go readLines(stderr)
+
+	go func() {
+		readWg.Wait()
+		close(lineCh)
+	}()
+
+	go func() {
+		ticker := time.NewTicker(80 * time.Millisecond)
+		defer ticker.Stop()
+		batch := make([]string, 0, 64)
+		flush := func() {
+			if len(batch) > 0 && onLines != nil {
+				out := make([]string, len(batch))
+				copy(out, batch)
+				onLines(id, out)
+				batch = batch[:0]
+			}
+		}
+		for {
+			select {
+			case line, ok := <-lineCh:
+				if !ok {
+					flush()
+					waitErr := waitFn()
+					p.streamMu.Lock()
+					delete(p.streams, id)
+					p.streamMu.Unlock()
+					ss.close()
+					if onDone != nil {
+						msg := ""
+						if waitErr != nil {
+							msg = waitErr.Error()
+						}
+						onDone(id, msg)
+					}
+					return
+				}
+				batch = append(batch, line)
+				if len(batch) >= 64 {
+					flush()
+				}
+			case <-ticker.C:
+				flush()
+			}
+		}
+	}()
+
+	return id, nil
+}
+
+func (p *Pool) StopStream(streamID string) {
+	p.streamMu.Lock()
+	ss := p.streams[streamID]
+	delete(p.streams, streamID)
+	p.streamMu.Unlock()
+	if ss != nil {
+		ss.close()
+	}
+}
+
+func (p *Pool) closeHostStreams(hostID string) {
+	p.streamMu.Lock()
+	var list []*streamSession
+	for id, ss := range p.streams {
+		if ss.hostID == hostID {
+			list = append(list, ss)
+			delete(p.streams, id)
+		}
+	}
+	p.streamMu.Unlock()
+	for _, ss := range list {
+		ss.close()
+	}
+}

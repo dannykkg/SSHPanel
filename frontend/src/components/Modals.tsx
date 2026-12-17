@@ -66,7 +66,7 @@ export const HostModal: React.FC<{
   const [host, setHost] = useState(editHost?.host || '');
   const [port, setPort] = useState(String(editHost?.port || 22));
   const [username, setUsername] = useState(editHost?.username || 'root');
-  const [authType, setAuthType] = useState<'ssh_key' | 'password'>(editHost?.authType || 'ssh_key');
+  const [authType, setAuthType] = useState<'ssh_key' | 'password'>(editHost?.authType === 'password' ? 'password' : 'ssh_key');
   const [password, setPassword] = useState('');
   const [privateKeyPem, setPrivateKeyPem] = useState('');
   const [passphrase, setPassphrase] = useState('');

@@ -21,9 +21,32 @@ static void setMacDockIcon(const void *bytes, int length) {
 		}
 	});
 }
+static void disableMacAutoTextCorrection(void) {
+	@autoreleasepool {
+		NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+		NSMutableDictionary *argDomain = [[defaults volatileDomainForName:NSArgumentDomain] mutableCopy];
+		if (argDomain == nil) {
+			argDomain = [NSMutableDictionary dictionary];
+		}
+		argDomain[@"NSAutomaticSpellingCorrectionEnabled"] = @NO;
+		argDomain[@"NSAutomaticCapitalizationEnabled"] = @NO;
+		argDomain[@"NSAutomaticQuoteSubstitutionEnabled"] = @NO;
+		argDomain[@"NSAutomaticDashSubstitutionEnabled"] = @NO;
+		argDomain[@"NSAutomaticPeriodSubstitutionEnabled"] = @NO;
+		argDomain[@"NSAutomaticTextReplacementEnabled"] = @NO;
+		argDomain[@"WebAutomaticSpellingCorrectionEnabled"] = @NO;
+		argDomain[@"WebContinuousSpellCheckingEnabled"] = @NO;
+		argDomain[@"WebAutomaticTextReplacementEnabled"] = @NO;
+		[defaults setVolatileDomain:argDomain forName:NSArgumentDomain];
+	}
+}
 */
 import "C"
 import "unsafe"
+
+func initMacPlatform() {
+	C.disableMacAutoTextCorrection()
+}
 
 func setDockIcon(iconPNG []byte) {
 	if len(iconPNG) == 0 {

@@ -17,12 +17,17 @@
 
   --acc: #7c6cff;
   --acc-2: #38bdf8;
+  --acc-s: color-mix(in srgb, var(--acc) 12%, transparent);
   --s1: color-mix(in srgb, var(--foreground) 3%, var(--background));
   --s2: color-mix(in srgb, var(--foreground) 5.5%, var(--background));
   --s3: color-mix(in srgb, var(--foreground) 9%, var(--background));
   --line: color-mix(in srgb, var(--foreground) 8%, transparent);
   --line-2: color-mix(in srgb, var(--foreground) 14%, transparent);
   --mut: var(--muted-foreground);
+  --txt: var(--foreground);
+  --ok: var(--success);
+  --warn: var(--warning);
+  --err: var(--error);
 }
 
 @media (prefers-color-scheme: light) {

@@ -96,8 +96,10 @@ func (m *Manager) MongoQueryDocs(ctx context.Context, connID, dbName, coll, filt
 	if page < 1 {
 		page = 1
 	}
-	if pageSize <= 0 || pageSize > 200 {
+	if pageSize <= 0 {
 		pageSize = 30
+	} else if pageSize > maxTablePageSize {
+		pageSize = maxTablePageSize
 	}
 	c, _, err := m.getMongoClient(ctx, connID)
 	if err != nil {

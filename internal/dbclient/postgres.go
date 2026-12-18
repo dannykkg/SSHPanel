@@ -517,12 +517,7 @@ func (m *Manager) PgQueryTableRows(ctx context.Context, connID, dbName, schema, 
 	if schema == "" {
 		schema = "public"
 	}
-	if page < 1 {
-		page = 1
-	}
-	if pageSize <= 0 || pageSize > 500 {
-		pageSize = 50
-	}
+	limit, offset := normalizeTablePagination(page, pageSize)
 	db, _, err := m.getPGDB(ctx, connID, dbName)
 	if err != nil {
 		return QueryResult{}, err
@@ -542,8 +537,7 @@ func (m *Manager) PgQueryTableRows(ctx context.Context, connID, dbName, schema, 
 		orderClause = fmt.Sprintf(" ORDER BY %s %s", quotePGIdent(col), dir)
 	}
 
-	offset := (page - 1) * pageSize
-	q := fmt.Sprintf("SELECT * FROM %s%s%s LIMIT %d OFFSET %d", fullTable, whereClause, orderClause, pageSize, offset)
+	q := fmt.Sprintf("SELECT * FROM %s%s%s LIMIT %d OFFSET %d", fullTable, whereClause, orderClause, limit, offset)
 
 	t0 := time.Now()
 	rows, err := db.QueryContext(ctx, q)
@@ -552,7 +546,7 @@ func (m *Manager) PgQueryTableRows(ctx context.Context, connID, dbName, schema, 
 	}
 	defer rows.Close()
 
-	res, err := scanSQLRows(rows, pageSize)
+	res, err := scanSQLRows(rows, limit)
 	if err != nil {
 		return QueryResult{}, err
 	}

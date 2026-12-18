@@ -30,6 +30,8 @@ function formatUptime(sec: number): string {
   return `${m}分`;
 }
 
+const PAGE_SIZE_OPTIONS = [20, 50, 100, 200] as const;
+
 export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast }) => {
   const isPG = conn.engine === 'postgres';
   const [subTab, setSubTab] = useState<SubTab>('data');
@@ -48,7 +50,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
   const [rowsRes, setRowsRes] = useState<QueryResult | null>(null);
   const [loadingTable, setLoadingTable] = useState(false);
   const [page, setPage] = useState(1);
-  const [pageSize] = useState(50);
+  const [pageSize, setPageSize] = useState<number>(50);
   const [orderBy, setOrderBy] = useState('');
   const [orderDir, setOrderDir] = useState<'asc' | 'desc'>('asc');
   const [whereSQL, setWhereSQL] = useState('');
@@ -138,6 +140,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     ob = orderBy,
     od = orderDir,
     wh = whereSQL,
+    ps = pageSize,
   ) => {
     if (!selectedDB || !tbl) return;
     setLoadingTable(true);
@@ -148,8 +151,8 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
           ? api.pgTableSchema(conn.id, selectedDB, selectedSchema, tbl)
           : api.mysqlTableSchema(conn.id, selectedDB, tbl),
         isPG
-          ? api.pgQueryTableRows(conn.id, selectedDB, selectedSchema, tbl, p, pageSize, ob, od, wh)
-          : api.mysqlQueryTableRows(conn.id, selectedDB, tbl, p, pageSize, ob, od, wh),
+          ? api.pgQueryTableRows(conn.id, selectedDB, selectedSchema, tbl, p, ps, ob, od, wh)
+          : api.mysqlQueryTableRows(conn.id, selectedDB, tbl, p, ps, ob, od, wh),
       ]);
       setSchema(sc);
       setRowsRes(qr);
@@ -162,9 +165,9 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
 
   useEffect(() => {
     if (selectedTable) {
-      loadTableData(selectedTable, page, orderBy, orderDir, whereSQL);
+      loadTableData(selectedTable, page, orderBy, orderDir, whereSQL, pageSize);
     }
-  }, [selectedTable, page, orderBy, orderDir]);
+  }, [selectedTable, page, pageSize, orderBy, orderDir]);
 
   const buildPKKeys = (row: QueryCell[]): Record<string, string | null> | null => {
     if (!schema || !rowsRes || schema.primaryKeys.length === 0) return null;
@@ -573,7 +576,17 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                             </tr>
                           </thead>
                           <tbody className="divide-y hair">
-                            {rowsRes.rows.map((row, ri) => (
+                            {rowsRes.rows.length === 0 ? (
+                              <tr>
+                                <td
+                                  colSpan={rowsRes.columns.length + (hasPK ? 1 : 0)}
+                                  className="py-10 text-center text-[12.5px] text-[var(--mut)]"
+                                >
+                                  当前条件下暂无数据行
+                                </td>
+                              </tr>
+                            ) : (
+                              rowsRes.rows.map((row, ri) => (
                               <tr key={ri} className="row-hover group">
                                 {row.map((cell, ci) => {
                                   const isEd = editingCell?.rowIdx === ri && editingCell?.colIdx === ci;
@@ -636,18 +649,36 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                     </button>
                                   </td>
                                 )}
-                              </tr>
-                            ))}
+                                </tr>
+                              ))
+                            )}
                           </tbody>
                         </table>
                       )}
                     </div>
-                    <div className="px-4 py-2 border-t hair flex items-center justify-between text-[12px] text-[var(--mut)] shrink-0">
+                    <div className="px-4 py-2 border-t hair flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--mut)] shrink-0">
                       <span className="num">
-                        共 {rowsRes?.totalCount ?? 0} 行 · 耗时 {rowsRes?.durationMs ?? 0} ms
+                        本页 {rowsRes?.rows.length ?? 0} 行 / 共 {rowsRes?.totalCount ?? 0} 行 · 耗时 {rowsRes?.durationMs ?? 0} ms
                         {hasPK ? ' · 双击单元格可直接编辑' : ' · 无主键（只读浏览）'}
                       </span>
                       <div className="flex items-center gap-1.5">
+                        <select
+                          className="field num"
+                          style={{ width: 92, height: 26, fontSize: 11.5, padding: '0 6px' }}
+                          value={pageSize}
+                          onChange={(e) => {
+                            const next = Number(e.target.value) || 50;
+                            setPageSize(next);
+                            setPage(1);
+                          }}
+                          title="每页加载行数（上限 200 行）"
+                        >
+                          {PAGE_SIZE_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt} 条/页
+                            </option>
+                          ))}
+                        </select>
                         <button
                           type="button"
                           className="btn btn-sm"

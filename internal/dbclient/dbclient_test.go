@@ -325,3 +325,33 @@ func TestLocalMySQLTestConnCharset(t *testing.T) {
 	}
 	t.Logf("connected cleanly: %s", ver)
 }
+
+func TestNormalizeTablePagination(t *testing.T) {
+	cases := []struct {
+		name       string
+		page       int
+		pageSize   int
+		wantLimit  int
+		wantOffset int
+	}{
+		{"first page default size", 1, 50, 50, 0},
+		{"second page", 2, 50, 50, 50},
+		{"third page custom size", 3, 20, 20, 40},
+		{"zero page clamped to 1", 0, 50, 50, 0},
+		{"negative page clamped to 1", -5, 25, 25, 0},
+		{"zero pageSize uses default", 1, 0, defaultTablePageSize, 0},
+		{"negative pageSize uses default", 2, -10, defaultTablePageSize, defaultTablePageSize},
+		{"excessive pageSize capped at max", 1, 10000, maxTablePageSize, 0},
+		{"second page with capped pageSize", 2, 999, maxTablePageSize, maxTablePageSize},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotLimit, gotOffset := normalizeTablePagination(tc.page, tc.pageSize)
+			if gotLimit != tc.wantLimit || gotOffset != tc.wantOffset {
+				t.Fatalf("normalizeTablePagination(%d, %d) = (%d, %d), want (%d, %d)",
+					tc.page, tc.pageSize, gotLimit, gotOffset, tc.wantLimit, tc.wantOffset)
+			}
+		})
+	}
+}

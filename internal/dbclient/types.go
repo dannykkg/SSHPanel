@@ -272,6 +272,25 @@ func humanBytes(b int64) string {
 	}
 }
 
+const (
+	defaultTablePageSize = 50
+	maxTablePageSize     = 200
+)
+
+// normalizeTablePagination converts 1-based (page, pageSize) into bounded SQL (limit, offset)
+// so table browsing never loads an unbounded number of rows in one request.
+func normalizeTablePagination(page, pageSize int) (limit, offset int) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = defaultTablePageSize
+	} else if pageSize > maxTablePageSize {
+		pageSize = maxTablePageSize
+	}
+	return pageSize, (page - 1) * pageSize
+}
+
 func quoteMySQLIdent(ident string) string {
 	return "`" + strings.ReplaceAll(ident, "`", "``") + "`"
 }

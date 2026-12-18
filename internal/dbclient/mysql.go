@@ -237,13 +237,8 @@ func (m *Manager) MysqlTableSchema(ctx context.Context, connID, dbName, table st
 	return res, nil
 }
 
-func (m *Manager) MysqlQueryTableRows(ctx context.Context, connID, dbName, table string, limit, offset int, orderBy, orderDir, filter string) (QueryResult, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 100
-	}
-	if offset < 0 {
-		offset = 0
-	}
+func (m *Manager) MysqlQueryTableRows(ctx context.Context, connID, dbName, table string, page, pageSize int, orderBy, orderDir, filter string) (QueryResult, error) {
+	limit, offset := normalizeTablePagination(page, pageSize)
 	db, _, err := m.getMySQLDB(ctx, connID)
 	if err != nil {
 		return QueryResult{}, err

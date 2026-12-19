@@ -1529,6 +1529,7 @@ export namespace node {
 	    nodeId: string;
 	    namespaceId?: string;
 	    nodeName: string;
+	    relayName?: string;
 	    relayEndpoint: string;
 	    certFingerprint?: string;
 	    nodeToken: string;
@@ -1547,6 +1548,7 @@ export namespace node {
 	        this.nodeId = source["nodeId"];
 	        this.namespaceId = source["namespaceId"];
 	        this.nodeName = source["nodeName"];
+	        this.relayName = source["relayName"];
 	        this.relayEndpoint = source["relayEndpoint"];
 	        this.certFingerprint = source["certFingerprint"];
 	        this.nodeToken = source["nodeToken"];

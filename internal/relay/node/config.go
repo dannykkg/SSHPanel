@@ -29,6 +29,7 @@ type NodeConfig struct {
 	NodeID          string `json:"nodeId"`
 	NamespaceID     string `json:"namespaceId,omitempty"`
 	NodeName        string `json:"nodeName"`
+	RelayName       string `json:"relayName,omitempty"`
 	RelayEndpoint   string `json:"relayEndpoint"`
 	CertFingerprint string `json:"certFingerprint,omitempty"`
 	NodeToken       string `json:"nodeToken"`
@@ -187,7 +188,12 @@ func RegisterWithBundle(
 	if err != nil {
 		return NodeConfig{}, err
 	}
-	return RegisterWithToken(ctx, b.Endpoint, b.CertFingerprint, b.JoinToken, nodeName, mode, sshPort, bypassTun, dialFunc)
+	cfg, err := RegisterWithToken(ctx, b.Endpoint, b.CertFingerprint, b.JoinToken, nodeName, mode, sshPort, bypassTun, dialFunc)
+	if err != nil {
+		return NodeConfig{}, err
+	}
+	cfg.RelayName = strings.TrimSpace(b.RelayName)
+	return cfg, nil
 }
 
 func RegisterWithToken(

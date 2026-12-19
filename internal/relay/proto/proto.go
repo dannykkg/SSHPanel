@@ -38,6 +38,7 @@ const (
 
 // JoinBundle is a compact single-string pairing payload pasted into Desktop or passed to sp-node.
 type JoinBundle struct {
+	RelayName       string `json:"rn,omitempty"`
 	Endpoint        string `json:"e"`
 	CertFingerprint string `json:"f,omitempty"`
 	JoinToken       string `json:"t"`

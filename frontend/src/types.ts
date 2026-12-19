@@ -126,6 +126,7 @@ export interface LocalNodeConfig {
   nodeId: string;
   namespaceId?: string;
   nodeName: string;
+  relayName?: string;
   relayEndpoint: string;
   certFingerprint?: string;
   nodeToken: string;

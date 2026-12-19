@@ -516,6 +516,7 @@ func (m *Manager) CreateJoinBundle(ctx context.Context, relayID, label string, t
 	}
 	normWS, _ := wsconn.NormalizeEndpoint(rp.Endpoint)
 	bundle, err := proto.EncodeJoinBundle(proto.JoinBundle{
+		RelayName:       rp.Name,
 		Endpoint:        normWS,
 		CertFingerprint: fp,
 		JoinToken:       res.JoinToken,

@@ -28,15 +28,80 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
-const NODE_STATE_LABEL: Record<string, { text: string; dot: string }> = {
-  connected: { text: '在线已连接', dot: 'dot-ok dot-still' },
-  external: { text: '已由本机 sp-node 接管在线', dot: 'dot-ok dot-still' },
-  connecting: { text: '正在连接…', dot: 'dot-warn' },
-  reconnecting: { text: '断线重连中…', dot: 'dot-warn' },
-  revoked: { text: '已被主控端吊销', dot: 'dot-err dot-still' },
-  error: { text: '连接异常', dot: 'dot-err dot-still' },
-  stopped: { text: '未开启', dot: 'dot-off dot-still' },
+interface UnifiedRelayCard {
+  key: string;
+  endpoint: string;
+  title: string;
+  profile?: RelayProfile;
+  hasMaster: boolean;
+  hasNode: boolean;
+}
+
+const NODE_STATE_LABEL: Record<string, { text: string; dot: string; tone: 'ok' | 'warn' | 'err' | 'off' }> = {
+  connected: { text: '被控在线', dot: 'dot-ok', tone: 'ok' },
+  external: { text: 'sp-node 接管在线', dot: 'dot-ok', tone: 'ok' },
+  connecting: { text: '正在连接…', dot: 'dot-warn', tone: 'warn' },
+  reconnecting: { text: '断线重连中…', dot: 'dot-warn', tone: 'warn' },
+  revoked: { text: '已被吊销', dot: 'dot-err dot-still', tone: 'err' },
+  error: { text: '连接异常', dot: 'dot-err dot-still', tone: 'err' },
+  stopped: { text: '已断开', dot: 'dot-off dot-still', tone: 'off' },
 };
+
+function normEndpoint(raw?: string): string {
+  return (raw || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
+function hostLabelFromEndpoint(ep: string): string {
+  try {
+    const normalized = ep.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+    const u = new URL(normalized);
+    return u.host || ep;
+  } catch {
+    return ep;
+  }
+}
+
+function formatConnectedTime(unixSec?: number): string {
+  if (!unixSec) return '';
+  try {
+    return new Date(unixSec * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
+function toneBadgeStyle(tone: 'ok' | 'warn' | 'err' | 'off'): React.CSSProperties {
+  if (tone === 'ok') {
+    return {
+      color: 'var(--ok)',
+      background: 'color-mix(in srgb, var(--ok) 14%, transparent)',
+      borderColor: 'color-mix(in srgb, var(--ok) 36%, transparent)',
+    };
+  }
+  if (tone === 'warn') {
+    return {
+      color: 'var(--warn)',
+      background: 'color-mix(in srgb, var(--warn) 14%, transparent)',
+      borderColor: 'color-mix(in srgb, var(--warn) 36%, transparent)',
+    };
+  }
+  if (tone === 'err') {
+    return {
+      color: 'var(--err)',
+      background: 'color-mix(in srgb, var(--err) 14%, transparent)',
+      borderColor: 'color-mix(in srgb, var(--err) 36%, transparent)',
+    };
+  }
+  return {
+    color: 'var(--mut)',
+    background: 'var(--s2)',
+    borderColor: 'var(--border)',
+  };
+}
 
 export const RelayView: React.FC<Props> = ({
   hosts,
@@ -52,12 +117,11 @@ export const RelayView: React.FC<Props> = ({
   onRequestConfirm,
   onToast,
 }) => {
-  const [section, setSection] = useState<'master' | 'node'>('master');
-
   // Modals
   const [showDeploy, setShowDeploy] = useState(false);
   const [editRelay, setEditRelay] = useState<RelayProfile | null | undefined>(undefined);
   const [pairTarget, setPairTarget] = useState<RelayProfile | null>(null);
+  const [showJoinAsNode, setShowJoinAsNode] = useState(false);
 
   // Deploy self-hosted Relay form
   const deployableHosts = hosts.filter((h) => !h.isLocal && h.osFamily !== 'windows' && h.connMode !== 'relay');
@@ -68,10 +132,10 @@ export const RelayView: React.FC<Props> = ({
   const [depNoTls, setDepNoTls] = useState(false);
   const [deploying, setDeploying] = useState(false);
 
-  // Add / Edit Relay profile form
+  // Add / Edit Relay profile (Master) form
   const [rpImportStr, setRpImportStr] = useState('');
   const [rpName, setRpName] = useState('');
-  const [rpKind, setRpKind] = useState<'official' | 'self_hosted'>('official');
+  const [rpKind, setRpKind] = useState<'official' | 'self_hosted'>('self_hosted');
   const [rpEndpoint, setRpEndpoint] = useState('');
   const [rpToken, setRpToken] = useState('');
   const [rpFp, setRpFp] = useState('');
@@ -81,7 +145,7 @@ export const RelayView: React.FC<Props> = ({
   const [rpSaving, setRpSaving] = useState(false);
   const [rpBanner, setRpBanner] = useState<{ ok: boolean; msg: string } | null>(null);
 
-  // Join bundle modal state
+  // Join bundle modal state (Master generating spr1... for targets)
   const [pairPostDeployNote, setPairPostDeployNote] = useState('');
   const [joinLabel, setJoinLabel] = useState('');
   const [joinTtl, setJoinTtl] = useState('30');
@@ -91,8 +155,7 @@ export const RelayView: React.FC<Props> = ({
 
   // Local Desktop Controlled Node state
   const [sshGuide, setSshGuide] = useState<LocalSSHGuide | null>(null);
-  const [pairMethod, setPairMethod] = useState<'bundle' | 'relay'>('bundle');
-  const [pairRelayId, setPairRelayId] = useState('');
+  const [showNodeSettings, setShowNodeSettings] = useState(false);
   const [pairBundle, setPairBundle] = useState('');
   const [localName, setLocalName] = useState('');
   const [localPort, setLocalPort] = useState('22');
@@ -114,11 +177,49 @@ export const RelayView: React.FC<Props> = ({
     }
   }, [localNode]);
 
-  useEffect(() => {
-    if (relays.length > 0 && !pairRelayId) {
-      setPairRelayId(relays[0].id);
+  const localPaired = Boolean(localNode?.config.nodeToken && localNode?.config.relayEndpoint);
+  const localEndpointNorm = normEndpoint(localNode?.config.relayEndpoint);
+  const localStatusMeta = NODE_STATE_LABEL[localNode?.status.state || 'stopped'] || NODE_STATE_LABEL.stopped;
+  const localOnline = localNode?.status.state === 'connected' || localNode?.status.state === 'external';
+
+  // Build unified Relay card list: every Relay this machine participates in (Master, Controlled, or Full-Duplex Both)
+  const unifiedCards: UnifiedRelayCard[] = [];
+  let localMatchedMaster = false;
+
+  for (const rp of relays) {
+    const matchesLocal = localPaired && normEndpoint(rp.endpoint) === localEndpointNorm;
+    if (matchesLocal) {
+      localMatchedMaster = true;
     }
-  }, [relays, pairRelayId]);
+    unifiedCards.push({
+      key: rp.id,
+      endpoint: rp.endpoint,
+      title: rp.name,
+      profile: rp,
+      hasMaster: true,
+      hasNode: matchesLocal,
+    });
+  }
+
+  if (localPaired && !localMatchedMaster && localNode) {
+    unifiedCards.push({
+      key: 'local-node-relay',
+      endpoint: localNode.config.relayEndpoint,
+      title: localNode.config.relayName || hostLabelFromEndpoint(localNode.config.relayEndpoint),
+      hasMaster: false,
+      hasNode: true,
+    });
+  }
+
+  const totalOnlineNodes = Object.values(relayStates).reduce(
+    (acc, st) => acc + (st.nodes || []).filter((n) => n.online).length,
+    0,
+  );
+
+  const copyText = (text: string, msg: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    onToast(msg);
+  };
 
   const openDeployModal = () => {
     const first = deployableHosts[0];
@@ -130,14 +231,17 @@ export const RelayView: React.FC<Props> = ({
     setShowDeploy(true);
   };
 
-  const openEditModal = (rp: RelayProfile | null) => {
+  const openEditModal = (
+    rp: RelayProfile | null,
+    prefill?: { name?: string; endpoint?: string; certFingerprint?: string },
+  ) => {
     setEditRelay(rp);
     setRpImportStr('');
-    setRpName(rp?.name || '');
-    setRpKind(rp?.kind === 'self_hosted' ? 'self_hosted' : 'official');
-    setRpEndpoint(rp?.endpoint || '');
+    setRpName(rp?.name || prefill?.name || '');
+    setRpKind(rp?.kind === 'official' ? 'official' : 'self_hosted');
+    setRpEndpoint(rp?.endpoint || prefill?.endpoint || '');
     setRpToken('');
-    setRpFp(rp?.certFingerprint || '');
+    setRpFp(rp?.certFingerprint || prefill?.certFingerprint || '');
     setRpBypassTun(rp ? rp.bypassTun : false);
     setRpEnabled(rp ? rp.enabled : true);
     setRpBanner(null);
@@ -181,7 +285,7 @@ export const RelayView: React.FC<Props> = ({
       onToast(`Relay「${saved.name}」部署成功！`);
       void openPairModal(
         saved,
-        `已在「${target.name}」成功部署并启动 Relay（请确保云服务器安全组已放行 TCP 端口 ${depPort || 7443}）。下面已自动为你生成被控机配对串与安装命令：`,
+        `已在「${target.name}」成功部署并启动 Relay（请确保云服务器安全组已放行 TCP 端口 ${depPort || 7443}，若使用 Nginx/Caddy 反代请编辑地址为 wss://域名）。下面已自动为你生成被控机配对串与安装命令：`,
       );
     } catch (err: any) {
       const msg = String(err?.message || err);
@@ -235,7 +339,7 @@ export const RelayView: React.FC<Props> = ({
       });
       await onRelaysChanged();
       setEditRelay(undefined);
-      onToast(editRelay ? '已更新 Relay 配置' : '已添加 Relay 中转服务器');
+      onToast(editRelay ? '已更新 Relay 配置' : '已连接 Relay（主控身份）');
     } catch (err: any) {
       setRpBanner({ ok: false, msg: String(err?.message || err) });
     } finally {
@@ -254,7 +358,7 @@ export const RelayView: React.FC<Props> = ({
           onToast(`已重启 ${rp.name} (${res.serviceState})`);
           await onRelaysChanged();
         } else if (action === 'uninstall') {
-          onToast(`已从远程主机卸载并移除 ${rp.name}`);
+          onToast(`已从远程主机卸载并清除 ${rp.name}`);
           await onRelaysChanged();
         }
       } catch (err: any) {
@@ -291,7 +395,7 @@ export const RelayView: React.FC<Props> = ({
     try {
       const res = await api.setLocalNodeEnabled(next);
       onLocalNodeChanged(res);
-      onToast(next ? '本机已开启被控模式，正在连接 Relay…' : '已关闭本机被控模式');
+      onToast(next ? '本机已开启被控模式，正在连接 Relay…' : '已断开本机被控通道');
     } catch (err: any) {
       onToast(String(err?.message || err));
     } finally {
@@ -299,26 +403,35 @@ export const RelayView: React.FC<Props> = ({
     }
   };
 
-  const handlePairLocalNode = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleJoinLocalToExistingRelay = async (rp: RelayProfile) => {
     setNodeBusy(true);
     try {
       const port = Number(localPort) || 22;
-      let res: LocalNodeSetupResult;
-      if (pairMethod === 'relay') {
-        if (!pairRelayId) {
-          throw new Error('请先选择一个 Relay 服务器');
-        }
-        res = await api.pairLocalNodeWithRelay(pairRelayId, localName.trim(), port);
-      } else {
-        if (!pairBundle.trim()) {
-          throw new Error('请粘贴主控端生成的配对串 (spr1....)');
-        }
-        res = await api.pairLocalNodeWithBundle(pairBundle.trim(), localName.trim(), port, localBypassTun);
-      }
+      const res = await api.pairLocalNodeWithRelay(rp.id, localName.trim(), port);
+      onLocalNodeChanged(res);
+      onToast(`本机已作为被控端加入「${rp.name}」（全双工互控已就绪）`);
+      await onRelaysChanged();
+    } catch (err: any) {
+      onToast(`加入失败：${err?.message || err}`);
+    } finally {
+      setNodeBusy(false);
+    }
+  };
+
+  const handlePairWithBundleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pairBundle.trim()) {
+      onToast('请粘贴配对串 (spr1....)');
+      return;
+    }
+    setNodeBusy(true);
+    try {
+      const port = Number(localPort) || 22;
+      const res = await api.pairLocalNodeWithBundle(pairBundle.trim(), localName.trim(), port, localBypassTun);
       onLocalNodeChanged(res);
       setPairBundle('');
-      onToast(`本机已完成配对并上线（${res.config.nodeName}）`);
+      setShowJoinAsNode(false);
+      onToast(`本机已加入 Relay 并上线（${res.config.nodeName}）`);
       await onRelaysChanged();
     } catch (err: any) {
       onToast(`配对失败：${err?.message || err}`);
@@ -343,18 +456,6 @@ export const RelayView: React.FC<Props> = ({
     }
   };
 
-  const copyText = (text: string, msg: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    onToast(msg);
-  };
-
-  const totalOnlineNodes = Object.values(relayStates).reduce(
-    (acc, st) => acc + (st.nodes || []).filter((n) => n.online).length,
-    0,
-  );
-  const localPaired = Boolean(localNode?.config.nodeToken);
-  const localStatusMeta = NODE_STATE_LABEL[localNode?.status.state || 'stopped'] || NODE_STATE_LABEL.stopped;
-
   return (
     <div className="max-w-[1040px] mx-auto px-8 py-9 space-y-6 fade-in">
       {/* Hero Banner */}
@@ -367,267 +468,576 @@ export const RelayView: React.FC<Props> = ({
           }}
         />
         <div className="relative flex flex-wrap items-center justify-between gap-6">
-          <div className="max-w-[580px]">
+          <div className="max-w-[560px]">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="pill pill-acc">
                 <Icon name="route" className="w-3.5 h-3.5" />
-                端到端 SSH 加密 · 零端口暴露
+                端到端 SSH 加密 · 全双工互控
               </span>
               {totalOnlineNodes > 0 && (
                 <span className="pill">
                   <span className="dot dot-ok dot-still" />
-                  {totalOnlineNodes} 台内网设备在线
+                  {totalOnlineNodes} 台在线设备
                 </span>
               )}
-              {localNode?.status.running && (
-                <span className="pill">
+              {localPaired && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] border font-medium"
+                  style={toneBadgeStyle(localStatusMeta.tone)}
+                >
                   <span className={`dot ${localStatusMeta.dot}`} />
-                  本机被控：{localStatusMeta.text}
+                  本机：{localStatusMeta.text}
                 </span>
               )}
             </div>
             <h1 className="mt-4 text-[26px] leading-tight font-semibold tracking-tight m-0">
-              中转网络与内网设备接入
+              中转网络（Relay）
             </h1>
             <p className="mt-2 text-[14px] text-[var(--mut)] m-0 leading-relaxed">
-              支持连接统一官方 Relay 或将任意已有公网 Linux 主机一键部署为自建 Relay。被控机主动外连保持 TLS 加密通道、仅转发至本机回环 SSH，主控端选中设备即可无缝使用全部面板功能。
+              同一台设备连入 Relay 后，可作为<b>主控</b>管理所有内网机器、作为<b>被控</b>被其他电脑安全接入，也可<b>双向同时开启</b>。所有关联的 Relay 均统一以卡片展示。
             </p>
           </div>
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={openDeployModal}
               className="btn btn-primary"
               disabled={deployableHosts.length === 0}
-              title={deployableHosts.length === 0 ? '请先在左侧添加一台公网 Linux 主机' : '将已有公网 Linux 主机一键安装为自建 Relay'}
+              title={
+                deployableHosts.length === 0
+                  ? '请先在左侧添加一台公网 Linux 主机'
+                  : '将已有公网 Linux 主机一键安装为自建 Relay'
+              }
             >
               <Icon name="sparkles" className="w-4 h-4" />
               <span>一键部署自建 Relay</span>
             </button>
             <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary">
-              <Icon name="plus" className="w-4 h-4" />
-              <span>连接已有 / 官方 Relay</span>
+              <Icon name="globe" className="w-4 h-4" />
+              <span>以主控连接 (spm1.)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowJoinAsNode(true)}
+              className="btn btn-secondary"
+            >
+              <Icon name="laptop" className="w-4 h-4" />
+              <span>{localPaired ? '更换被控 Relay' : '以被控加入 (spr1.)'}</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* Mode Switcher */}
-      <div className="seg max-w-[440px]">
-        <button
-          type="button"
-          className={section === 'master' ? 'on' : ''}
-          onClick={() => setSection('master')}
-        >
-          <Icon name="globe" className="w-3.5 h-3.5" />
-          Relay 服务器与在线设备 ({relays.length})
-        </button>
-        <button
-          type="button"
-          className={section === 'node' ? 'on' : ''}
-          onClick={() => setSection('node')}
-        >
-          <Icon name="laptop" className="w-3.5 h-3.5" />
-          本机作为被控端
-        </button>
-      </div>
-
-      {/* SECTION 1: MASTER RELAY MANAGEMENT & ONLINE NODES */}
-      {section === 'master' && (
-        <div className="space-y-4">
-          {relays.length === 0 ? (
-            <div className="panel p-10 text-center space-y-4">
-              <div className="inline-flex">
-                <Tile icon="route" hue="#10b981" size={52} />
-              </div>
-              <div>
-                <h3 className="text-[16px] font-semibold m-0">还没有配置任何 Relay 中转服务器</h3>
-                <p className="text-[13px] text-[var(--mut)] mt-1.5 max-w-[460px] mx-auto m-0">
-                  你可以把已添加到 SSHPanel 的公网云服务器一键安装为自建 Relay（内置证书与节点分发，无需配置域名），或者直接填入官方/已有 Relay 地址与令牌。
-                </p>
-              </div>
-              <div className="flex items-center justify-center gap-2.5 pt-1">
-                {deployableHosts.length > 0 && (
-                  <button type="button" onClick={openDeployModal} className="btn btn-primary">
-                    <Icon name="sparkles" className="w-4 h-4" />
-                    <span>选择公网主机一键部署</span>
-                  </button>
-                )}
-                <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary">
-                  <Icon name="plus" className="w-4 h-4" />
-                  <span>手动添加 Relay</span>
-                </button>
-              </div>
+      {/* Unified Relay Cards List */}
+      <div className="space-y-5">
+        {unifiedCards.length === 0 ? (
+          <div className="panel p-10 text-center space-y-4">
+            <div className="inline-flex">
+              <Tile icon="route" hue="#10b981" size={52} />
             </div>
-          ) : (
-            relays.map((rp) => {
-              const st = relayStates[rp.id];
-              const nodes = st?.nodes || [];
-              const onlineCount = nodes.filter((n) => n.online).length;
-              const managedHost = hosts.find((h) => h.id === rp.managedHostId);
-              const busy = remoteBusyId === rp.id;
+            <div>
+              <h3 className="text-[16px] font-semibold m-0">还没有接入任何 Relay 中转服务器</h3>
+              <p className="text-[13px] text-[var(--mut)] mt-1.5 max-w-[500px] mx-auto m-0">
+                如果你要把这台电脑作为<b>主控机</b>，可以一键在公网 Linux 主机部署自建 Relay 或粘贴 <code className="mono">spm1.</code> 主控串；如果你要把这台电脑作为<b>被控机</b>，直接粘贴主控端生成的 <code className="mono">spr1.</code> 配对串即可上线。
+              </p>
+            </div>
+            <div className="flex items-center justify-center gap-2.5 pt-1 flex-wrap">
+              {deployableHosts.length > 0 && (
+                <button type="button" onClick={openDeployModal} className="btn btn-primary">
+                  <Icon name="sparkles" className="w-4 h-4" />
+                  <span>一键部署自建 Relay</span>
+                </button>
+              )}
+              <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary">
+                <Icon name="globe" className="w-4 h-4" />
+                <span>以主控连接 (spm1.)</span>
+              </button>
+              <button type="button" onClick={() => setShowJoinAsNode(true)} className="btn btn-secondary">
+                <Icon name="laptop" className="w-4 h-4" />
+                <span>以被控加入 (spr1.)</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          unifiedCards.map((card) => {
+            const rp = card.profile;
+            const st = rp ? relayStates[rp.id] : undefined;
+            const nodes = st?.nodes || [];
+            const onlineCount = nodes.filter((n) => n.online).length;
+            const managedHost = rp ? hosts.find((h) => h.id === rp.managedHostId) : undefined;
+            const busy = rp ? remoteBusyId === rp.id : false;
 
-              return (
-                <section key={rp.id} className="panel overflow-hidden">
-                  {/* Relay Card Header */}
-                  <div className="p-5 flex flex-wrap items-center justify-between gap-4 border-b hair">
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Tile
-                        icon={rp.kind === 'official' ? 'globe' : 'server'}
-                        hue={rp.kind === 'official' ? '#6366f1' : '#10b981'}
-                      />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-[15px] font-semibold m-0 truncate">{rp.name}</h3>
-                          <span className="pill text-[11px]">
+            return (
+              <section key={card.key} className="panel overflow-hidden">
+                {/* Unified Relay Card Header */}
+                <div className="p-5 flex flex-wrap items-center justify-between gap-4 border-b hair">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <Tile
+                      icon={card.hasMaster ? (rp?.kind === 'official' ? 'globe' : 'server') : 'route'}
+                      hue={card.hasMaster && card.hasNode ? '#6366f1' : '#10b981'}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-[16px] font-semibold m-0 truncate">{card.title}</h3>
+
+                        {/* Role + Live Status Badges */}
+                        {card.hasMaster && (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border"
+                            style={toneBadgeStyle(!rp?.enabled ? 'off' : st?.connected ? 'ok' : 'err')}
+                          >
                             <span
                               className={`dot ${
-                                !rp.enabled
+                                !rp?.enabled
                                   ? 'dot-off dot-still'
                                   : st?.connected
                                     ? 'dot-ok dot-still'
                                     : 'dot-err dot-still'
                               }`}
                             />
-                            {!rp.enabled ? '已停用' : st?.connected ? '已连接' : '未连接'}
+                            主控 · {!rp?.enabled ? '已停用' : st?.connected ? '已连接' : '未连接'}
                           </span>
-                          <span className="pill text-[11px]">
-                            {rp.kind === 'official' ? '官方统一 Relay' : '自建 Relay'}
-                          </span>
-                          {rp.certFingerprint && (
-                            <span className="pill text-[11px]" title={rp.certFingerprint}>
-                              <Icon name="shield" className="w-3 h-3" />
-                              TLS 指纹锁定
-                            </span>
-                          )}
-                          {st?.version && (
-                            <span className="text-[12px] text-[var(--mut)] mono">v{st.version}</span>
-                          )}
-                        </div>
-                        <div className="mt-1 text-[12px] text-[var(--mut)] mono truncate">
-                          {rp.endpoint}
-                          {managedHost ? ` · 托管主机：${managedHost.name}` : ''}
-                          {st?.lastError ? ` · 错误：${st.lastError}` : ''}
-                        </div>
-                      </div>
-                    </div>
+                        )}
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openPairModal(rp)}
-                        className="btn btn-primary btn-sm"
-                        disabled={!rp.enabled}
-                      >
-                        <Icon name="link" className="w-3.5 h-3.5" />
-                        <span>获取配对串 / 安装命令</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const bundle = await api.exportRelayMasterBundle(rp.id);
-                            copyText(bundle, '已复制主控连接串 (spm1...)，可在另一台主控电脑粘贴导入');
-                          } catch (err: any) {
-                            onToast(`导出失败：${err?.message || err}`);
-                          }
-                        }}
-                        className="btn btn-secondary btn-sm"
-                        title="复制主控一键导入串 (spm1...)，给另一台主控电脑使用"
-                      >
-                        <Icon name="copy" className="w-3.5 h-3.5" />
-                        <span>主控连接串</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            await api.refreshRelayNodes(rp.id);
-                            onToast(`已刷新 ${rp.name} 的设备列表`);
-                          } catch (err: any) {
-                            onToast(`刷新失败：${err?.message || err}`);
-                          }
-                        }}
-                        className="btn btn-secondary btn-sm btn-icon"
-                        title="刷新节点列表"
-                      >
-                        <Icon name="refresh" className="w-3.5 h-3.5" />
-                      </button>
-                      {managedHost && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleManageRemote(rp, 'restart')}
-                            className="btn btn-secondary btn-sm"
+                        {card.hasNode && (
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border"
+                            style={toneBadgeStyle(localStatusMeta.tone)}
                           >
-                            重启服务
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => handleManageRemote(rp, 'logs')}
-                            className="btn btn-secondary btn-sm"
-                          >
-                            日志
-                          </button>
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(rp)}
-                        className="btn btn-ghost btn-sm btn-icon"
-                        title="编辑配置"
-                      >
-                        <Icon name="edit" className="w-3.5 h-3.5" />
-                      </button>
-                      {managedHost ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleManageRemote(rp, 'uninstall')}
-                          className="btn btn-danger btn-sm"
-                          title="停止服务并彻底清除远端 sp-relay 文件与本地配置"
-                        >
-                          <Icon name="trash" className="w-3.5 h-3.5" />
-                          <span>卸载清除</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onRequestConfirm({
-                              title: `移除 Relay「${rp.name}」？`,
-                              description: '仅从本地移除该中转服务器配置与 Master Token，不会影响远端服务。',
-                              risk: 'danger',
-                              confirmLabel: '确认移除',
-                              onConfirm: async () => {
-                                await api.deleteRelayProfile(rp.id);
-                                await onRelaysChanged();
-                                onToast(`已移除 ${rp.name}`);
-                              },
-                            })
-                          }
-                          className="btn btn-danger btn-sm"
-                          title="从本地移除该 Relay 配置"
-                        >
-                          <Icon name="trash" className="w-3.5 h-3.5" />
-                          <span>移除</span>
-                        </button>
-                      )}
+                            <span className={`dot ${localStatusMeta.dot}`} />
+                            本机 · {localStatusMeta.text}
+                          </span>
+                        )}
+
+                        {rp?.certFingerprint && (
+                          <span className="pill text-[11px]" title={rp.certFingerprint}>
+                            <Icon name="shield" className="w-3 h-3" />
+                            TLS 指纹锁定
+                          </span>
+                        )}
+                        {st?.version && (
+                          <span className="text-[12px] text-[var(--mut)] mono">v{st.version}</span>
+                        )}
+                      </div>
+
+                      <div className="mt-1 text-[12px] text-[var(--mut)] mono truncate">
+                        {card.endpoint}
+                        {managedHost ? ` · 托管主机：${managedHost.name}` : ''}
+                        {st?.lastError ? ` · 主控错误：${st.lastError}` : ''}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Nodes Table / List */}
-                  <div className="p-4">
-                    <div className="flex items-center justify-between mb-3 px-1">
-                      <span className="text-[12px] font-medium text-[var(--mut)]">
-                        已配对设备（在线 {onlineCount} / 总计 {nodes.length}）
-                      </span>
+                  {/* Card Header Actions */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {rp ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openPairModal(rp)}
+                          className="btn btn-primary btn-sm"
+                          disabled={!rp.enabled}
+                        >
+                          <Icon name="link" className="w-3.5 h-3.5" />
+                          <span>获取配对串 / 安装命令</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const bundle = await api.exportRelayMasterBundle(rp.id);
+                              copyText(bundle, '已复制主控连接串 (spm1...)，可在另一台主控电脑粘贴导入');
+                            } catch (err: any) {
+                              onToast(`导出失败：${err?.message || err}`);
+                            }
+                          }}
+                          className="btn btn-secondary btn-sm"
+                          title="复制主控一键导入串 (spm1...)，给另一台主控电脑使用"
+                        >
+                          <Icon name="copy" className="w-3.5 h-3.5" />
+                          <span>主控连接串</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await api.refreshRelayNodes(rp.id);
+                              onToast(`已刷新 ${rp.name} 的设备列表`);
+                            } catch (err: any) {
+                              onToast(`刷新失败：${err?.message || err}`);
+                            }
+                          }}
+                          className="btn btn-secondary btn-sm btn-icon"
+                          title="刷新节点列表"
+                        >
+                          <Icon name="refresh" className="w-3.5 h-3.5" />
+                        </button>
+                        {managedHost && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleManageRemote(rp, 'restart')}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              重启服务
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleManageRemote(rp, 'logs')}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              日志
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(rp)}
+                          className="btn btn-ghost btn-sm btn-icon"
+                          title="编辑配置"
+                        >
+                          <Icon name="edit" className="w-3.5 h-3.5" />
+                        </button>
+                        {managedHost ? (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleManageRemote(rp, 'uninstall')}
+                            className="btn btn-danger btn-sm"
+                            title="停止服务并彻底清除远端 sp-relay 文件与本地配置"
+                          >
+                            <Icon name="trash" className="w-3.5 h-3.5" />
+                            <span>卸载清除</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onRequestConfirm({
+                                title: `移除主控 Relay「${rp.name}」？`,
+                                description: '仅从本地移除该中转服务器的主控配置与 Master Token，不会影响远端服务。',
+                                risk: 'danger',
+                                confirmLabel: '确认移除',
+                                onConfirm: async () => {
+                                  await api.deleteRelayProfile(rp.id);
+                                  await onRelaysChanged();
+                                  onToast(`已移除 ${rp.name}`);
+                                },
+                              })
+                            }
+                            className="btn btn-danger btn-sm"
+                            title="从本地移除该主控 Relay 配置"
+                          >
+                            <Icon name="trash" className="w-3.5 h-3.5" />
+                            <span>移除</span>
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      /* Pure Controlled-Only Relay Card Actions */
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openEditModal(null, {
+                              name: card.title,
+                              endpoint: card.endpoint,
+                              certFingerprint: localNode?.config.certFingerprint || '',
+                            })
+                          }
+                          className="btn btn-secondary btn-sm"
+                          title="导入此 Relay 的 Master Token 后，本机也可同时管理该 Relay 下的其他设备"
+                        >
+                          <Icon name="globe" className="w-3.5 h-3.5" />
+                          <span>同时开启主控 (spm1.)</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* SECTION A (Inside Card): LOCAL CONTROLLED NODE STATUS & CONTROLS */}
+                {card.hasNode && localNode && (
+                  <div className={`p-5 space-y-3.5 ${card.hasMaster ? 'border-b hair' : ''}`}>
+                    {/* Primary Live Connection Banner */}
+                    <div
+                      className="rounded-[14px] px-4 py-3.5 border flex flex-wrap items-center justify-between gap-3"
+                      style={
+                        localOnline
+                          ? {
+                              borderColor: 'color-mix(in srgb, var(--ok) 40%, transparent)',
+                              background: 'color-mix(in srgb, var(--ok) 11%, transparent)',
+                            }
+                          : localStatusMeta.tone === 'warn'
+                            ? {
+                                borderColor: 'color-mix(in srgb, var(--warn) 40%, transparent)',
+                                background: 'color-mix(in srgb, var(--warn) 11%, transparent)',
+                              }
+                            : localStatusMeta.tone === 'err'
+                              ? {
+                                  borderColor: 'color-mix(in srgb, var(--err) 40%, transparent)',
+                                  background: 'color-mix(in srgb, var(--err) 10%, transparent)',
+                                }
+                              : {
+                                  borderColor: 'var(--border)',
+                                  background: 'var(--s2)',
+                                }
+                      }
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <span className={`dot ${localStatusMeta.dot} shrink-0`} />
+                        <div className="min-w-0">
+                          <div
+                            className="text-[14px] font-semibold flex items-center gap-2 flex-wrap"
+                            style={{
+                              color:
+                                localOnline
+                                  ? 'var(--ok)'
+                                  : localStatusMeta.tone === 'warn'
+                                    ? 'var(--warn)'
+                                    : localStatusMeta.tone === 'err'
+                                      ? 'var(--err)'
+                                      : 'var(--foreground)',
+                            }}
+                          >
+                            <span>
+                              {localNode.status.state === 'connected'
+                                ? `本机「${localNode.config.nodeName}」已连上此 Relay · 主控端可直接连接`
+                                : localNode.status.state === 'external'
+                                  ? `本机「${localNode.config.nodeName}」正由 sp-node 后台进程接管在线`
+                                  : localNode.status.state === 'stopped'
+                                    ? `本机「${localNode.config.nodeName}」被控通道已断开`
+                                    : localNode.status.state === 'revoked'
+                                      ? `本机「${localNode.config.nodeName}」凭证已被主控端吊销`
+                                      : `本机「${localNode.config.nodeName}」正在连接 Relay…`}
+                            </span>
+                            {localOnline && (
+                              <span
+                                className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold text-white"
+                                style={{ background: 'var(--ok)' }}
+                              >
+                                ONLINE
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[12px] text-[var(--mut)] mono mt-0.5 truncate">
+                            NodeID: {localNode.config.nodeId}
+                            {localNode.status.connectedSince
+                              ? ` · 上线 ${formatConnectedTime(localNode.status.connectedSince)}`
+                              : ''}
+                            {localOnline ? ` · 当前远控会话 ${localNode.status.activeStreams || 0}` : ''}
+                            {localNode.status.state === 'external' && localNode.status.externalPid
+                              ? ` · 进程 PID ${localNode.status.externalPid}`
+                              : ''}
+                            {localNode.status.lastError ? ` · ${localNode.status.lastError}` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {localNode.status.state === 'external' ? (
+                          <button
+                            type="button"
+                            disabled={nodeBusy}
+                            onClick={async () => {
+                              const res = await api.getLocalNodeState();
+                              onLocalNodeChanged(res);
+                              onToast(
+                                res.status.state === 'external'
+                                  ? `仍由外部 sp-node (PID ${res.status.externalPid || '?'}) 接管中`
+                                  : '外部 sp-node 已停止，可点击「启动被控在线」由 Desktop 接管',
+                              );
+                            }}
+                            className="btn btn-secondary btn-sm"
+                          >
+                            <Icon name="refresh" className="w-3.5 h-3.5" />
+                            <span>刷新状态</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={nodeBusy}
+                            onClick={() => handleToggleLocalNode(!localNode.config.enabled)}
+                            className={
+                              localNode.config.enabled
+                                ? 'btn btn-danger btn-sm border border-red-500/35 bg-red-500/10'
+                                : 'btn btn-primary btn-sm'
+                            }
+                          >
+                            <Icon name={localNode.config.enabled ? 'stop' : 'play'} className="w-3.5 h-3.5" />
+                            <span>{localNode.config.enabled ? '断开被控' : '启动被控在线'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowNodeSettings((v) => !v)}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          <Icon name="cog" className="w-3.5 h-3.5" />
+                          <span>{showNodeSettings ? '收起设置' : '本机设置'}</span>
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Compact Local SSH Status Row */}
+                    {sshGuide && (
+                      <div
+                        className="rounded-[12px] px-4 py-2.5 border flex flex-wrap items-center justify-between gap-3 text-[12px]"
+                        style={
+                          sshGuide.ready
+                            ? {
+                                borderColor: 'color-mix(in srgb, var(--ok) 25%, transparent)',
+                                background: 'color-mix(in srgb, var(--ok) 5%, transparent)',
+                              }
+                            : {
+                                borderColor: 'color-mix(in srgb, var(--warn) 35%, transparent)',
+                                background: 'color-mix(in srgb, var(--warn) 10%, transparent)',
+                              }
+                        }
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <Icon
+                            name={sshGuide.ready ? 'check' : 'alert'}
+                            className="w-4 h-4 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="font-medium">
+                              {sshGuide.title} (127.0.0.1:{sshGuide.port}) ·{' '}
+                              {sshGuide.ready ? '已就绪' : '未检测到监听'}
+                            </span>
+                            {!sshGuide.ready && (
+                              <span className="text-[var(--mut)] ml-2">{sshGuide.description}</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {!sshGuide.ready && (
+                            <button
+                              type="button"
+                              onClick={() => api.openLocalSSHSettings().catch(() => {})}
+                              className="btn btn-primary btn-sm"
+                            >
+                              去开启 SSH
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const g = await api.getLocalSSHGuide(Number(localPort) || 22);
+                              setSshGuide(g);
+                              onToast(g.ready ? '检测通过：本机 SSH 已就绪' : '仍未检测到本机 SSH 监听');
+                            }}
+                            className="btn btn-ghost btn-sm"
+                          >
+                            重新检测
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Collapsible Local Controlled Node Settings */}
+                    {showNodeSettings && (
+                      <div className="rounded-[12px] bg-[var(--s2)] border hair p-4 space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="label">本机显示名称</label>
+                            <input
+                              className="field"
+                              value={localName}
+                              onChange={(e) => setLocalName(e.target.value)}
+                            />
+                          </div>
+                          <div>
+                            <label className="label">本机 SSH 端口</label>
+                            <input
+                              className="field mono"
+                              type="number"
+                              value={localPort}
+                              onChange={(e) => setLocalPort(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-6 flex-wrap text-[13px]">
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={localAutoStart}
+                              onChange={(e) => setLocalAutoStart(e.target.checked)}
+                            />
+                            <span>启动 SSHPanel 时自动连上 Relay</span>
+                          </label>
+                          <label className="flex items-center gap-2 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={localBypassTun}
+                              onChange={(e) => setLocalBypassTun(e.target.checked)}
+                            />
+                            <span>绕过本机 TUN 物理网卡直连 Relay</span>
+                          </label>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={nodeBusy}
+                            onClick={() =>
+                              onRequestConfirm({
+                                title: '解除本机被控配对？',
+                                description:
+                                  '将断开本机被控通道并清空本地 NodeToken，如需再次被远程接入请重新使用 spr1. 配对。',
+                                risk: 'danger',
+                                confirmLabel: '确认解除',
+                                onConfirm: async () => {
+                                  const res = await api.unpairLocalNode();
+                                  onLocalNodeChanged(res);
+                                  setShowNodeSettings(false);
+                                  onToast('已解除本机配对');
+                                },
+                              })
+                            }
+                            className="btn btn-danger btn-sm"
+                          >
+                            解除本机配对
+                          </button>
+                          <button
+                            type="button"
+                            disabled={nodeBusy}
+                            onClick={handleSaveLocalNodeSettings}
+                            className="btn btn-primary btn-sm"
+                          >
+                            保存本机配置
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* SECTION B (Inside Card): MASTER MANAGED NODES LIST */}
+                {card.hasMaster && rp && (
+                  <div className="p-5 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <span className="text-[12px] font-medium text-[var(--mut)]">
+                        已接入此 Relay 的被控设备（在线 {onlineCount} / 总计 {nodes.length}）
+                      </span>
+                      {!localPaired && (
+                        <button
+                          type="button"
+                          disabled={nodeBusy || !st?.connected}
+                          onClick={() => handleJoinLocalToExistingRelay(rp)}
+                          className="btn btn-ghost btn-sm text-[12px]"
+                          title="将本机也作为被控端加入此 Relay，实现双向互控"
+                        >
+                          <Icon name="laptop" className="w-3.5 h-3.5" />
+                          <span>将本机也加入为被控端</span>
+                        </button>
+                      )}
+                    </div>
+
                     {nodes.length === 0 ? (
-                      <div className="rounded-[12px] bg-[var(--s2)] border hair px-4 py-5 text-[13px] text-[var(--mut)] flex items-center justify-between gap-4 flex-wrap">
-                        <span>当前尚无接入该 Relay 的被控设备。点击上方「获取配对串 / 安装命令」（或在 Relay 服务器终端运行 <code className="mono">sp-relay invite</code>）即可接入被控机。</span>
+                      <div className="rounded-[12px] bg-[var(--s2)] border hair px-4 py-4 text-[13px] text-[var(--mut)]">
+                        当前尚无接入该 Relay 的被控设备。点击上方「获取配对串 / 安装命令」（或在 Relay 服务器终端执行 <code className="mono">sp-relay invite</code>）即可接入被控机。
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -635,6 +1045,7 @@ export const RelayView: React.FC<Props> = ({
                           const existingHost = hosts.find(
                             (h) => h.connMode === 'relay' && h.relayId === rp.id && h.relayNodeId === n.nodeId,
                           );
+                          const isSelfNode = localPaired && localNode?.config.nodeId === n.nodeId;
                           return (
                             <div
                               key={n.nodeId}
@@ -647,6 +1058,9 @@ export const RelayView: React.FC<Props> = ({
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <span className="text-[14px] font-medium truncate">{n.name}</span>
+                                    {isSelfNode && (
+                                      <span className="pill pill-acc text-[11px]">本机</span>
+                                    )}
                                     <span className="pill text-[11px]">
                                       {n.mode === 'desktop' ? 'Desktop' : 'CLI'}
                                     </span>
@@ -657,7 +1071,7 @@ export const RelayView: React.FC<Props> = ({
                                       <span
                                         className="pill text-[11px]"
                                         style={{
-                                          color: n.sshReady ? 'var(--ok, #10b981)' : '#f59e0b',
+                                          color: n.sshReady ? 'var(--ok)' : 'var(--warn)',
                                         }}
                                       >
                                         {n.sshReady
@@ -700,7 +1114,8 @@ export const RelayView: React.FC<Props> = ({
                                   onClick={() =>
                                     onRequestConfirm({
                                       title: `吊销被控设备「${n.name}」？`,
-                                      description: '将立即踢下线并永久吊销该设备的 Node Token，之后需要重新配对才能上线。',
+                                      description:
+                                        '将立即踢下线并永久吊销该设备的 Node Token，之后需要重新配对才能上线。',
                                       risk: 'danger',
                                       confirmLabel: '确认吊销',
                                       onConfirm: async () => {
@@ -721,326 +1136,12 @@ export const RelayView: React.FC<Props> = ({
                       </div>
                     )}
                   </div>
-                </section>
-              );
-            })
-          )}
-        </div>
-      )}
-
-      {/* SECTION 2: DESKTOP UNIFIED CONTROLLED NODE MODE */}
-      {section === 'node' && (
-        <div className="space-y-5">
-          {/* Status & Master Switch Card */}
-          <section className="panel p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <Tile
-                  icon="laptop"
-                  hue={
-                    localNode?.status.state === 'connected' || localNode?.status.state === 'external'
-                      ? '#10b981'
-                      : '#7c6cff'
-                  }
-                />
-                <div>
-                  <div className="flex items-center gap-2.5 flex-wrap">
-                    <h2 className="text-[16px] font-semibold m-0">允许本机通过 Relay 被远程接入</h2>
-                    <span className="pill text-[11px]">
-                      <span className={`dot ${localStatusMeta.dot}`} />
-                      {localStatusMeta.text}
-                    </span>
-                  </div>
-                  <p className="text-[13px] text-[var(--mut)] mt-1 m-0">
-                    配置独立于主控 Vault 存放；开启后，即使锁定 Vault 或关闭主窗口，本机仍会在后台维持加密通道在线（Cmd+Q 完全退出）。
-                  </p>
-                </div>
-              </div>
-              {localPaired && localNode?.status.state !== 'external' && (
-                <button
-                  type="button"
-                  disabled={nodeBusy}
-                  onClick={() => handleToggleLocalNode(!localNode?.config.enabled)}
-                  className={localNode?.config.enabled ? 'btn btn-danger' : 'btn btn-primary'}
-                >
-                  <Icon name={localNode?.config.enabled ? 'stop' : 'play'} className="w-4 h-4" />
-                  <span>{localNode?.config.enabled ? '停止被控在线' : '启动被控在线'}</span>
-                </button>
-              )}
-              {localPaired && localNode?.status.state === 'external' && (
-                <button
-                  type="button"
-                  disabled={nodeBusy}
-                  onClick={async () => {
-                    const res = await api.getLocalNodeState();
-                    onLocalNodeChanged(res);
-                    onToast(
-                      res.status.state === 'external'
-                        ? `仍由外部进程 (PID ${res.status.externalPid || '?'}) 接管中`
-                        : '外部 sp-node 已停止，可点击「启动被控在线」由 Desktop 接管',
-                    );
-                  }}
-                  className="btn btn-secondary"
-                >
-                  <Icon name="refresh" className="w-4 h-4" />
-                  <span>刷新接管状态</span>
-                </button>
-              )}
-            </div>
-
-            {localNode?.status.state === 'external' && (
-              <div className="rounded-[12px] px-4 py-3 text-[13px] bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
-                已自动共享本机 <code className="mono">sp-node</code> 的配对配置。当前检测到本机后台进程（
-                {localNode.status.externalOwner === 'cli' ? 'sp-node' : localNode.status.externalOwner || '外部节点进程'}
-                {localNode.status.externalPid ? ` · PID ${localNode.status.externalPid}` : ''}
-                ）正在维持 Relay 通道，SSHPanel Desktop 已自动避让以防同一 NodeID 冲突互踢；如需改由 Desktop 接管，停掉 <code className="mono">sp-node</code> 后刷新并点启动即可。
-              </div>
-            )}
-
-            {localNode?.status.lastError && (
-              <div className="rounded-[12px] px-4 py-3 text-[13px] bg-red-500/10 border border-red-500/25 text-red-300">
-                {localNode.status.lastError}
-              </div>
-            )}
-
-            {/* Local SSH Detection Banner */}
-            {sshGuide && (
-              <div
-                className={`rounded-[14px] p-4 border flex flex-wrap items-center justify-between gap-4 ${
-                  sshGuide.ready
-                    ? 'bg-emerald-500/8 border-emerald-500/25'
-                    : 'bg-amber-500/10 border-amber-500/30'
-                }`}
-              >
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <Icon
-                    name={sshGuide.ready ? 'check' : 'alert'}
-                    className={`w-4 h-4 mt-0.5 ${sshGuide.ready ? 'text-emerald-400' : 'text-amber-400'}`}
-                  />
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-medium">
-                      {sshGuide.title} · {sshGuide.ready ? '已就绪' : '未检测到本地监听'}
-                    </div>
-                    <div className="text-[12px] text-[var(--mut)] mt-0.5">{sshGuide.description}</div>
-                    {!sshGuide.ready && sshGuide.commandHint && (
-                      <div className="mt-2 flex items-center gap-2">
-                        <code className="text-[11px] mono px-2.5 py-1 rounded bg-black/25 truncate max-w-[520px]">
-                          {sshGuide.commandHint}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => copyText(sshGuide.commandHint!, '已复制开启命令')}
-                          className="btn btn-ghost btn-sm"
-                        >
-                          复制
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {!sshGuide.ready && (
-                    <button
-                      type="button"
-                      onClick={() => api.openLocalSSHSettings().catch(() => {})}
-                      className="btn btn-primary btn-sm"
-                    >
-                      去开启远程登录
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const g = await api.getLocalSSHGuide(Number(localPort) || 22);
-                      setSshGuide(g);
-                      onToast(g.ready ? '检测通过：本机 SSH 已就绪' : '仍未检测到本机 SSH 端口监听');
-                    }}
-                    className="btn btn-secondary btn-sm"
-                  >
-                    重新检测
-                  </button>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Pairing / Configuration Card */}
-          {!localPaired ? (
-            <form onSubmit={handlePairLocalNode} className="panel p-6 space-y-5">
-              <div>
-                <h3 className="text-[15px] font-semibold m-0">将本机接入 Relay（成为被控机）</h3>
-                <p className="text-[13px] text-[var(--mut)] mt-1 m-0">
-                  在主控电脑的「Relay 服务器 → 获取配对串」或 Relay 服务器终端执行 <code className="mono">sp-relay invite</code> 拿到配对串后粘贴到下方即可上线。
-                </p>
-              </div>
-
-              <div className="seg max-w-[460px]">
-                <button
-                  type="button"
-                  className={pairMethod === 'bundle' ? 'on' : ''}
-                  onClick={() => setPairMethod('bundle')}
-                >
-                  粘贴配对串 (spr1...)
-                </button>
-                <button
-                  type="button"
-                  className={pairMethod === 'relay' ? 'on' : ''}
-                  onClick={() => setPairMethod('relay')}
-                >
-                  快捷接入本面板已配 Relay
-                </button>
-              </div>
-
-              {pairMethod === 'relay' ? (
-                <div>
-                  <label className="label">选择目标 Relay</label>
-                  {relays.length === 0 ? (
-                    <div className="rounded-[10px] bg-[var(--s2)] border hair px-3.5 py-2.5 text-[13px] text-[var(--mut)]">
-                      当前未配置任何 Relay，请先切换到「Relay 服务器」部署或添加，或改用「粘贴配对串」接入。
-                    </div>
-                  ) : (
-                    <select
-                      className="field"
-                      value={pairRelayId}
-                      onChange={(e) => setPairRelayId(e.target.value)}
-                    >
-                      {relays.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name} ({r.endpoint})
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                </div>
-              ) : (
-                <div>
-                  <label className="label">配对串</label>
-                  <textarea
-                    className="code"
-                    rows={3}
-                    spellCheck={false}
-                    value={pairBundle}
-                    onChange={(e) => setPairBundle(e.target.value)}
-                    placeholder="粘贴主控端生成的 spr1.xxxx 配对串…"
-                  />
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="label">本机显示名称</label>
-                  <input
-                    className="field"
-                    value={localName}
-                    onChange={(e) => setLocalName(e.target.value)}
-                    placeholder="例如：公司 MacBook Pro"
-                  />
-                </div>
-                <div>
-                  <label className="label">本机 SSH 监听端口</label>
-                  <input
-                    className="field mono"
-                    type="number"
-                    value={localPort}
-                    onChange={(e) => setLocalPort(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={nodeBusy || (pairMethod === 'relay' && relays.length === 0)}
-                  className="btn btn-primary"
-                >
-                  {nodeBusy ? '正在配对上线…' : '配对并开启被控模式'}
-                </button>
-              </div>
-            </form>
-          ) : (
-            <section className="panel p-6 space-y-4">
-              <div className="flex items-center justify-between gap-4 flex-wrap">
-                <div>
-                  <h3 className="text-[15px] font-semibold m-0">当前已配对信息</h3>
-                  <p className="text-[12px] text-[var(--mut)] mono mt-1 m-0">
-                    NodeID: {localNode?.config.nodeId} · Relay: {localNode?.config.relayEndpoint}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={nodeBusy}
-                  onClick={() =>
-                    onRequestConfirm({
-                      title: '解除本机配对？',
-                      description: '将停止后台被控连接并清空本地 NodeToken，如需再次上线请重新配对。',
-                      risk: 'danger',
-                      confirmLabel: '确认解除',
-                      onConfirm: async () => {
-                        const res = await api.unpairLocalNode();
-                        onLocalNodeChanged(res);
-                        onToast('已解除本机配对');
-                      },
-                    })
-                  }
-                  className="btn btn-danger btn-sm"
-                >
-                  解除配对
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="label">本机显示名称</label>
-                  <input
-                    className="field"
-                    value={localName}
-                    onChange={(e) => setLocalName(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="label">本机 SSH 端口</label>
-                  <input
-                    className="field mono"
-                    type="number"
-                    value={localPort}
-                    onChange={(e) => setLocalPort(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center gap-6 flex-wrap text-[13px]">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={localAutoStart}
-                    onChange={(e) => setLocalAutoStart(e.target.checked)}
-                  />
-                  <span>启动 SSHPanel 时自动连上 Relay</span>
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={localBypassTun}
-                    onChange={(e) => setLocalBypassTun(e.target.checked)}
-                  />
-                  <span>绕过本机 TUN 物理网卡直连 Relay</span>
-                </label>
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={nodeBusy}
-                  onClick={handleSaveLocalNodeSettings}
-                  className="btn btn-primary btn-sm"
-                >
-                  保存配置并应用
-                </button>
-              </div>
-            </section>
-          )}
-        </div>
-      )}
+                )}
+              </section>
+            );
+          })
+        )}
+      </div>
 
       {/* MODAL 1: ONE-CLICK DEPLOY SELF-HOSTED RELAY */}
       {showDeploy && (
@@ -1132,11 +1233,11 @@ export const RelayView: React.FC<Props> = ({
         </ModalShell>
       )}
 
-      {/* MODAL 2: ADD / EDIT RELAY PROFILE */}
+      {/* MODAL 2: CONNECT / EDIT RELAY AS MASTER */}
       {editRelay !== undefined && (
         <form onSubmit={handleSaveRelay}>
           <ModalShell
-            title={editRelay ? '编辑 Relay 配置' : '连接官方 / 已有 Relay'}
+            title={editRelay ? '编辑 Relay 主控配置' : '以主控身份连接 Relay'}
             closeOnBackdrop={false}
             onClose={() => setEditRelay(undefined)}
             footer={
@@ -1157,7 +1258,8 @@ export const RelayView: React.FC<Props> = ({
                         const target = editRelay;
                         onRequestConfirm({
                           title: `仅从本地移除「${target.name}」？`,
-                          description: '直接删除本地 Relay 配置与加密 Token（不操作远端服务器，适用于远端主机已释放或仅需断开连接的场景）。',
+                          description:
+                            '直接删除本地 Relay 配置与加密 Token（不操作远端服务器，适用于远端主机已释放或仅需断开连接的场景）。',
                           risk: 'danger',
                           confirmLabel: '仅本地移除',
                           onConfirm: async () => {
@@ -1208,7 +1310,10 @@ export const RelayView: React.FC<Props> = ({
                         setRpEndpoint(parsed.endpoint || '');
                         setRpFp(parsed.certFingerprint || '');
                         setRpToken(parsed.masterToken || '');
-                        setRpBanner({ ok: true, msg: '已从主控连接串自动填充地址、指纹与 Token，可直接测试或保存。' });
+                        setRpBanner({
+                          ok: true,
+                          msg: '已从主控连接串自动填充地址、指纹与 Token，可直接测试或保存。',
+                        });
                       } catch (err: any) {
                         setRpBanner({ ok: false, msg: String(err?.message || err) });
                       }
@@ -1257,7 +1362,7 @@ export const RelayView: React.FC<Props> = ({
                   required
                   value={rpEndpoint}
                   onChange={(e) => setRpEndpoint(e.target.value)}
-                  placeholder="wss://relay.example.com:7443"
+                  placeholder="wss://relay.example.com"
                 />
               </div>
             </div>
@@ -1301,11 +1406,8 @@ export const RelayView: React.FC<Props> = ({
             </div>
             {rpBanner && (
               <div
-                className={`rounded-[10px] px-3.5 py-2.5 text-[13px] border ${
-                  rpBanner.ok
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                    : 'bg-red-500/10 border-red-500/30 text-red-300'
-                }`}
+                className="rounded-[10px] px-3.5 py-2.5 text-[13px] border"
+                style={toneBadgeStyle(rpBanner.ok ? 'ok' : 'err')}
               >
                 {rpBanner.msg}
               </div>
@@ -1314,7 +1416,79 @@ export const RelayView: React.FC<Props> = ({
         </form>
       )}
 
-      {/* MODAL 3: GENERATE PAIR BUNDLE / HEADLESS CLI INSTALL COMMAND */}
+      {/* MODAL 3: JOIN RELAY AS LOCAL CONTROLLED NODE (spr1...) */}
+      {showJoinAsNode && (
+        <form onSubmit={handlePairWithBundleSubmit}>
+          <ModalShell
+            title={localPaired ? '更换本机接入的 Relay（被控身份）' : '以被控身份加入 Relay'}
+            sub="粘贴主控端「获取配对串」或服务器 sp-relay invite 生成的 spr1. 配对串，本机即可作为被控端上线。"
+            closeOnBackdrop={false}
+            onClose={() => !nodeBusy && setShowJoinAsNode(false)}
+            footer={
+              <>
+                <button
+                  type="button"
+                  disabled={nodeBusy}
+                  onClick={() => setShowJoinAsNode(false)}
+                  className="btn btn-ghost"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={nodeBusy || !pairBundle.trim()}
+                  className="btn btn-primary"
+                >
+                  {nodeBusy ? '正在配对上线…' : '配对并上线'}
+                </button>
+              </>
+            }
+          >
+            <div>
+              <label className="label">被控配对串（spr1. 开头）</label>
+              <textarea
+                className="code"
+                rows={3}
+                spellCheck={false}
+                required
+                value={pairBundle}
+                onChange={(e) => setPairBundle(e.target.value)}
+                placeholder="粘贴主控端生成的 spr1.xxxx 配对串…"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="label">本机显示名称</label>
+                <input
+                  className="field"
+                  value={localName}
+                  onChange={(e) => setLocalName(e.target.value)}
+                  placeholder="例如：公司 Windows 工作站"
+                />
+              </div>
+              <div>
+                <label className="label">本机 SSH 端口</label>
+                <input
+                  className="field mono"
+                  type="number"
+                  value={localPort}
+                  onChange={(e) => setLocalPort(e.target.value)}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={localBypassTun}
+                onChange={(e) => setLocalBypassTun(e.target.checked)}
+              />
+              <span>绕过本机 TUN 物理网卡直连 Relay</span>
+            </label>
+          </ModalShell>
+        </form>
+      )}
+
+      {/* MODAL 4: GENERATE PAIR BUNDLE / HEADLESS CLI INSTALL COMMAND */}
       {pairTarget && (
         <ModalShell
           title={`获取「${pairTarget.name}」的被控机配对串与安装命令`}
@@ -1338,7 +1512,10 @@ export const RelayView: React.FC<Props> = ({
           }
         >
           {pairPostDeployNote && (
-            <div className="rounded-[12px] px-4 py-3 text-[13px] bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+            <div
+              className="rounded-[12px] px-4 py-3 text-[13px] border"
+              style={toneBadgeStyle('ok')}
+            >
               {pairPostDeployNote}
             </div>
           )}

@@ -70,6 +70,10 @@ export function CreateRelayJoinBundle(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['CreateRelayJoinBundle'](arg1, arg2, arg3, arg4);
 }
 
+export function DecodeRelayMasterBundle(arg1) {
+  return window['go']['main']['App']['DecodeRelayMasterBundle'](arg1);
+}
+
 export function DeleteComposeProjectMeta(arg1) {
   return window['go']['main']['App']['DeleteComposeProjectMeta'](arg1);
 }
@@ -140,6 +144,10 @@ export function DownloadPathsDialog(arg1, arg2) {
 
 export function ExportQueryResultDialog(arg1, arg2, arg3) {
   return window['go']['main']['App']['ExportQueryResultDialog'](arg1, arg2, arg3);
+}
+
+export function ExportRelayMasterBundle(arg1) {
+  return window['go']['main']['App']['ExportRelayMasterBundle'](arg1);
 }
 
 export function GetAgentLogs() {

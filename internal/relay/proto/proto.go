@@ -11,12 +11,13 @@ import (
 )
 
 const (
-	Version           = "1.0.0"
-	JoinBundlePrefix  = "spr1."
-	DefaultNamespace  = "default"
-	DefaultRelayPort  = 7443
-	DefaultSSHPort    = 22
-	HeartbeatInterval = 25 // seconds
+	Version            = "1.0.0"
+	JoinBundlePrefix   = "spr1."
+	MasterBundlePrefix = "spm1."
+	DefaultNamespace   = "default"
+	DefaultRelayPort   = 7443
+	DefaultSSHPort     = 22
+	HeartbeatInterval  = 25 // seconds
 )
 
 // Control message types over /ws/node and /ws/control.
@@ -73,6 +74,49 @@ func DecodeJoinBundle(s string) (JoinBundle, error) {
 	b.JoinToken = strings.TrimSpace(b.JoinToken)
 	if b.Endpoint == "" || b.JoinToken == "" {
 		return JoinBundle{}, errors.New("配对串缺少 Relay 地址或配对令牌")
+	}
+	return b, nil
+}
+
+// MasterBundle is a single-string master connection payload (spm1....) for importing a Relay into another SSHPanel Desktop.
+type MasterBundle struct {
+	Name            string `json:"n,omitempty"`
+	Endpoint        string `json:"e"`
+	CertFingerprint string `json:"f,omitempty"`
+	MasterToken     string `json:"m"`
+	Kind            string `json:"k,omitempty"` // "official" | "self_hosted"
+}
+
+func EncodeMasterBundle(b MasterBundle) (string, error) {
+	b.Endpoint = strings.TrimSpace(b.Endpoint)
+	b.MasterToken = strings.TrimSpace(b.MasterToken)
+	if b.Endpoint == "" || b.MasterToken == "" {
+		return "", errors.New("主控连接串缺少 Relay 地址或 Master Token")
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return "", err
+	}
+	return MasterBundlePrefix + base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func DecodeMasterBundle(s string) (MasterBundle, error) {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, MasterBundlePrefix) {
+		return MasterBundle{}, errors.New("无效的主控连接串格式（应以 spm1. 开头）")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, MasterBundlePrefix))
+	if err != nil {
+		return MasterBundle{}, fmt.Errorf("主控连接串解码失败: %w", err)
+	}
+	var b MasterBundle
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return MasterBundle{}, fmt.Errorf("主控连接串解析失败: %w", err)
+	}
+	b.Endpoint = strings.TrimSpace(b.Endpoint)
+	b.MasterToken = strings.TrimSpace(b.MasterToken)
+	if b.Endpoint == "" || b.MasterToken == "" {
+		return MasterBundle{}, errors.New("主控连接串缺少 Relay 地址或 Master Token")
 	}
 	return b, nil
 }

@@ -154,6 +154,53 @@ func (a *App) CreateRelayJoinBundle(relayID, label string, ttlMinutes, maxUses i
 	return a.relayMgr.CreateJoinBundle(ctx, relayID, label, ttlMinutes, maxUses)
 }
 
+// ExportRelayMasterBundle exports a single-string spm1... bundle so another SSHPanel Desktop can connect as Master.
+func (a *App) ExportRelayMasterBundle(relayID string) (string, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	rp, ok := a.store.GetRelay(relayID)
+	if !ok {
+		return "", errors.New("未找到该 Relay 配置")
+	}
+	sec, err := a.vault.GetRelaySecretCopy(relayID)
+	if err != nil {
+		return "", err
+	}
+	defer sec.Zero()
+	return proto.EncodeMasterBundle(proto.MasterBundle{
+		Name:            rp.Name,
+		Endpoint:        rp.Endpoint,
+		CertFingerprint: rp.CertFingerprint,
+		MasterToken:     string(sec.MasterToken),
+		Kind:            rp.Kind,
+	})
+}
+
+// DecodeRelayMasterBundle decodes a pasted spm1... bundle to prefill the Add Relay form.
+func (a *App) DecodeRelayMasterBundle(bundle string) (RelayProfileInput, error) {
+	b, err := proto.DecodeMasterBundle(bundle)
+	if err != nil {
+		return RelayProfileInput{}, err
+	}
+	kind := b.Kind
+	if kind != "official" && kind != "self_hosted" {
+		kind = "self_hosted"
+	}
+	name := b.Name
+	if name == "" {
+		name = "已导入 Relay"
+	}
+	return RelayProfileInput{
+		Name:            name,
+		Kind:            kind,
+		Endpoint:        b.Endpoint,
+		CertFingerprint: b.CertFingerprint,
+		MasterToken:     b.MasterToken,
+		Enabled:         true,
+	}, nil
+}
+
 func (a *App) RevokeRelayNode(relayID, nodeID string) error {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return err

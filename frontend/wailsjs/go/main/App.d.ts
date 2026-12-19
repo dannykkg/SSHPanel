@@ -4,12 +4,12 @@ import {services} from '../models';
 import {store} from '../models';
 import {sshpool} from '../models';
 import {client} from '../models';
+import {main} from '../models';
 import {deploy} from '../models';
 import {dbclient} from '../models';
 import {agentvault} from '../models';
 import {localmon} from '../models';
 import {netdial} from '../models';
-import {main} from '../models';
 import {proto} from '../models';
 
 export function AddFirewallRule(arg1:string,arg2:services.FirewallRuleInput):Promise<string>;
@@ -46,6 +46,8 @@ export function ControlWindowsService(arg1:string,arg2:string,arg3:string):Promi
 
 export function CreateRelayJoinBundle(arg1:string,arg2:string,arg3:number,arg4:number):Promise<client.JoinBundleResult>;
 
+export function DecodeRelayMasterBundle(arg1:string):Promise<main.RelayProfileInput>;
+
 export function DeleteComposeProjectMeta(arg1:string):Promise<void>;
 
 export function DeleteDBConn(arg1:string):Promise<void>;
@@ -81,6 +83,8 @@ export function DownloadFileDialog(arg1:string,arg2:string):Promise<string>;
 export function DownloadPathsDialog(arg1:string,arg2:Array<string>):Promise<sshpool.DownloadBatchResult>;
 
 export function ExportQueryResultDialog(arg1:dbclient.QueryResult,arg2:string,arg3:string):Promise<string>;
+
+export function ExportRelayMasterBundle(arg1:string):Promise<string>;
 
 export function GetAgentLogs():Promise<Array<agentvault.AgentLog>>;
 

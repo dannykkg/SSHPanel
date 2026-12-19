@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,6 +20,7 @@ import (
 
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/relay/server"
+	"sshpanel/internal/relay/wsconn"
 )
 
 type NamespaceConfig struct {
@@ -39,33 +43,270 @@ type FileConfig struct {
 	Namespaces  []NamespaceConfig `json:"namespaces,omitempty"`
 }
 
+func defaultRelayConfigPath() string {
+	if _, err := os.Stat("/etc/sp-relay/config.json"); err == nil {
+		return "/etc/sp-relay/config.json"
+	}
+	return ""
+}
+
 func main() {
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "invite":
+			runInvite(os.Args[2:])
+			return
+		case "info":
+			runInfo(os.Args[2:])
+			return
+		case "version":
+			fmt.Println(proto.Version)
+			return
+		case "help":
+			printUsage()
+			return
+		}
+	}
+	runServe(os.Args[1:])
+}
+
+func printUsage() {
+	fmt.Fprintf(os.Stderr, `sp-relay v%s — SSHPanel Relay 中转服务端
+
+用法:
+  sp-relay [--config /etc/sp-relay/config.json] [flags]   启动 Relay 服务
+  sp-relay invite [--config <路径>] [--name <设备名>] [--ttl 30] [--uses 1] [--host <公网IP/域名>]
+                                                          生成被控机配对串 (spr1...) 与 sp-node 一键安装命令
+  sp-relay info   [--config <路径>] [--host <公网IP/域名>]
+                                                          查看主控连接信息与一键导入串 (spm1...)
+  sp-relay version                                        打印版本号
+`, proto.Version)
+}
+
+func loadFileConfig(path string) (FileConfig, error) {
+	var fcfg FileConfig
+	if path == "" {
+		return fcfg, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fcfg, err
+	}
+	if err := json.Unmarshal(raw, &fcfg); err != nil {
+		return fcfg, err
+	}
+	return fcfg, nil
+}
+
+func resolveLocalAndPublicEndpoints(fcfg FileConfig, hostOverride string) (localHTTP, publicWS, publicHTTP string) {
+	listen := fcfg.ListenAddr
+	if listen == "" {
+		listen = fmt.Sprintf(":%d", proto.DefaultRelayPort)
+	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		port = fmt.Sprintf("%d", proto.DefaultRelayPort)
+	}
+	pubHost := strings.TrimSpace(hostOverride)
+	if pubHost == "" && len(fcfg.ExtraHosts) > 0 {
+		pubHost = strings.TrimSpace(fcfg.ExtraHosts[0])
+	}
+	if pubHost == "" {
+		pubHost = "<你的服务器公网IP>"
+	}
+	httpScheme := "https"
+	wsScheme := "wss"
+	if fcfg.NoTLS {
+		httpScheme = "http"
+		wsScheme = "ws"
+	}
+	localHTTP = fmt.Sprintf("%s://127.0.0.1:%s", httpScheme, port)
+	if strings.Contains(pubHost, ":") && !strings.HasPrefix(pubHost, "[") {
+		pubHost = "[" + pubHost + "]"
+	}
+	publicWS = fmt.Sprintf("%s://%s:%s", wsScheme, pubHost, port)
+	publicHTTP = fmt.Sprintf("%s://%s:%s", httpScheme, pubHost, port)
+	return localHTTP, publicWS, publicHTTP
+}
+
+func readFingerprint(fcfg FileConfig) string {
+	if fcfg.NoTLS {
+		return ""
+	}
+	dataDir := fcfg.DataDir
+	if dataDir == "" {
+		dataDir = "/var/lib/sp-relay"
+	}
+	if raw, err := os.ReadFile(filepath.Join(dataDir, "fingerprint.txt")); err == nil {
+		return strings.TrimSpace(string(raw))
+	}
+	return ""
+}
+
+func primaryMasterToken(fcfg FileConfig) string {
+	if fcfg.MasterToken != "" {
+		return fcfg.MasterToken
+	}
+	if len(fcfg.Namespaces) > 0 {
+		return fcfg.Namespaces[0].MasterToken
+	}
+	return os.Getenv("SP_RELAY_MASTER_TOKEN")
+}
+
+func runInfo(args []string) {
+	fs := flag.NewFlagSet("info", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultRelayConfigPath(), "sp-relay 配置文件路径")
+	hostOverride := fs.String("host", "", "覆盖公网 IP 或域名")
+	_ = fs.Parse(args)
+
+	if *cfgPath == "" {
+		log.Fatal("未找到配置文件，请通过 --config 指定（例如 /etc/sp-relay/config.json）")
+	}
+	fcfg, err := loadFileConfig(*cfgPath)
+	if err != nil {
+		log.Fatalf("读取配置失败: %v", err)
+	}
+	tok := primaryMasterToken(fcfg)
+	if tok == "" {
+		log.Fatal("配置文件中未找到 masterToken")
+	}
+	_, publicWS, _ := resolveLocalAndPublicEndpoints(fcfg, *hostOverride)
+	fp := readFingerprint(fcfg)
+	bundle, err := proto.EncodeMasterBundle(proto.MasterBundle{
+		Name:            "自建 Relay",
+		Endpoint:        publicWS,
+		CertFingerprint: fp,
+		MasterToken:     tok,
+		Kind:            "self_hosted",
+	})
+	if err != nil {
+		log.Fatalf("生成主控连接串失败: %v", err)
+	}
+
+	fmt.Println("=== SSHPanel Relay 主控连接信息 ===")
+	fmt.Printf("Endpoint    : %s\n", publicWS)
+	if fp != "" {
+		fmt.Printf("Fingerprint : %s\n", fp)
+	}
+	fmt.Printf("MasterToken : %s\n", tok)
+	fmt.Println("")
+	fmt.Println("主控机一键导入串（粘贴到 SSHPanel Desktop -> 中转网络 -> 连接已有 Relay）：")
+	fmt.Println(bundle)
+}
+
+func runInvite(args []string) {
+	fs := flag.NewFlagSet("invite", flag.ExitOnError)
+	cfgPath := fs.String("config", defaultRelayConfigPath(), "sp-relay 配置文件路径")
+	hostOverride := fs.String("host", "", "覆盖公网 IP 或域名")
+	label := fs.String("name", "", "被控设备备注名（可选）")
+	ttlMin := fs.Int("ttl", 30, "配对码有效期（分钟）")
+	maxUses := fs.Int("uses", 1, "配对码可用次数")
+	_ = fs.Parse(args)
+
+	if *cfgPath == "" {
+		log.Fatal("未找到配置文件，请通过 --config 指定（例如 /etc/sp-relay/config.json）")
+	}
+	fcfg, err := loadFileConfig(*cfgPath)
+	if err != nil {
+		log.Fatalf("读取配置失败: %v", err)
+	}
+	tok := primaryMasterToken(fcfg)
+	if tok == "" {
+		log.Fatal("配置文件中未找到 masterToken")
+	}
+	localHTTP, publicWS, publicHTTP := resolveLocalAndPublicEndpoints(fcfg, *hostOverride)
+	fp := readFingerprint(fcfg)
+
+	httpClient, err := wsconn.NewHTTPClient(wsconn.DialConfig{
+		Endpoint:        localHTTP,
+		CertFingerprint: fp,
+	})
+	if err != nil {
+		log.Fatalf("初始化请求客户端失败: %v", err)
+	}
+
+	payload, _ := json.Marshal(proto.CreateJoinTokenRequest{
+		Label:      strings.TrimSpace(*label),
+		TTLMinutes: *ttlMin,
+		MaxUses:    *maxUses,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, localHTTP+"/api/v1/join-tokens", bytes.NewReader(payload))
+	if err != nil {
+		log.Fatalf("构造请求失败: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		log.Fatalf("连接本机正在运行的 sp-relay 失败（请确认服务已启动）: %v", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		log.Fatalf("生成配对码失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var res proto.CreateJoinTokenResponse
+	if err := json.Unmarshal(body, &res); err != nil {
+		log.Fatalf("解析响应失败: %v", err)
+	}
+	if fp == "" {
+		fp = res.CertFingerprint
+	}
+	bundle, err := proto.EncodeJoinBundle(proto.JoinBundle{
+		Endpoint:        publicWS,
+		CertFingerprint: fp,
+		JoinToken:       res.JoinToken,
+		Namespace:       res.NamespaceID,
+	})
+	if err != nil {
+		log.Fatalf("编码配对串失败: %v", err)
+	}
+
+	installCmd := fmt.Sprintf("curl -fsSLk %s/install-node.sh | sh -s -- --join %q", publicHTTP, bundle)
+	joinCmd := fmt.Sprintf("sp-node join --bundle %q", bundle)
+	if strings.TrimSpace(*label) != "" {
+		installCmd += fmt.Sprintf(" --name %q", strings.TrimSpace(*label))
+		joinCmd += fmt.Sprintf(" --name %q", strings.TrimSpace(*label))
+	}
+
+	fmt.Printf("=== 已生成被控设备配对信息（有效期 %d 分钟，可用 %d 次）===\n\n", *ttlMin, *maxUses)
+	fmt.Println("1) SSHPanel Desktop 被控端配对串（粘贴到「中转网络 -> 本机作为被控端」）：")
+	fmt.Println(bundle)
+	fmt.Println("")
+	fmt.Println("2) 无界面 Linux 被控机一行安装命令（自动下载 sp-node 并注册开机自启）：")
+	fmt.Println(installCmd)
+	fmt.Println("")
+	fmt.Println("3) 若被控机已安装 sp-node，直接执行配对：")
+	fmt.Println(joinCmd)
+}
+
+func runServe(args []string) {
+	fs := flag.NewFlagSet("sp-relay", flag.ExitOnError)
 	var (
-		configPath  = flag.String("config", "", "JSON 配置文件路径")
-		listenAddr  = flag.String("listen", "", "监听地址（默认 :7443）")
-		dataDir     = flag.String("data-dir", "", "数据目录（默认 /var/lib/sp-relay 或 ./sp-relay-data）")
-		downloadDir = flag.String("download-dir", "", "托管 sp-node 安装包的目录")
-		masterToken = flag.String("master-token", "", "默认空间的 Master Token（不填则自动生成）")
-		extraHosts  = flag.String("hosts", "", "逗号分隔的公网 IP 或域名（写入自签证书 SAN）")
-		noTLS       = flag.Bool("no-tls", false, "禁用 TLS（仅当位于 Nginx/Caddy TLS 反代后面时使用）")
-		showVersion = flag.Bool("version", false, "打印版本号")
+		configPath  = fs.String("config", "", "JSON 配置文件路径")
+		listenAddr  = fs.String("listen", "", "监听地址（默认 :7443）")
+		dataDir     = fs.String("data-dir", "", "数据目录（默认 /var/lib/sp-relay 或 ./sp-relay-data）")
+		downloadDir = fs.String("download-dir", "", "托管 sp-node 安装包的目录")
+		masterToken = fs.String("master-token", "", "默认空间的 Master Token（不填则自动生成）")
+		extraHosts  = fs.String("hosts", "", "逗号分隔的公网 IP 或域名（写入自签证书 SAN）")
+		noTLS       = fs.Bool("no-tls", false, "禁用 TLS（仅当位于 Nginx/Caddy TLS 反代后面时使用）")
+		showVersion = fs.Bool("version", false, "打印版本号")
 	)
-	flag.Parse()
+	_ = fs.Parse(args)
 
 	if *showVersion {
 		fmt.Println(proto.Version)
 		return
 	}
 
-	var fcfg FileConfig
-	if *configPath != "" {
-		raw, err := os.ReadFile(*configPath)
-		if err != nil {
-			log.Fatalf("读取配置文件失败: %v", err)
-		}
-		if err := json.Unmarshal(raw, &fcfg); err != nil {
-			log.Fatalf("解析配置文件失败: %v", err)
-		}
+	fcfg, err := loadFileConfig(*configPath)
+	if err != nil {
+		log.Fatalf("读取/解析配置文件失败: %v", err)
 	}
 
 	if *listenAddr != "" {
@@ -179,12 +420,14 @@ func main() {
 
 	if fcfg.NoTLS {
 		log.Printf("sp-relay v%s 启动（HTTP/WS 模式，建议置于反代 TLS 后）监听 %s", proto.Version, fcfg.ListenAddr)
+		log.Printf("提示: 运行 \"sp-relay invite\" 生成被控机配对串；运行 \"sp-relay info\" 查看主控连接串")
 		if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("服务启动失败: %v", err)
 		}
 	} else {
 		log.Printf("sp-relay v%s 启动（HTTPS/WSS 模式）监听 %s", proto.Version, fcfg.ListenAddr)
 		log.Printf("TLS Cert Fingerprint: %s", certFP)
+		log.Printf("提示: 运行 \"sp-relay invite\" 生成被控机配对串；运行 \"sp-relay info\" 查看主控连接串")
 		if err := httpSrv.ListenAndServeTLS("", ""); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("TLS 服务启动失败: %v", err)
 		}

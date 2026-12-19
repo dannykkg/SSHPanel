@@ -411,6 +411,8 @@ export const api = {
   refreshRelayNodes: (relayId: string) => appMethod<RelayNodeInfo[]>('RefreshRelayNodes', relayId),
   createRelayJoinBundle: (relayId: string, label: string, ttlMinutes: number, maxUses: number) =>
     appMethod<JoinBundleResult>('CreateRelayJoinBundle', relayId, label, ttlMinutes, maxUses),
+  exportRelayMasterBundle: (relayId: string) => appMethod<string>('ExportRelayMasterBundle', relayId),
+  decodeRelayMasterBundle: (bundle: string) => appMethod<RelayProfileInput>('DecodeRelayMasterBundle', bundle),
   revokeRelayNode: (relayId: string, nodeId: string) => appMethod<void>('RevokeRelayNode', relayId, nodeId),
   deploySelfHostedRelay: (req: DeployRelayRequest) => appMethod<RelayProfile>('DeploySelfHostedRelay', req),
   manageRemoteRelay: (relayId: string, action: string) =>

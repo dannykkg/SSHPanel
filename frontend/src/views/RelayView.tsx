@@ -68,6 +68,7 @@ export const RelayView: React.FC<Props> = ({
   const [deploying, setDeploying] = useState(false);
 
   // Add / Edit Relay profile form
+  const [rpImportStr, setRpImportStr] = useState('');
   const [rpName, setRpName] = useState('');
   const [rpKind, setRpKind] = useState<'official' | 'self_hosted'>('official');
   const [rpEndpoint, setRpEndpoint] = useState('');
@@ -80,6 +81,7 @@ export const RelayView: React.FC<Props> = ({
   const [rpBanner, setRpBanner] = useState<{ ok: boolean; msg: string } | null>(null);
 
   // Join bundle modal state
+  const [pairPostDeployNote, setPairPostDeployNote] = useState('');
   const [joinLabel, setJoinLabel] = useState('');
   const [joinTtl, setJoinTtl] = useState('30');
   const [joinMaxUses, setJoinMaxUses] = useState('1');
@@ -88,7 +90,7 @@ export const RelayView: React.FC<Props> = ({
 
   // Local Desktop Controlled Node state
   const [sshGuide, setSshGuide] = useState<LocalSSHGuide | null>(null);
-  const [pairMethod, setPairMethod] = useState<'relay' | 'bundle'>('relay');
+  const [pairMethod, setPairMethod] = useState<'bundle' | 'relay'>('bundle');
   const [pairRelayId, setPairRelayId] = useState('');
   const [pairBundle, setPairBundle] = useState('');
   const [localName, setLocalName] = useState('');
@@ -129,6 +131,7 @@ export const RelayView: React.FC<Props> = ({
 
   const openEditModal = (rp: RelayProfile | null) => {
     setEditRelay(rp);
+    setRpImportStr('');
     setRpName(rp?.name || '');
     setRpKind(rp?.kind === 'self_hosted' ? 'self_hosted' : 'official');
     setRpEndpoint(rp?.endpoint || '');
@@ -139,8 +142,9 @@ export const RelayView: React.FC<Props> = ({
     setRpBanner(null);
   };
 
-  const openPairModal = async (rp: RelayProfile) => {
+  const openPairModal = async (rp: RelayProfile, postDeployNote = '') => {
     setPairTarget(rp);
+    setPairPostDeployNote(postDeployNote);
     setJoinLabel('');
     setJoinTtl('30');
     setJoinMaxUses('1');
@@ -173,7 +177,11 @@ export const RelayView: React.FC<Props> = ({
       });
       await onRelaysChanged();
       setShowDeploy(false);
-      onToast(`已在「${target.name}」一键部署并连接 Relay「${saved.name}」（请确保云服务器安全组放行端口 ${depPort || 7443}）`);
+      onToast(`Relay「${saved.name}」部署成功！`);
+      void openPairModal(
+        saved,
+        `已在「${target.name}」成功部署并启动 Relay（请确保云服务器安全组已放行 TCP 端口 ${depPort || 7443}）。下面已自动为你生成被控机配对串与安装命令：`,
+      );
     } catch (err: any) {
       const msg = String(err?.message || err);
       if (msg.includes('SUDO_PASSWORD_REQUIRED')) {
@@ -510,7 +518,23 @@ export const RelayView: React.FC<Props> = ({
                         disabled={!rp.enabled}
                       >
                         <Icon name="link" className="w-3.5 h-3.5" />
-                        <span>接入新设备</span>
+                        <span>获取配对串 / 安装命令</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const bundle = await api.exportRelayMasterBundle(rp.id);
+                            copyText(bundle, '已复制主控连接串 (spm1...)，可在另一台主控电脑粘贴导入');
+                          } catch (err: any) {
+                            onToast(`导出失败：${err?.message || err}`);
+                          }
+                        }}
+                        className="btn btn-secondary btn-sm"
+                        title="复制主控一键导入串 (spm1...)，给另一台主控电脑使用"
+                      >
+                        <Icon name="copy" className="w-3.5 h-3.5" />
+                        <span>主控连接串</span>
                       </button>
                       <button
                         type="button"
@@ -599,7 +623,7 @@ export const RelayView: React.FC<Props> = ({
                     </div>
                     {nodes.length === 0 ? (
                       <div className="rounded-[12px] bg-[var(--s2)] border hair px-4 py-5 text-[13px] text-[var(--mut)] flex items-center justify-between gap-4 flex-wrap">
-                        <span>当前尚无接入该 Relay 的被控设备。点击右上角「接入新设备」获取配对串或无界面一键安装命令。</span>
+                        <span>当前尚无接入该 Relay 的被控设备。点击上方「获取配对串 / 安装命令」（或在 Relay 服务器终端运行 <code className="mono">sp-relay invite</code>）即可接入被控机。</span>
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -805,26 +829,26 @@ export const RelayView: React.FC<Props> = ({
           {!localPaired ? (
             <form onSubmit={handlePairLocalNode} className="panel p-6 space-y-5">
               <div>
-                <h3 className="text-[15px] font-semibold m-0">配对本机到 Relay</h3>
+                <h3 className="text-[15px] font-semibold m-0">将本机接入 Relay（成为被控机）</h3>
                 <p className="text-[13px] text-[var(--mut)] mt-1 m-0">
-                  无需命令行：直接选择当前面板里已配置的 Relay，或粘贴另一台电脑生成的配对串即可完成绑定。
+                  在主控电脑的「Relay 服务器 → 获取配对串」或 Relay 服务器终端执行 <code className="mono">sp-relay invite</code> 拿到配对串后粘贴到下方即可上线。
                 </p>
               </div>
 
-              <div className="seg max-w-[380px]">
-                <button
-                  type="button"
-                  className={pairMethod === 'relay' ? 'on' : ''}
-                  onClick={() => setPairMethod('relay')}
-                >
-                  从我的 Relay 一键加入
-                </button>
+              <div className="seg max-w-[460px]">
                 <button
                   type="button"
                   className={pairMethod === 'bundle' ? 'on' : ''}
                   onClick={() => setPairMethod('bundle')}
                 >
                   粘贴配对串 (spr1...)
+                </button>
+                <button
+                  type="button"
+                  className={pairMethod === 'relay' ? 'on' : ''}
+                  onClick={() => setPairMethod('relay')}
+                >
+                  快捷接入本面板已配 Relay
                 </button>
               </div>
 
@@ -1097,6 +1121,41 @@ export const RelayView: React.FC<Props> = ({
               </div>
             }
           >
+            {!editRelay && (
+              <div className="rounded-[12px] bg-[var(--s2)] border hair p-3.5 space-y-2">
+                <div className="text-[12px] font-medium text-[var(--mut)]">
+                  快捷导入：粘贴另一台主控机复制的「主控连接串」或服务器 <code className="mono">sp-relay info</code> 输出的 <code className="mono">spm1...</code>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    className="field mono flex-1"
+                    value={rpImportStr}
+                    onChange={(e) => setRpImportStr(e.target.value)}
+                    placeholder="spm1.xxxx（可选，粘贴后点击解析填充）"
+                  />
+                  <button
+                    type="button"
+                    disabled={!rpImportStr.trim()}
+                    onClick={async () => {
+                      try {
+                        const parsed = await api.decodeRelayMasterBundle(rpImportStr.trim());
+                        setRpName(parsed.name || '');
+                        setRpKind(parsed.kind === 'official' ? 'official' : 'self_hosted');
+                        setRpEndpoint(parsed.endpoint || '');
+                        setRpFp(parsed.certFingerprint || '');
+                        setRpToken(parsed.masterToken || '');
+                        setRpBanner({ ok: true, msg: '已从主控连接串自动填充地址、指纹与 Token，可直接测试或保存。' });
+                      } catch (err: any) {
+                        setRpBanner({ ok: false, msg: String(err?.message || err) });
+                      }
+                    }}
+                    className="btn btn-secondary btn-sm shrink-0"
+                  >
+                    解析填充
+                  </button>
+                </div>
+              </div>
+            )}
             <div>
               <label className="label">Relay 类型</label>
               <div className="seg">
@@ -1194,16 +1253,31 @@ export const RelayView: React.FC<Props> = ({
       {/* MODAL 3: GENERATE PAIR BUNDLE / HEADLESS CLI INSTALL COMMAND */}
       {pairTarget && (
         <ModalShell
-          title={`接入新设备到「${pairTarget.name}」`}
-          sub="有桌面系统的电脑直接复制配对串粘贴到 SSHPanel；无界面 Linux 服务器直接执行一行安装命令即可自动上线。"
+          title={`获取「${pairTarget.name}」的被控机配对串与安装命令`}
+          sub="复制到对面被控机使用；也可在 Relay 服务器终端随时运行 sp-relay invite 生成。"
           wide
-          onClose={() => setPairTarget(null)}
+          onClose={() => {
+            setPairTarget(null);
+            setPairPostDeployNote('');
+          }}
           footer={
-            <button type="button" onClick={() => setPairTarget(null)} className="btn btn-primary">
+            <button
+              type="button"
+              onClick={() => {
+                setPairTarget(null);
+                setPairPostDeployNote('');
+              }}
+              className="btn btn-primary"
+            >
               完成
             </button>
           }
         >
+          {pairPostDeployNote && (
+            <div className="rounded-[12px] px-4 py-3 text-[13px] bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+              {pairPostDeployNote}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
             <div>
               <label className="label">设备备注名（可选）</label>
@@ -1291,6 +1365,33 @@ export const RelayView: React.FC<Props> = ({
                   </button>
                 </div>
                 <textarea className="code text-[12px]" rows={3} readOnly value={joinResult.installCommand} />
+              </div>
+
+              <div className="rounded-[12px] bg-[var(--s2)] border hair p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-medium">
+                    方式三：已手动安装 sp-node 时直接执行配对命令
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        `sp-node join --bundle "${joinResult.bundle}"${joinLabel.trim() ? ` --name "${joinLabel.trim()}"` : ''}`,
+                        '已复制 sp-node join 命令',
+                      )
+                    }
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <Icon name="copy" className="w-3.5 h-3.5" />
+                    <span>复制命令</span>
+                  </button>
+                </div>
+                <textarea
+                  className="code text-[12px]"
+                  rows={2}
+                  readOnly
+                  value={`sp-node join --bundle "${joinResult.bundle}"${joinLabel.trim() ? ` --name "${joinLabel.trim()}"` : ''}`}
+                />
               </div>
             </div>
           )}

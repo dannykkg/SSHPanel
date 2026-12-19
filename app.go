@@ -84,7 +84,7 @@ func (a *App) startup(ctx context.Context) {
 	})
 	a.pool.SetRelayDialer(a.relayMgr)
 
-	a.nodeAgent = relayNode.NewAgent(netdial.DialContext)
+	a.nodeAgent = relayNode.NewAgentWithLock(netdial.DialContext, relayNode.LockPathForConfig(a.nodeConfigPath()))
 	a.nodeAgent.SetOnStatusChange(func(st relayNode.AgentStatus) {
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "relay:node:status", st)
@@ -141,9 +141,12 @@ func (a *App) netDialFunc() func(ctx context.Context, host string, port int, byp
 }
 
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
-	if a.nodeAgent != nil && a.nodeAgent.Status().Running {
-		wailsRuntime.WindowHide(ctx)
-		return true
+	if a.nodeAgent != nil {
+		st := a.nodeAgent.Status()
+		if st.Running && st.State != "external" {
+			wailsRuntime.WindowHide(ctx)
+			return true
+		}
 	}
 	return false
 }

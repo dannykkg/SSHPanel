@@ -303,9 +303,9 @@ func ManageRemoteRelay(ctx context.Context, pool *sshpool.Pool, hostID, action s
 			return RemoteRelayStatus{}, fmt.Errorf("停止 sp-relay 失败: %w (%s)", err, strings.TrimSpace(out))
 		}
 	case "uninstall":
-		cmd := "systemctl disable --now sp-relay 2>/dev/null || true; rm -f /etc/systemd/system/sp-relay.service /usr/local/bin/sp-relay; systemctl daemon-reload 2>/dev/null || true"
+		cmd := "systemctl disable --now sp-relay 2>/dev/null || true; rm -rf /etc/systemd/system/sp-relay.service /usr/local/bin/sp-relay /etc/sp-relay /var/lib/sp-relay; systemctl daemon-reload 2>/dev/null || true"
 		if out, err := pool.ExecSudo(ctx, hostID, "", cmd); err != nil {
-			return RemoteRelayStatus{}, fmt.Errorf("卸载 sp-relay 失败: %w (%s)", err, strings.TrimSpace(out))
+			return RemoteRelayStatus{}, fmt.Errorf("卸载清除 sp-relay 失败: %w (%s)", err, strings.TrimSpace(out))
 		}
 		return RemoteRelayStatus{Installed: false, Active: false, ServiceState: "uninstalled"}, nil
 	case "status", "logs", "":

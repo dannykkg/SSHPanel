@@ -281,9 +281,17 @@ func (a *App) GetLocalNodeState() (LocalNodeSetupResult, error) {
 	if safeCfg.NodeToken != "" {
 		safeCfg.NodeToken = "configured"
 	}
+	st := a.nodeAgent.Status()
+	if st.NodeID == "" && cfg.NodeID != "" {
+		st.NodeID = cfg.NodeID
+		st.NamespaceID = cfg.NamespaceID
+		st.NodeName = cfg.NodeName
+		st.RelayEndpoint = cfg.RelayEndpoint
+		st.LocalSSHPort = cfg.LocalSSHPort
+	}
 	return LocalNodeSetupResult{
 		Config: safeCfg,
-		Status: a.nodeAgent.Status(),
+		Status: st,
 	}, nil
 }
 
@@ -298,7 +306,7 @@ func (a *App) PairLocalNodeWithBundle(bundleStr, nodeName string, localSSHPort i
 	if err := relayNode.SaveConfig(a.nodeConfigPath(), cfg); err != nil {
 		return LocalNodeSetupResult{}, err
 	}
-	if err := a.nodeAgent.Start(cfg); err != nil {
+	if err := a.nodeAgent.Start(cfg); err != nil && !errors.Is(err, relayNode.ErrAlreadyRunning) {
 		return LocalNodeSetupResult{}, err
 	}
 	return a.GetLocalNodeState()
@@ -336,7 +344,7 @@ func (a *App) SetLocalNodeEnabled(enabled bool) (LocalNodeSetupResult, error) {
 		if err := relayNode.SaveConfig(a.nodeConfigPath(), cfg); err != nil {
 			return LocalNodeSetupResult{}, err
 		}
-		if err := a.nodeAgent.Start(cfg); err != nil {
+		if err := a.nodeAgent.Start(cfg); err != nil && !errors.Is(err, relayNode.ErrAlreadyRunning) {
 			return LocalNodeSetupResult{}, err
 		}
 	} else {

@@ -1497,6 +1497,8 @@ export namespace node {
 	    activeStreams: number;
 	    lastError?: string;
 	    connectedSince?: number;
+	    externalOwner?: string;
+	    externalPid?: number;
 	    osFamily: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1516,6 +1518,8 @@ export namespace node {
 	        this.activeStreams = source["activeStreams"];
 	        this.lastError = source["lastError"];
 	        this.connectedSince = source["connectedSince"];
+	        this.externalOwner = source["externalOwner"];
+	        this.externalPid = source["externalPid"];
 	        this.osFamily = source["osFamily"];
 	    }
 	}

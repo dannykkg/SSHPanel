@@ -30,6 +30,7 @@ interface Props {
 
 const NODE_STATE_LABEL: Record<string, { text: string; dot: string }> = {
   connected: { text: '在线已连接', dot: 'dot-ok dot-still' },
+  external: { text: '已由本机 sp-node 接管在线', dot: 'dot-ok dot-still' },
   connecting: { text: '正在连接…', dot: 'dot-warn' },
   reconnecting: { text: '断线重连中…', dot: 'dot-warn' },
   revoked: { text: '已被主控端吊销', dot: 'dot-err dot-still' },
@@ -273,10 +274,11 @@ export const RelayView: React.FC<Props> = ({
 
     if (action === 'uninstall') {
       onRequestConfirm({
-        title: `确认卸载自建 Relay「${rp.name}」？`,
-        description: '将停止并删除目标公网机上的 sp-relay 服务与二进制文件，同时从本地移除该 Relay 配置。',
+        title: `彻底卸载并清除自建 Relay「${rp.name}」？`,
+        description:
+          '将停止并彻底删除远端服务器上的 sp-relay 服务、二进制文件、/etc/sp-relay 配置与 /var/lib/sp-relay 证书/节点数据，同时移除本地配置与令牌。',
         risk: 'danger',
-        confirmLabel: '确认卸载',
+        confirmLabel: '确认卸载并清除',
         onConfirm: run,
       });
       return;
@@ -584,10 +586,11 @@ export const RelayView: React.FC<Props> = ({
                           type="button"
                           disabled={busy}
                           onClick={() => handleManageRemote(rp, 'uninstall')}
-                          className="btn btn-danger btn-sm btn-icon"
-                          title="从服务器卸载并移除"
+                          className="btn btn-danger btn-sm"
+                          title="停止服务并彻底清除远端 sp-relay 文件与本地配置"
                         >
                           <Icon name="trash" className="w-3.5 h-3.5" />
+                          <span>卸载清除</span>
                         </button>
                       ) : (
                         <button
@@ -605,10 +608,11 @@ export const RelayView: React.FC<Props> = ({
                               },
                             })
                           }
-                          className="btn btn-danger btn-sm btn-icon"
-                          title="移除配置"
+                          className="btn btn-danger btn-sm"
+                          title="从本地移除该 Relay 配置"
                         >
                           <Icon name="trash" className="w-3.5 h-3.5" />
+                          <span>移除</span>
                         </button>
                       )}
                     </div>
@@ -731,7 +735,14 @@ export const RelayView: React.FC<Props> = ({
           <section className="panel p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3.5">
-                <Tile icon="laptop" hue={localNode?.status.state === 'connected' ? '#10b981' : '#7c6cff'} />
+                <Tile
+                  icon="laptop"
+                  hue={
+                    localNode?.status.state === 'connected' || localNode?.status.state === 'external'
+                      ? '#10b981'
+                      : '#7c6cff'
+                  }
+                />
                 <div>
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <h2 className="text-[16px] font-semibold m-0">允许本机通过 Relay 被远程接入</h2>
@@ -745,7 +756,7 @@ export const RelayView: React.FC<Props> = ({
                   </p>
                 </div>
               </div>
-              {localPaired && (
+              {localPaired && localNode?.status.state !== 'external' && (
                 <button
                   type="button"
                   disabled={nodeBusy}
@@ -756,7 +767,35 @@ export const RelayView: React.FC<Props> = ({
                   <span>{localNode?.config.enabled ? '停止被控在线' : '启动被控在线'}</span>
                 </button>
               )}
+              {localPaired && localNode?.status.state === 'external' && (
+                <button
+                  type="button"
+                  disabled={nodeBusy}
+                  onClick={async () => {
+                    const res = await api.getLocalNodeState();
+                    onLocalNodeChanged(res);
+                    onToast(
+                      res.status.state === 'external'
+                        ? `仍由外部进程 (PID ${res.status.externalPid || '?'}) 接管中`
+                        : '外部 sp-node 已停止，可点击「启动被控在线」由 Desktop 接管',
+                    );
+                  }}
+                  className="btn btn-secondary"
+                >
+                  <Icon name="refresh" className="w-4 h-4" />
+                  <span>刷新接管状态</span>
+                </button>
+              )}
             </div>
+
+            {localNode?.status.state === 'external' && (
+              <div className="rounded-[12px] px-4 py-3 text-[13px] bg-emerald-500/10 border border-emerald-500/25 text-emerald-300">
+                已自动共享本机 <code className="mono">sp-node</code> 的配对配置。当前检测到本机后台进程（
+                {localNode.status.externalOwner === 'cli' ? 'sp-node' : localNode.status.externalOwner || '外部节点进程'}
+                {localNode.status.externalPid ? ` · PID ${localNode.status.externalPid}` : ''}
+                ）正在维持 Relay 通道，SSHPanel Desktop 已自动避让以防同一 NodeID 冲突互踢；如需改由 Desktop 接管，停掉 <code className="mono">sp-node</code> 后刷新并点启动即可。
+              </div>
+            )}
 
             {localNode?.status.lastError && (
               <div className="rounded-[12px] px-4 py-3 text-[13px] bg-red-500/10 border border-red-500/25 text-red-300">
@@ -1101,15 +1140,40 @@ export const RelayView: React.FC<Props> = ({
             closeOnBackdrop={false}
             onClose={() => setEditRelay(undefined)}
             footer={
-              <div className="w-full flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  disabled={rpTesting || !rpEndpoint}
-                  onClick={handleTestRelay}
-                  className="btn btn-secondary"
-                >
-                  {rpTesting ? '测试中…' : '测试连接'}
-                </button>
+              <div className="w-full flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={rpTesting || !rpEndpoint}
+                    onClick={handleTestRelay}
+                    className="btn btn-secondary"
+                  >
+                    {rpTesting ? '测试中…' : '测试连接'}
+                  </button>
+                  {editRelay && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = editRelay;
+                        onRequestConfirm({
+                          title: `仅从本地移除「${target.name}」？`,
+                          description: '直接删除本地 Relay 配置与加密 Token（不操作远端服务器，适用于远端主机已释放或仅需断开连接的场景）。',
+                          risk: 'danger',
+                          confirmLabel: '仅本地移除',
+                          onConfirm: async () => {
+                            await api.deleteRelayProfile(target.id);
+                            setEditRelay(undefined);
+                            await onRelaysChanged();
+                            onToast(`已从本地移除 ${target.name}`);
+                          },
+                        });
+                      }}
+                      className="btn btn-danger btn-sm"
+                    >
+                      仅本地移除
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => setEditRelay(undefined)} className="btn btn-ghost">
                     取消

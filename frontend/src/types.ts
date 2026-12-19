@@ -136,7 +136,7 @@ export interface LocalNodeConfig {
 
 export interface LocalNodeAgentStatus {
   running: boolean;
-  state: 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'revoked' | 'error' | string;
+  state: 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'revoked' | 'external' | 'error' | string;
   nodeId: string;
   namespaceId: string;
   nodeName: string;
@@ -146,6 +146,8 @@ export interface LocalNodeAgentStatus {
   activeStreams: number;
   lastError?: string;
   connectedSince?: number;
+  externalOwner?: string;
+  externalPid?: number;
   osFamily: string;
 }
 

@@ -570,7 +570,8 @@ export const App: React.FC = () => {
             <span
               className={`dot ${
                 Object.values(relayStates).some((s) => s.connected) ||
-                localNode?.status.state === 'connected'
+                localNode?.status.state === 'connected' ||
+                localNode?.status.state === 'external'
                   ? 'dot-ok dot-still'
                   : 'dot-off'
               }`}

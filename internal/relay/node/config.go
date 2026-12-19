@@ -18,6 +18,7 @@ import (
 
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/relay/wsconn"
+	"sshpanel/internal/store"
 )
 
 // NodeConfig is persisted independently of the master Vault so controlled mode stays online
@@ -53,10 +54,50 @@ func DefaultNodeConfig(mode string) NodeConfig {
 	}
 }
 
+// DefaultSharedConfigPath returns the unified node config path shared by SSHPanel Desktop and sp-node CLI.
+// On Linux when running as root (headless systemd daemon), /etc/sp-node/config.json is used.
+// On desktop/non-root platforms (macOS, Windows, Linux user), <SSHPanel DataDir>/node_agent.json is shared.
+func DefaultSharedConfigPath() string {
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		return "/etc/sp-node/config.json"
+	}
+	if dir, err := store.DefaultDataDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "node_agent.json")
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".config", "sp-node", "config.json")
+	}
+	return "./node_agent.json"
+}
+
+func legacySPNodeConfigPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "sp-node", "config.json")
+}
+
 func LoadConfig(path string, defaultMode string) (NodeConfig, error) {
 	cfg := DefaultNodeConfig(defaultMode)
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// One-time lossless adoption from legacy ~/.config/sp-node/config.json when sharing config with Desktop
+		if leg := legacySPNodeConfigPath(); leg != "" && leg != path {
+			if legRaw, lerr := os.ReadFile(leg); lerr == nil && len(legRaw) > 0 {
+				var legCfg NodeConfig
+				if json.Unmarshal(legRaw, &legCfg) == nil && legCfg.NodeToken != "" {
+					if legCfg.LocalSSHPort <= 0 {
+						legCfg.LocalSSHPort = proto.DefaultSSHPort
+					}
+					if legCfg.Mode == "" {
+						legCfg.Mode = defaultMode
+					}
+					_ = SaveConfig(path, legCfg)
+					return legCfg, nil
+				}
+			}
+		}
 		return cfg, nil
 	}
 	if err != nil {
@@ -67,6 +108,24 @@ func LoadConfig(path string, defaultMode string) (NodeConfig, error) {
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("解析节点配置文件失败: %w", err)
+	}
+	// If target config exists but is unpaired, adopt an already-paired legacy sp-node config if available
+	if cfg.NodeToken == "" {
+		if leg := legacySPNodeConfigPath(); leg != "" && leg != path {
+			if legRaw, lerr := os.ReadFile(leg); lerr == nil && len(legRaw) > 0 {
+				var legCfg NodeConfig
+				if json.Unmarshal(legRaw, &legCfg) == nil && legCfg.NodeToken != "" {
+					if legCfg.LocalSSHPort <= 0 {
+						legCfg.LocalSSHPort = proto.DefaultSSHPort
+					}
+					if legCfg.Mode == "" {
+						legCfg.Mode = defaultMode
+					}
+					_ = SaveConfig(path, legCfg)
+					return legCfg, nil
+				}
+			}
+		}
 	}
 	if cfg.LocalSSHPort <= 0 {
 		cfg.LocalSSHPort = proto.DefaultSSHPort

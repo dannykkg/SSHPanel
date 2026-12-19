@@ -20,18 +20,20 @@ import (
 )
 
 type AgentStatus struct {
-	Running         bool   `json:"running"`
-	State           string `json:"state"` // "stopped" | "connecting" | "connected" | "reconnecting" | "revoked" | "error"
-	NodeID          string `json:"nodeId"`
-	NamespaceID     string `json:"namespaceId"`
-	NodeName        string `json:"nodeName"`
-	RelayEndpoint   string `json:"relayEndpoint"`
-	LocalSSHPort    int    `json:"localSshPort"`
-	LocalSSHReady   bool   `json:"localSshReady"`
-	ActiveStreams   int    `json:"activeStreams"`
-	LastError       string `json:"lastError,omitempty"`
-	ConnectedSince  int64  `json:"connectedSince,omitempty"`
-	OSFamily        string `json:"osFamily"`
+	Running        bool   `json:"running"`
+	State          string `json:"state"` // "stopped" | "connecting" | "connected" | "reconnecting" | "revoked" | "external" | "error"
+	NodeID         string `json:"nodeId"`
+	NamespaceID    string `json:"namespaceId"`
+	NodeName       string `json:"nodeName"`
+	RelayEndpoint  string `json:"relayEndpoint"`
+	LocalSSHPort   int    `json:"localSshPort"`
+	LocalSSHReady  bool   `json:"localSshReady"`
+	ActiveStreams  int    `json:"activeStreams"`
+	LastError      string `json:"lastError,omitempty"`
+	ConnectedSince int64  `json:"connectedSince,omitempty"`
+	ExternalOwner  string `json:"externalOwner,omitempty"`
+	ExternalPID    int    `json:"externalPid,omitempty"`
+	OSFamily       string `json:"osFamily"`
 }
 
 // Agent runs the controlled-node lifecycle (shared identically by SSHPanel Desktop and sp-node CLI).
@@ -39,6 +41,8 @@ type Agent struct {
 	mu            sync.Mutex
 	cfg           NodeConfig
 	dialFunc      wsconn.DialFunc
+	lockPath      string
+	lock          *InstanceLock
 	onStatus      func(AgentStatus)
 	cancel        context.CancelFunc
 	done          chan struct{}
@@ -47,8 +51,13 @@ type Agent struct {
 }
 
 func NewAgent(dialFunc wsconn.DialFunc) *Agent {
+	return NewAgentWithLock(dialFunc, "")
+}
+
+func NewAgentWithLock(dialFunc wsconn.DialFunc, lockPath string) *Agent {
 	return &Agent{
 		dialFunc: dialFunc,
+		lockPath: lockPath,
 		status: AgentStatus{
 			State:        "stopped",
 			LocalSSHPort: proto.DefaultSSHPort,
@@ -67,9 +76,25 @@ func (a *Agent) Status() AgentStatus {
 	a.mu.Lock()
 	st := a.status
 	port := st.LocalSSHPort
+	hasLock := a.lock != nil
+	lockPath := a.lockPath
 	a.mu.Unlock()
 	if port <= 0 {
 		port = proto.DefaultSSHPort
+	}
+	if !hasLock && lockPath != "" {
+		if held, holder := ProbeInstanceLock(lockPath); held {
+			st.Running = true
+			st.State = "external"
+			st.ExternalOwner = holder.Owner
+			st.ExternalPID = holder.PID
+			st.LastError = ""
+		} else if st.State == "external" {
+			st.Running = false
+			st.State = "stopped"
+			st.ExternalOwner = ""
+			st.ExternalPID = 0
+		}
 	}
 	st.LocalSSHReady = ProbeLocalSSH(port)
 	st.ActiveStreams = int(a.activeStreams.Load())
@@ -105,11 +130,37 @@ func (a *Agent) Start(cfg NodeConfig) error {
 
 	a.Stop()
 
+	var instLock *InstanceLock
+	if a.lockPath != "" {
+		lk, holder, lerr := AcquireInstanceLock(a.lockPath, cfg.Mode)
+		if errors.Is(lerr, ErrAlreadyRunning) {
+			a.updateStatus(func(s *AgentStatus) {
+				s.Running = true
+				s.State = "external"
+				s.NodeID = cfg.NodeID
+				s.NamespaceID = cfg.NamespaceID
+				s.NodeName = cfg.NodeName
+				s.RelayEndpoint = cfg.RelayEndpoint
+				s.LocalSSHPort = cfg.LocalSSHPort
+				s.LocalSSHReady = ProbeLocalSSH(cfg.LocalSSHPort)
+				s.ExternalOwner = holder.Owner
+				s.ExternalPID = holder.PID
+				s.LastError = ""
+			})
+			return ErrAlreadyRunning
+		}
+		if lerr != nil {
+			return fmt.Errorf("获取节点单实例锁失败: %w", lerr)
+		}
+		instLock = lk
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
 	a.mu.Lock()
 	a.cfg = cfg
+	a.lock = instLock
 	a.cancel = cancel
 	a.done = done
 	a.status = AgentStatus{
@@ -132,6 +183,14 @@ func (a *Agent) Start(cfg NodeConfig) error {
 
 	go func() {
 		defer close(done)
+		defer func() {
+			a.mu.Lock()
+			if a.lock == instLock && instLock != nil {
+				instLock.Release()
+				a.lock = nil
+			}
+			a.mu.Unlock()
+		}()
 		a.runLoop(ctx, cfg)
 	}()
 	return nil
@@ -141,8 +200,10 @@ func (a *Agent) Stop() {
 	a.mu.Lock()
 	cancel := a.cancel
 	done := a.done
+	lk := a.lock
 	a.cancel = nil
 	a.done = nil
+	a.lock = nil
 	a.mu.Unlock()
 
 	if cancel != nil {
@@ -151,11 +212,16 @@ func (a *Agent) Stop() {
 	if done != nil {
 		<-done
 	}
+	if lk != nil {
+		lk.Release()
+	}
 
 	a.updateStatus(func(s *AgentStatus) {
 		s.Running = false
 		s.State = "stopped"
 		s.ConnectedSince = 0
+		s.ExternalOwner = ""
+		s.ExternalPID = 0
 		s.LastError = ""
 	})
 }

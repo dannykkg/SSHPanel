@@ -30,6 +30,9 @@ export interface HostMeta {
   bookmarks: string[];
   hostKeyPub: string;
   osName: string;
+  osFamily?: 'linux' | 'windows' | 'darwin' | string;
+  shellType?: 'sh' | 'powershell' | 'cmd' | 'wsl' | string;
+  defaultWslDistro?: string;
   nginxDir: string;
 }
 
@@ -42,7 +45,20 @@ export interface HostSecretInput {
 export interface TestConnectResult {
   hostKeyPub: string;
   osName: string;
+  osFamily?: string;
+  shellType?: string;
+  wslDistros?: string[];
   latencyMs: number;
+}
+
+export interface GPUMetric {
+  index: number;
+  name: string;
+  utilPct: number;
+  memUsedMb: number;
+  memTotalMb: number;
+  memPct: number;
+  tempC: number;
 }
 
 export interface HostMetrics {
@@ -56,6 +72,8 @@ export interface HostMetrics {
   diskTotal: string;
   latencyMs: number;
   osName?: string;
+  osFamily?: string;
+  gpus?: GPUMetric[];
   error?: string;
 }
 
@@ -70,6 +88,8 @@ export interface CustomCmds {
   stopCmd: string;
   restartCmd: string;
   logPath: string;
+  execEnv?: '' | 'default' | 'powershell' | 'wsl';
+  wslDistro?: string;
 }
 
 export type ServiceKind =
@@ -122,6 +142,36 @@ export interface FileEntry {
   isSymlink: boolean;
 }
 
+export interface DriveInfo {
+  name: string;
+  path: string;
+  totalGb: number;
+  freeGb: number;
+  usedPct: number;
+}
+
+export interface WSLDistro {
+  name: string;
+  state: string;
+  version: string;
+  isDefault: boolean;
+}
+
+export interface TmuxSession {
+  distro: string;
+  name: string;
+  windows: number;
+  attached: boolean;
+  created: string;
+}
+
+export interface WindowsService {
+  name: string;
+  displayName: string;
+  status: string;
+  startType: string;
+}
+
 export interface FileLogChunk {
   content: string;
   totalLines: number;
@@ -136,7 +186,11 @@ export interface TransferProgress {
   transferred: number;
   total: number;
   pct: number;
+  speedBps?: number;
+  fileIndex?: number;
+  fileTotal?: number;
   done: boolean;
+  canceled?: boolean;
   err?: string;
 }
 
@@ -241,6 +295,7 @@ export interface GitRepoBinding {
   pullStrategy: 'ff-only' | 'rebase' | 'reset';
   linkedService: string;
   postPullCmd: string;
+  wslDistro?: string;
 }
 
 export interface GitCommit {

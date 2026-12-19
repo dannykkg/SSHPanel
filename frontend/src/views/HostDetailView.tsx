@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api, onEvent } from '../api/backend';
 import type {
+  DriveInfo,
   FileEntry,
   FileLogChunk,
   GitCredMeta,
@@ -28,10 +29,12 @@ import { DatabaseTab } from './DatabaseTab';
 import { ContainersTab } from './ContainersTab';
 import { SysToolsTab } from './SysToolsTab';
 import { LocalMonitorTab } from './LocalMonitorTab';
+import { WindowsDevTab } from './WindowsDevTab';
 
 export type HostTab =
   | 'files'
   | 'monitor'
+  | 'windows'
   | 'nginx'
   | 'systemd'
   | 'pm2'
@@ -151,8 +154,14 @@ export const HostDetailView: React.FC<Props> = ({
   const [localLive, setLocalLive] = useState<LocalMonitorSnapshot | null>(null);
   const [localCpuHist, setLocalCpuHist] = useState<number[]>([]);
 
+  const isWindows =
+    !host.isLocal &&
+    (host.osFamily === 'windows' ||
+      (!host.osFamily && (host.osName || '').toLowerCase().includes('windows')));
+
   // Files state
-  const [cwd, setCwd] = useState(initialDir || '/');
+  const [cwd, setCwd] = useState(initialDir || (isWindows ? '/C:/' : '/'));
+  const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
@@ -205,12 +214,30 @@ export const HostDetailView: React.FC<Props> = ({
     setLatencyHist([]);
     setLocalLive(null);
     setLocalCpuHist([]);
-    setCwd(initialDir || '/');
+    setDrives([]);
     setActiveConfPath(initialNginxPath || '');
     setNginxDirInput(host.nginxDir || '/etc/nginx/conf.d');
     setDetectedNginxDirs([]);
     setNginxDoc(null);
     setNginxBanner(null);
+
+    if (initialDir) {
+      setCwd(initialDir);
+    } else if (isWindows) {
+      setCwd('/C:/');
+      api
+        .getInitialDir(host.id)
+        .then((dir) => {
+          if (dir) setCwd(dir);
+        })
+        .catch(() => {});
+      api
+        .listDrives(host.id)
+        .then((list) => setDrives(list || []))
+        .catch(() => {});
+    } else {
+      setCwd('/');
+    }
   }, [host.id]);
 
   useEffect(() => {
@@ -436,7 +463,13 @@ export const HostDetailView: React.FC<Props> = ({
         loadFiles(cwd);
       }
     } catch (err: any) {
-      onToast(`上传失败：${err?.message || err}`);
+      const msg = String(err?.message || err);
+      if (msg.includes('TRANSFER_CANCELED')) {
+        onToast('已取消上传');
+        loadFiles(cwd);
+      } else {
+        onToast(`上传失败：${msg}`);
+      }
     }
   };
 
@@ -479,7 +512,12 @@ export const HostDetailView: React.FC<Props> = ({
       const dst = await api.downloadFileDialog(host.id, remotePath);
       if (dst) onToast(`已保存到 ${dst}`);
     } catch (err: any) {
-      onToast(`下载失败：${err?.message || err}`);
+      const msg = String(err?.message || err);
+      if (msg.includes('TRANSFER_CANCELED')) {
+        onToast('已取消下载');
+      } else {
+        onToast(`下载失败：${msg}`);
+      }
     } finally {
       setDownloading(false);
     }
@@ -502,13 +540,26 @@ export const HostDetailView: React.FC<Props> = ({
         }
       }
     } catch (err: any) {
-      onToast(`下载失败：${err?.message || err}`);
+      const msg = String(err?.message || err);
+      if (msg.includes('TRANSFER_CANCELED')) {
+        onToast('已取消下载');
+      } else {
+        onToast(`下载失败：${msg}`);
+      }
     } finally {
       setDownloading(false);
     }
   };
 
   const handleDeleteFile = (entry: FileEntry) => {
+    const winPath = entry.path.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\');
+    const cmdPreview = isWindows
+      ? entry.isDir
+        ? `Remove-Item -LiteralPath '${winPath}' -Recurse -Force`
+        : `Remove-Item -LiteralPath '${winPath}' -Force`
+      : entry.isDir
+        ? `rm -rf -- '${entry.path}'`
+        : `rm -- '${entry.path}'`;
     onRequestConfirm({
       title: `确认删除${entry.isDir ? '目录' : '文件'}「${entry.name}」？`,
       description: entry.isDir
@@ -517,7 +568,7 @@ export const HostDetailView: React.FC<Props> = ({
       risk: 'danger',
       hostLabel: `${host.name} (${host.host})`,
       targetLabel: entry.path,
-      commandPreview: entry.isDir ? `rm -rf -- '${entry.path}'` : `rm -- '${entry.path}'`,
+      commandPreview: cmdPreview,
       confirmLabel: entry.isDir ? '确认删除目录' : '确认删除文件',
       onConfirm: async () => {
         try {
@@ -656,16 +707,25 @@ export const HostDetailView: React.FC<Props> = ({
         ['git', 'git', '代码仓库'],
         ['systools', 'shield', '系统工具'],
       ]
-    : [
-        ['files', 'folder', '文件'],
-        ['nginx', 'globe', 'Nginx'],
-        ['systemd', 'cog', 'Systemd'],
-        ['pm2', 'zap', 'PM2'],
-        ['git', 'git', '代码仓库'],
-        ['database', 'db', '数据库'],
-        ['containers', 'box', '容器'],
-        ['systools', 'shield', '系统工具'],
-      ];
+    : isWindows
+      ? [
+          ['files', 'folder', '文件'],
+          ['windows', 'cpu', 'WSL / 服务'],
+          ['git', 'git', '代码仓库'],
+          ['containers', 'box', '容器'],
+          ['database', 'db', '数据库'],
+          ['pm2', 'zap', 'PM2'],
+        ]
+      : [
+          ['files', 'folder', '文件'],
+          ['nginx', 'globe', 'Nginx'],
+          ['systemd', 'cog', 'Systemd'],
+          ['pm2', 'zap', 'PM2'],
+          ['git', 'git', '代码仓库'],
+          ['database', 'db', '数据库'],
+          ['containers', 'box', '容器'],
+          ['systools', 'shield', '系统工具'],
+        ];
 
   const filteredUnits = units.filter(
     (u) =>
@@ -745,6 +805,39 @@ export const HostDetailView: React.FC<Props> = ({
               <button onClick={onEditHost} className="btn btn-secondary btn-icon" title="编辑主机">
                 <Icon name="edit" className="w-4 h-4" />
               </button>
+              {isWindows && (
+                <>
+                  <button
+                    onClick={() =>
+                      onOpenExecTerminal(
+                        host.id,
+                        '/',
+                        host.defaultWslDistro ? `wsl.exe -d "${host.defaultWslDistro}"` : 'wsl.exe',
+                        host.defaultWslDistro ? `WSL · ${host.defaultWslDistro}` : 'WSL 2',
+                      )
+                    }
+                    className="btn btn-secondary"
+                    title="直接打开 WSL 2 交互终端（不打断 Windows 桌面）"
+                  >
+                    <Icon name="code" className="w-4 h-4" />
+                    <span>WSL</span>
+                  </button>
+                  <button
+                    onClick={async () => {
+                      try {
+                        await api.openExternalRDP(host.id);
+                        onToast('已拉起外部远程桌面客户端');
+                      } catch (err: any) {
+                        onToast(String(err?.message || err));
+                      }
+                    }}
+                    className="btn btn-secondary btn-icon"
+                    title="外部 RDP 桌面兜底（调用系统 Windows App）"
+                  >
+                    <Icon name="laptop" className="w-4 h-4" />
+                  </button>
+                </>
+              )}
             </>
           )}
           <button
@@ -752,7 +845,7 @@ export const HostDetailView: React.FC<Props> = ({
             className="btn btn-primary"
           >
             <Icon name="terminal" className="w-4 h-4" />
-            <span>{host.isLocal ? '本机终端' : '终端'}</span>
+            <span>{host.isLocal ? '本机终端' : isWindows ? 'PowerShell' : '终端'}</span>
           </button>
         </div>
       </section>
@@ -894,6 +987,37 @@ export const HostDetailView: React.FC<Props> = ({
         );
       })()}
 
+      {/* GPU Metrics Strip (NVIDIA nvidia-smi, Linux + Windows) */}
+      {online && metrics?.gpus && metrics.gpus.length > 0 && (
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {metrics.gpus.map((g) => (
+            <div key={g.index} className="panel p-4 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Icon name="cpu" className="w-4 h-4 text-[#10b981] shrink-0" />
+                  <span className="text-[13px] font-semibold truncate">
+                    GPU {g.index} · {g.name}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5 text-[12px] text-[var(--mut)] shrink-0 num">
+                  <span>算力 {g.utilPct}%</span>
+                  <span>{g.tempC}°C</span>
+                </div>
+              </div>
+              <div className="flex items-baseline justify-between text-[12px]">
+                <span className="text-[var(--mut)]">显存占用</span>
+                <span className="mono num">
+                  {(g.memUsedMb / 1024).toFixed(1)}G / {(g.memTotalMb / 1024).toFixed(1)}G ({g.memPct}%)
+                </span>
+              </div>
+              <div className="bar">
+                <i style={{ width: `${g.memPct}%`, background: g.memPct > 90 ? '#ef4444' : '#10b981' }} />
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
       {/* Underline Tabs */}
       <nav className="tabs">
         {tabs.map(([id, ic, lb]) => (
@@ -912,8 +1036,26 @@ export const HostDetailView: React.FC<Props> = ({
       {activeTab === 'files' && (
         <div className="panel overflow-hidden grid grid-cols-1 md:grid-cols-[200px_1fr]">
           <div className="border-b md:border-b-0 md:border-r hair p-3 bg-[var(--s1)] space-y-0.5">
+            {isWindows && drives.length > 0 && (
+              <div className="mb-3">
+                <div className="px-2 pb-1.5 text-[12px] font-medium text-[var(--mut)]">磁盘分区</div>
+                {drives.map((d) => (
+                  <button
+                    key={d.path}
+                    onClick={() => setCwd(d.path)}
+                    className={`nav ${cwd.startsWith(d.path) || cwd === d.path.replace(/\/$/, '') ? 'on' : ''}`}
+                  >
+                    <Icon name="hardDrive" className="w-3.5 h-3.5" />
+                    <span className="mono text-[12.5px]">{d.name}</span>
+                    {d.totalGb > 0 && (
+                      <span className="ml-auto text-[11px] text-[var(--mut)] num">{d.usedPct}%</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="px-2 pb-2 text-[12px] font-medium text-[var(--mut)]">收藏目录</div>
-            {(host.bookmarks || ['/']).map((b) => (
+            {(host.bookmarks || [isWindows ? '/C:/' : '/']).map((b) => (
               <button
                 key={b}
                 onClick={() => setCwd(b)}
@@ -921,7 +1063,7 @@ export const HostDetailView: React.FC<Props> = ({
               >
                 <Icon name={b === '/' ? 'server' : 'folder'} className="w-3.5 h-3.5" />
                 <span className="mono text-[12.5px] truncate">
-                  {b === '/' ? '根目录' : b.split('/').pop()}
+                  {b === '/' ? (isWindows ? '此电脑' : '根目录') : b.replace(/\/$/, '').split('/').pop() || b}
                 </span>
               </button>
             ))}
@@ -932,10 +1074,11 @@ export const HostDetailView: React.FC<Props> = ({
               <div className="flex items-center min-w-0 overflow-x-auto">
                 <button onClick={() => setCwd('/')} className="btn btn-ghost btn-sm">
                   <Icon name="server" className="w-3.5 h-3.5" />
-                  <span>根目录</span>
+                  <span>{isWindows ? '此电脑' : '根目录'}</span>
                 </button>
                 {crumbs.map((seg, i) => {
-                  const target = '/' + crumbs.slice(0, i + 1).join('/');
+                  const rawTarget = '/' + crumbs.slice(0, i + 1).join('/');
+                  const target = isWindows && i === 0 && /^[A-Za-z]:$/.test(seg) ? rawTarget + '/' : rawTarget;
                   return (
                     <React.Fragment key={target}>
                       <Icon name="chevronRight" className="w-3.5 h-3.5 text-[var(--mut)] opacity-60" />
@@ -1857,6 +2000,15 @@ export const HostDetailView: React.FC<Props> = ({
             setLocalCpuHist((prev) => [...prev.slice(-24), Math.round(snap.cpu.totalPct)]);
           }}
           onRequestConfirm={onRequestConfirm}
+          onToast={onToast}
+        />
+      )}
+
+      {/* TAB: WINDOWS WSL 2 & SERVICES */}
+      {activeTab === 'windows' && isWindows && (
+        <WindowsDevTab
+          host={host}
+          onOpenExecTerminal={onOpenExecTerminal}
           onToast={onToast}
         />
       )}

@@ -17,8 +17,11 @@ export interface RemoteFilePickerProps {
 function parentDirOf(p: string): string {
   const clean = p.replace(/\/+$/, '');
   if (!clean || clean === '/') return '/';
+  if (/^\/[A-Za-z]:$/.test(clean)) return '/';
   const idx = clean.lastIndexOf('/');
-  return idx <= 0 ? '/' : clean.slice(0, idx);
+  if (idx <= 0) return '/';
+  const parent = clean.slice(0, idx);
+  return /^\/[A-Za-z]:$/.test(parent) ? parent + '/' : parent;
 }
 
 export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({

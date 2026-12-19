@@ -56,8 +56,31 @@ func InspectGitRepo(ctx context.Context, pool *sshpool.Pool, binding store.GitRe
 		Clean:    true,
 		Commits:  []GitCommit{},
 	}
-	script := `echo "===BRANCH==="; git rev-parse --abbrev-ref HEAD 2>/dev/null; echo "===BRANCHES==="; git branch --format='%(refname:short)' 2>/dev/null; echo "===REMOTE==="; git remote get-url origin 2>/dev/null; echo "===STATUS==="; git status --porcelain 2>/dev/null; echo "===BEHIND==="; git rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0; echo "===LOG==="; git log -n 5 --pretty=format:'%h%x09%s%x09%cr' 2>/dev/null`
-	out, err := pool.Exec(ctx, binding.HostID, binding.Path, script)
+	var out string
+	var err error
+	if pool.IsWindowsHost(binding.HostID) && binding.WSLDistro == "" {
+		psScript := `Write-Output "===BRANCH==="
+git rev-parse --abbrev-ref HEAD 2>$null
+Write-Output "===BRANCHES==="
+git branch --format="%(refname:short)" 2>$null
+Write-Output "===REMOTE==="
+git remote get-url origin 2>$null
+Write-Output "===STATUS==="
+git status --porcelain 2>$null
+Write-Output "===BEHIND==="
+$b = git rev-list --count "HEAD..@{u}" 2>$null
+if ($b) { Write-Output $b } else { Write-Output "0" }
+Write-Output "===LOG==="
+git log -n 5 --pretty=format:"%h%x09%s%x09%cr" 2>$null`
+		out, err = pool.Exec(ctx, binding.HostID, binding.Path, psScript)
+	} else {
+		script := `echo "===BRANCH==="; git rev-parse --abbrev-ref HEAD 2>/dev/null; echo "===BRANCHES==="; git branch --format='%(refname:short)' 2>/dev/null; echo "===REMOTE==="; git remote get-url origin 2>/dev/null; echo "===STATUS==="; git status --porcelain 2>/dev/null; echo "===BEHIND==="; git rev-list --count 'HEAD..@{u}' 2>/dev/null || echo 0; echo "===LOG==="; git log -n 5 --pretty=format:'%h%x09%s%x09%cr' 2>/dev/null`
+		if pool.IsWindowsHost(binding.HostID) && binding.WSLDistro != "" {
+			out, err = pool.ExecWSL(ctx, binding.HostID, binding.WSLDistro, binding.Path, script)
+		} else {
+			out, err = pool.Exec(ctx, binding.HostID, binding.Path, script)
+		}
+	}
 	if err != nil && out == "" {
 		st.Error = err.Error()
 		return st
@@ -129,8 +152,18 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 	binding.AuthMode = authMode
 	_, _ = st.SaveGitRepo(binding)
 
+	isWinNative := pool.IsWindowsHost(binding.HostID) && binding.WSLDistro == ""
+	isWinWSL := pool.IsWindowsHost(binding.HostID) && binding.WSLDistro != ""
+
 	// Query live origin URL for protocol alignment
-	originRaw, _ := pool.Exec(ctx, binding.HostID, binding.Path, "git remote get-url origin 2>/dev/null")
+	var originRaw string
+	if isWinNative {
+		originRaw, _ = pool.Exec(ctx, binding.HostID, binding.Path, "git remote get-url origin 2>$null")
+	} else if isWinWSL {
+		originRaw, _ = pool.ExecWSL(ctx, binding.HostID, binding.WSLDistro, binding.Path, "git remote get-url origin 2>/dev/null")
+	} else {
+		originRaw, _ = pool.Exec(ctx, binding.HostID, binding.Path, "git remote get-url origin 2>/dev/null")
+	}
 	originURL := strings.TrimSpace(originRaw)
 	if originURL == "" {
 		originURL = binding.Remote
@@ -151,50 +184,65 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 		}
 	}
 
-	checkoutPrefix := fmt.Sprintf("git checkout %s 2>&1 && ", sshpool.ShellQuote(branch))
-	var coreGitAction string
-	switch strategy {
-	case "rebase":
-		coreGitAction = fmt.Sprintf("git %%s pull --rebase origin %s 2>&1", sshpool.ShellQuote(branch))
-	case "reset":
-		coreGitAction = fmt.Sprintf("git %%s fetch origin %s 2>&1 && git reset --hard origin/%s 2>&1", sshpool.ShellQuote(branch), sshpool.ShellQuote(branch))
-	default:
-		coreGitAction = fmt.Sprintf("git %%s pull --ff-only origin %s 2>&1", sshpool.ShellQuote(branch))
-	}
-
 	var pullOut string
 	var pullErr error
 
-	if authMode == "" || authMode == "server_local" {
-		push("使用服务器凭据", "沿用服务器上已配置的 Git 密钥或免密仓库", "ok")
-		cmd := checkoutPrefix + "GIT_TERMINAL_PROMPT=0 " + fmt.Sprintf(coreGitAction, "")
-		pullOut, pullErr = pool.Exec(ctx, binding.HostID, binding.Path, cmd)
+	if isWinNative {
+		pullOut, pullErr = pullGitRepoWindowsPS(ctx, v, pool, binding, branch, strategy, authMode, originURL, push)
 	} else {
-		gitSec, gerr := v.GetGitSecretCopy(authMode)
-		if gerr != nil {
-			push("读取 Vault 凭据失败", gerr.Error(), "error")
-			return steps, gerr
+		checkoutPrefix := fmt.Sprintf("git checkout %s 2>&1 && ", sshpool.ShellQuote(branch))
+		var coreGitAction string
+		switch strategy {
+		case "rebase":
+			coreGitAction = fmt.Sprintf("git %%s pull --rebase origin %s 2>&1", sshpool.ShellQuote(branch))
+		case "reset":
+			coreGitAction = fmt.Sprintf("git %%s fetch origin %s 2>&1 && git reset --hard origin/%s 2>&1", sshpool.ShellQuote(branch), sshpool.ShellQuote(branch))
+		default:
+			coreGitAction = fmt.Sprintf("git %%s pull --ff-only origin %s 2>&1", sshpool.ShellQuote(branch))
 		}
-		defer gitSec.Zero()
 
-		if gitSec.Kind == "ssh_key" {
-			extraCfg := alignURLForSSH(originURL)
-			push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落服务器磁盘", "ok")
-			gitEnv := `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" GIT_TERMINAL_PROMPT=0 `
-			cmd := checkoutPrefix + gitEnv + fmt.Sprintf(coreGitAction, extraCfg)
-			pullOut, pullErr = pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, cmd, gitSec.PrivateKeyPEM, gitSec.Passphrase)
-		} else {
-			extraCfg := alignURLForHTTPS(originURL)
-			user := gitSec.Username
-			if user == "" {
-				user = "x-access-token"
+		execFn := func(cmd string, stdin []byte) (string, error) {
+			if isWinWSL {
+				return pool.ExecWSLWithStdin(ctx, binding.HostID, binding.WSLDistro, binding.Path, cmd, stdin)
 			}
-			push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进 ps 命令行", "ok")
-			helperFlag := fmt.Sprintf(`%s -c credential.helper='!f() { printf "%%s\n" "username=%s" "password=$_SP_TOK"; }; f'`, extraCfg, sanitizeHelperUser(user))
-			cmd := fmt.Sprintf(`IFS= read -r _SP_TOK && export _SP_TOK && %sGIT_TERMINAL_PROMPT=0 %s`, checkoutPrefix, fmt.Sprintf(coreGitAction, helperFlag))
-			stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
-			defer clear(stdinBytes)
-			pullOut, pullErr = pool.ExecWithStdin(ctx, binding.HostID, binding.Path, cmd, stdinBytes)
+			return pool.ExecWithStdin(ctx, binding.HostID, binding.Path, cmd, stdin)
+		}
+
+		if authMode == "" || authMode == "server_local" {
+			push("使用服务器凭据", "沿用服务器上已配置的 Git 密钥或免密仓库", "ok")
+			cmd := checkoutPrefix + "GIT_TERMINAL_PROMPT=0 " + fmt.Sprintf(coreGitAction, "")
+			pullOut, pullErr = execFn(cmd, nil)
+		} else {
+			gitSec, gerr := v.GetGitSecretCopy(authMode)
+			if gerr != nil {
+				push("读取 Vault 凭据失败", gerr.Error(), "error")
+				return steps, gerr
+			}
+			defer gitSec.Zero()
+
+			if gitSec.Kind == "ssh_key" {
+				extraCfg := alignURLForSSH(originURL)
+				push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落服务器磁盘", "ok")
+				gitEnv := `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" GIT_TERMINAL_PROMPT=0 `
+				cmd := checkoutPrefix + gitEnv + fmt.Sprintf(coreGitAction, extraCfg)
+				if isWinWSL {
+					pullOut, pullErr = pool.ExecWSLWithGitAgent(ctx, binding.HostID, binding.WSLDistro, binding.Path, cmd, gitSec.PrivateKeyPEM, gitSec.Passphrase)
+				} else {
+					pullOut, pullErr = pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, cmd, gitSec.PrivateKeyPEM, gitSec.Passphrase)
+				}
+			} else {
+				extraCfg := alignURLForHTTPS(originURL)
+				user := gitSec.Username
+				if user == "" {
+					user = "x-access-token"
+				}
+				push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进 ps 命令行", "ok")
+				helperFlag := fmt.Sprintf(`%s -c credential.helper='!f() { printf "%%s\n" "username=%s" "password=$_SP_TOK"; }; f'`, extraCfg, sanitizeHelperUser(user))
+				cmd := fmt.Sprintf(`IFS= read -r _SP_TOK && export _SP_TOK && %sGIT_TERMINAL_PROMPT=0 %s`, checkoutPrefix, fmt.Sprintf(coreGitAction, helperFlag))
+				stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
+				defer clear(stdinBytes)
+				pullOut, pullErr = execFn(cmd, stdinBytes)
+			}
 		}
 	}
 
@@ -209,7 +257,13 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 	push("代码同步完成", briefOut+"（临时鉴权通道已关闭）", "ok")
 
 	if opts.WithRestart && strings.TrimSpace(binding.PostPullCmd) != "" {
-		rOut, rErr := pool.Exec(ctx, binding.HostID, binding.Path, binding.PostPullCmd+" 2>&1")
+		var rOut string
+		var rErr error
+		if isWinWSL {
+			rOut, rErr = pool.ExecWSL(ctx, binding.HostID, binding.WSLDistro, binding.Path, binding.PostPullCmd+" 2>&1")
+		} else {
+			rOut, rErr = pool.Exec(ctx, binding.HostID, binding.Path, binding.PostPullCmd+" 2>&1")
+		}
 		if rErr != nil {
 			push("重启关联服务失败", strings.TrimSpace(rOut+"\n"+rErr.Error()), "error")
 			return steps, rErr
@@ -218,6 +272,66 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 	}
 
 	return steps, nil
+}
+
+func pullGitRepoWindowsPS(
+	ctx context.Context,
+	v *vault.Vault,
+	pool *sshpool.Pool,
+	binding store.GitRepoBinding,
+	branch, strategy, authMode, originURL string,
+	push func(title, detail, status string),
+) (string, error) {
+	qBranch := sshpool.PSQuote(branch)
+	buildAction := func(extraArgs string) string {
+		var b strings.Builder
+		b.WriteString("$env:GIT_TERMINAL_PROMPT = '0'\n")
+		fmt.Fprintf(&b, "git checkout %s 2>&1\n", qBranch)
+		b.WriteString("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n")
+		switch strategy {
+		case "rebase":
+			fmt.Fprintf(&b, "git %s pull --rebase origin %s 2>&1\n", extraArgs, qBranch)
+		case "reset":
+			fmt.Fprintf(&b, "git %s fetch origin %s 2>&1\n", extraArgs, qBranch)
+			b.WriteString("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n")
+			fmt.Fprintf(&b, "git reset --hard origin/%s 2>&1\n", qBranch)
+		default:
+			fmt.Fprintf(&b, "git %s pull --ff-only origin %s 2>&1\n", extraArgs, qBranch)
+		}
+		b.WriteString("exit $LASTEXITCODE\n")
+		return b.String()
+	}
+
+	if authMode == "" || authMode == "server_local" {
+		push("使用服务器凭据", "沿用 Windows 主机上已配置的 Git 凭据管理器或本地密钥", "ok")
+		return pool.Exec(ctx, binding.HostID, binding.Path, buildAction(""))
+	}
+
+	gitSec, gerr := v.GetGitSecretCopy(authMode)
+	if gerr != nil {
+		push("读取 Vault 凭据失败", gerr.Error(), "error")
+		return "", gerr
+	}
+	defer gitSec.Zero()
+
+	if gitSec.Kind == "ssh_key" {
+		extraCfg := alignURLForSSH(originURL)
+		push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落 Windows 磁盘", "ok")
+		ps := "$env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'\n" + buildAction(extraCfg)
+		return pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, ps, gitSec.PrivateKeyPEM, gitSec.Passphrase)
+	}
+
+	extraCfg := alignURLForHTTPS(originURL)
+	user := gitSec.Username
+	if user == "" {
+		user = "x-access-token"
+	}
+	push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进命令行", "ok")
+	helper := fmt.Sprintf(`%s -c "credential.helper=!f() { printf '%%s\n' 'username=%s' \"password=\$_SP_TOK\"; }; f"`, extraCfg, sanitizeHelperUser(user))
+	ps := "$env:_SP_TOK = [Console]::In.ReadLine()\n" + buildAction(helper)
+	stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
+	defer clear(stdinBytes)
+	return pool.ExecWithStdin(ctx, binding.HostID, binding.Path, ps, stdinBytes)
 }
 
 // alignURLForSSH rewrites https://host/org/repo -> git@host:org/repo for a single git invocation.

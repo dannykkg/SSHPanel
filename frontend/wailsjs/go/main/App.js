@@ -14,6 +14,10 @@ export function BindGitRepo(arg1) {
   return window['go']['main']['App']['BindGitRepo'](arg1);
 }
 
+export function CancelTransfer(arg1) {
+  return window['go']['main']['App']['CancelTransfer'](arg1);
+}
+
 export function ChangeMasterPassword(arg1, arg2) {
   return window['go']['main']['App']['ChangeMasterPassword'](arg1, arg2);
 }
@@ -56,6 +60,10 @@ export function ControlSupervisorProc(arg1, arg2, arg3) {
 
 export function ControlSystemd(arg1, arg2, arg3) {
   return window['go']['main']['App']['ControlSystemd'](arg1, arg2, arg3);
+}
+
+export function ControlWindowsService(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ControlWindowsService'](arg1, arg2, arg3);
 }
 
 export function DeleteComposeProjectMeta(arg1) {
@@ -138,6 +146,10 @@ export function GetFirewallStatus(arg1) {
   return window['go']['main']['App']['GetFirewallStatus'](arg1);
 }
 
+export function GetInitialDir(arg1) {
+  return window['go']['main']['App']['GetInitialDir'](arg1);
+}
+
 export function GetLocalMonitorSnapshot(arg1) {
   return window['go']['main']['App']['GetLocalMonitorSnapshot'](arg1);
 }
@@ -160,6 +172,10 @@ export function GetSystemdUnitBlocks(arg1, arg2) {
 
 export function GetVaultState() {
   return window['go']['main']['App']['GetVaultState']();
+}
+
+export function GetWindowsSetupScript() {
+  return window['go']['main']['App']['GetWindowsSetupScript']();
 }
 
 export function InitVault(arg1) {
@@ -222,6 +238,10 @@ export function ListDockerImages(arg1) {
   return window['go']['main']['App']['ListDockerImages'](arg1);
 }
 
+export function ListDrives(arg1) {
+  return window['go']['main']['App']['ListDrives'](arg1);
+}
+
 export function ListGitCreds() {
   return window['go']['main']['App']['ListGitCreds']();
 }
@@ -260,6 +280,18 @@ export function ListSupervisorProcs(arg1) {
 
 export function ListSystemd(arg1) {
   return window['go']['main']['App']['ListSystemd'](arg1);
+}
+
+export function ListWSLDistros(arg1) {
+  return window['go']['main']['App']['ListWSLDistros'](arg1);
+}
+
+export function ListWSLTmuxSessions(arg1, arg2) {
+  return window['go']['main']['App']['ListWSLTmuxSessions'](arg1, arg2);
+}
+
+export function ListWindowsServices(arg1) {
+  return window['go']['main']['App']['ListWindowsServices'](arg1);
 }
 
 export function ListWorkbench() {
@@ -336,6 +368,10 @@ export function MysqlQueryTableRows(arg1, arg2, arg3, arg4, arg5, arg6, arg7, ar
 
 export function MysqlTableSchema(arg1, arg2, arg3) {
   return window['go']['main']['App']['MysqlTableSchema'](arg1, arg2, arg3);
+}
+
+export function OpenExternalRDP(arg1) {
+  return window['go']['main']['App']['OpenExternalRDP'](arg1);
 }
 
 export function OpenExternalURL(arg1) {

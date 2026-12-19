@@ -49,6 +49,8 @@ type App struct {
 	refreshPending   atomic.Bool
 	skipConfirmMu    sync.Mutex
 	skipConfirmUntil map[string]time.Time
+	transfersMu      sync.Mutex
+	transfers        map[string]context.CancelFunc
 }
 
 func NewApp() *App {
@@ -73,6 +75,7 @@ func (a *App) startup(ctx context.Context) {
 	a.localMon = localmon.NewCollector()
 
 	v.OnLock(func(reason string) {
+		a.cancelAllTransfers()
 		st.ClearSensitiveInMemory()
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "vault:locked", reason)
@@ -111,6 +114,7 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	a.cancelAllTransfers()
 	if a.agentSrv != nil {
 		a.agentSrv.Stop()
 	}
@@ -560,7 +564,13 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		if strings.TrimSpace(cmd) == "" {
 			return "", errors.New("对应命令为空")
 		}
-		out, err := a.pool.Exec(ctx, item.HostID, item.Workdir, cmd+" 2>&1")
+		var out string
+		var err error
+		if a.pool.IsWindowsHost(item.HostID) && item.CustomCmds.ExecEnv == "wsl" {
+			out, err = a.pool.ExecWSL(ctx, item.HostID, item.CustomCmds.WSLDistro, item.Workdir, cmd+" 2>&1")
+		} else {
+			out, err = a.pool.Exec(ctx, item.HostID, item.Workdir, cmd+" 2>&1")
+		}
 		if err == nil && action == "stop" {
 			a.markSkipConfirm(item.ID)
 		}
@@ -579,6 +589,9 @@ func (a *App) RunWorkbenchQuickAction(itemID, actionID string) (string, error) {
 				if qa.ID == actionID {
 					ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
 					defer cancel()
+					if a.pool.IsWindowsHost(w.HostID) && w.CustomCmds != nil && w.CustomCmds.ExecEnv == "wsl" {
+						return a.pool.ExecWSL(ctx, w.HostID, w.CustomCmds.WSLDistro, w.Workdir, qa.Cmd+" 2>&1")
+					}
 					return a.pool.Exec(ctx, w.HostID, w.Workdir, qa.Cmd+" 2>&1")
 				}
 			}
@@ -644,6 +657,51 @@ func defaultDownloadDir() string {
 	return home
 }
 
+func (a *App) registerTransfer(taskID string) (context.Context, func()) {
+	base := a.ctx
+	if base == nil {
+		base = context.Background()
+	}
+	txCtx, cancel := context.WithCancel(base)
+	a.transfersMu.Lock()
+	if a.transfers == nil {
+		a.transfers = make(map[string]context.CancelFunc)
+	}
+	a.transfers[taskID] = cancel
+	a.transfersMu.Unlock()
+	return txCtx, func() {
+		cancel()
+		a.transfersMu.Lock()
+		delete(a.transfers, taskID)
+		a.transfersMu.Unlock()
+	}
+}
+
+func (a *App) cancelAllTransfers() {
+	a.transfersMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.transfers))
+	for id, fn := range a.transfers {
+		cancels = append(cancels, fn)
+		delete(a.transfers, id)
+	}
+	a.transfersMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+// CancelTransfer cancels an active SFTP upload or download by taskId.
+func (a *App) CancelTransfer(taskID string) bool {
+	a.transfersMu.Lock()
+	cancel, ok := a.transfers[taskID]
+	a.transfersMu.Unlock()
+	if ok && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
 func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return 0, err
@@ -657,15 +715,69 @@ func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 	if err != nil || len(files) == 0 {
 		return 0, err
 	}
-	for _, localPath := range files {
-		taskID := store.NewID("up")
-		if err := a.pool.UploadFile(a.ctx, hostID, taskID, localPath, remoteDir, func(p sshpool.TransferProgress) {
+	taskID := store.NewID("up")
+	txCtx, cleanup := a.registerTransfer(taskID)
+	defer cleanup()
+
+	totalFiles := len(files)
+	lastName := filepath.Base(files[0])
+	wailsRuntime.EventsEmit(a.ctx, "sftp:progress", sshpool.TransferProgress{
+		TaskID:    taskID,
+		Filename:  lastName,
+		Direction: "upload",
+		FileIndex: 1,
+		FileTotal: totalFiles,
+		Pct:       0,
+		Done:      false,
+	})
+
+	for idx, localPath := range files {
+		lastName = filepath.Base(localPath)
+		err := a.pool.UploadFile(txCtx, hostID, taskID, localPath, remoteDir, func(p sshpool.TransferProgress) {
+			p.FileIndex = idx + 1
+			p.FileTotal = totalFiles
+			if totalFiles > 1 {
+				p.Done = false
+				p.Err = ""
+				p.Canceled = false
+			}
 			wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
-		}); err != nil {
-			return 0, err
+		})
+		if err != nil {
+			if totalFiles > 1 {
+				tp := sshpool.TransferProgress{
+					TaskID:    taskID,
+					Filename:  lastName,
+					Direction: "upload",
+					FileIndex: idx + 1,
+					FileTotal: totalFiles,
+					Done:      true,
+				}
+				if errors.Is(err, context.Canceled) {
+					tp.Canceled = true
+				} else {
+					tp.Err = err.Error()
+				}
+				wailsRuntime.EventsEmit(a.ctx, "sftp:progress", tp)
+			}
+			if errors.Is(err, context.Canceled) {
+				return idx, errors.New("TRANSFER_CANCELED")
+			}
+			return idx, err
 		}
 	}
-	return len(files), nil
+	if totalFiles > 1 {
+		wailsRuntime.EventsEmit(a.ctx, "sftp:progress", sshpool.TransferProgress{
+			TaskID:    taskID,
+			Filename:  lastName,
+			Direction: "upload",
+			FileIndex: totalFiles,
+			FileTotal: totalFiles,
+			Pct:       100,
+			Done:      true,
+		})
+	}
+	return totalFiles, nil
 }
 
 func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
@@ -673,19 +785,34 @@ func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
 		return "", err
 	}
 	sanitizeMacWindowAppearance()
+	baseName := path.Base(strings.TrimSuffix(strings.ReplaceAll(remotePath, `\`, "/"), "/"))
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
 		Title:                "保存远程文件到本地",
 		DefaultDirectory:     defaultDownloadDir(),
-		DefaultFilename:      path.Base(remotePath),
+		DefaultFilename:      baseName,
 		CanCreateDirectories: true,
 	})
 	if err != nil || localPath == "" {
 		return "", err
 	}
 	taskID := store.NewID("dl")
-	if err := a.pool.DownloadFile(a.ctx, hostID, taskID, remotePath, localPath, func(p sshpool.TransferProgress) {
+	txCtx, cleanup := a.registerTransfer(taskID)
+	defer cleanup()
+
+	wailsRuntime.EventsEmit(a.ctx, "sftp:progress", sshpool.TransferProgress{
+		TaskID:    taskID,
+		Filename:  baseName,
+		Direction: "download",
+		Pct:       0,
+		Done:      false,
+	})
+
+	if err := a.pool.DownloadFile(txCtx, hostID, taskID, remotePath, localPath, func(p sshpool.TransferProgress) {
 		wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
 	}); err != nil {
+		if errors.Is(err, context.Canceled) {
+			return "", errors.New("TRANSFER_CANCELED")
+		}
 		return "", err
 	}
 	return localPath, nil
@@ -700,8 +827,10 @@ func (a *App) DownloadPathsDialog(hostID string, remotePaths []string) (sshpool.
 	}
 	sanitizeMacWindowAppearance()
 	title := fmt.Sprintf("选择保存 %d 项的目标文件夹", len(remotePaths))
+	displayName := fmt.Sprintf("%d 项", len(remotePaths))
 	if len(remotePaths) == 1 {
-		title = "选择保存 " + path.Base(path.Clean(remotePaths[0])) + " 的目标文件夹"
+		displayName = path.Base(strings.TrimSuffix(strings.ReplaceAll(remotePaths[0], `\`, "/"), "/"))
+		title = "选择保存 " + displayName + " 的目标文件夹"
 	}
 	localDir, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
 		Title:                title,
@@ -712,9 +841,27 @@ func (a *App) DownloadPathsDialog(hostID string, remotePaths []string) (sshpool.
 		return sshpool.DownloadBatchResult{}, err
 	}
 	taskID := store.NewID("dlb")
-	return a.pool.DownloadPaths(a.ctx, hostID, taskID, remotePaths, localDir, func(p sshpool.TransferProgress) {
+	txCtx, cleanup := a.registerTransfer(taskID)
+	defer cleanup()
+
+	wailsRuntime.EventsEmit(a.ctx, "sftp:progress", sshpool.TransferProgress{
+		TaskID:    taskID,
+		Filename:  displayName,
+		Direction: "download",
+		Pct:       0,
+		Done:      false,
+	})
+
+	res, derr := a.pool.DownloadPaths(txCtx, hostID, taskID, remotePaths, localDir, func(p sshpool.TransferProgress) {
 		wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
 	})
+	if derr != nil {
+		if errors.Is(derr, context.Canceled) {
+			return res, errors.New("TRANSFER_CANCELED")
+		}
+		return res, derr
+	}
+	return res, nil
 }
 
 // --- Systemd / PM2 / Nginx / Git / Discover ---

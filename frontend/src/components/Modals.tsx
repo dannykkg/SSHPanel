@@ -76,6 +76,16 @@ export const HostModal: React.FC<{
   const [nginxDir, setNginxDir] = useState(editHost?.nginxDir || '/etc/nginx/conf.d');
   const [hostKeyPub, setHostKeyPub] = useState(editHost?.hostKeyPub || '');
   const [osName, setOsName] = useState(editHost?.osName || '');
+  const [osFamily, setOsFamily] = useState<'linux' | 'windows'>(
+    editHost?.osFamily === 'windows' ||
+      (!editHost?.osFamily && (editHost?.osName || '').toLowerCase().includes('windows'))
+      ? 'windows'
+      : 'linux',
+  );
+  const [shellType, setShellType] = useState(editHost?.shellType || '');
+  const [defaultWslDistro, setDefaultWslDistro] = useState(editHost?.defaultWslDistro || '');
+  const [showWinGuide, setShowWinGuide] = useState(false);
+  const [winScript, setWinScript] = useState('');
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testBanner, setTestBanner] = useState<{ ok: boolean; msg: string } | null>(null);
@@ -86,16 +96,38 @@ export const HostModal: React.FC<{
     name: name.trim() || alias.trim(),
     host: host.trim(),
     port: Number(port) || 22,
-    username: username.trim() || 'root',
+    username: username.trim() || (osFamily === 'windows' ? 'Administrator' : 'root'),
     authType,
     bypassTun,
     allowAgent,
     hue,
-    bookmarks: editHost?.bookmarks || ['/', '/etc/nginx', '/var/www', '/opt'],
+    bookmarks:
+      editHost?.bookmarks ||
+      (osFamily === 'windows' ? ['/C:/Users', '/C:/'] : ['/', '/etc/nginx', '/var/www', '/opt']),
     hostKeyPub,
     osName,
-    nginxDir: nginxDir.trim() || '/etc/nginx/conf.d',
+    osFamily,
+    shellType: shellType || (osFamily === 'windows' ? 'powershell' : 'sh'),
+    defaultWslDistro: defaultWslDistro.trim(),
+    nginxDir: osFamily === 'windows' ? '' : nginxDir.trim() || '/etc/nginx/conf.d',
   });
+
+  const handleSelectOSFamily = (next: 'linux' | 'windows') => {
+    setOsFamily(next);
+    if (!editHost) {
+      if (next === 'windows' && username === 'root') {
+        setUsername('Administrator');
+      } else if (next === 'linux' && username === 'Administrator') {
+        setUsername('root');
+      }
+    }
+    if (next === 'windows' && !winScript) {
+      api
+        .getWindowsSetupScript()
+        .then((s) => setWinScript(s || ''))
+        .catch(() => {});
+    }
+  };
 
   const handleTest = async () => {
     setTesting(true);
@@ -108,9 +140,22 @@ export const HostModal: React.FC<{
       });
       setHostKeyPub(res.hostKeyPub);
       setOsName(res.osName);
+      if (res.osFamily === 'windows') {
+        setOsFamily('windows');
+      } else if (res.osFamily === 'linux' || res.osFamily === 'darwin') {
+        setOsFamily('linux');
+      }
+      if (res.shellType) {
+        setShellType(res.shellType);
+      }
+      if (res.wslDistros && res.wslDistros.length > 0 && !defaultWslDistro) {
+        setDefaultWslDistro(res.wslDistros[0]);
+      }
+      const wslHint =
+        res.wslDistros && res.wslDistros.length > 0 ? ` · WSL: ${res.wslDistros.join(', ')}` : '';
       setTestBanner({
         ok: true,
-        msg: `连接成功 · ${res.osName} · 延迟 ${res.latencyMs} ms（已获取主机公钥指纹）`,
+        msg: `连接成功 · ${res.osName}${wslHint} · 延迟 ${res.latencyMs} ms（已获取主机公钥指纹）`,
       });
     } catch (err: any) {
       setTestBanner({ ok: false, msg: String(err?.message || err) });
@@ -172,6 +217,28 @@ export const HostModal: React.FC<{
           </div>
         }
       >
+        <div>
+          <label className="label">目标系统</label>
+          <div className="seg">
+            <button
+              type="button"
+              className={osFamily === 'linux' ? 'on' : ''}
+              onClick={() => handleSelectOSFamily('linux')}
+            >
+              <Icon name="server" className="w-3.5 h-3.5" />
+              Linux / Unix
+            </button>
+            <button
+              type="button"
+              className={osFamily === 'windows' ? 'on' : ''}
+              onClick={() => handleSelectOSFamily('windows')}
+            >
+              <Icon name="laptop" className="w-3.5 h-3.5" />
+              Windows（原生 SSH / WSL 2）
+            </button>
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="label">名称</label>
@@ -180,7 +247,7 @@ export const HostModal: React.FC<{
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="阿里云 · 杭州主力机"
+              placeholder={osFamily === 'windows' ? 'Windows 工作站 · RTX 4090' : '阿里云 · 杭州主力机'}
             />
           </div>
           <div>
@@ -334,15 +401,75 @@ export const HostModal: React.FC<{
           </label>
         </div>
 
-        <div>
-          <label className="label">Nginx 配置目录（可选）</label>
-          <input
-            className="field mono"
-            value={nginxDir}
-            onChange={(e) => setNginxDir(e.target.value)}
-            placeholder="/etc/nginx/conf.d"
-          />
-        </div>
+        {osFamily === 'windows' ? (
+          <div className="space-y-3">
+            <div>
+              <label className="label">默认 WSL 2 发行版（可选，测试连接可自动识别）</label>
+              <input
+                className="field mono"
+                value={defaultWslDistro}
+                onChange={(e) => setDefaultWslDistro(e.target.value)}
+                placeholder="例如 Ubuntu-24.04（留空使用系统默认 WSL）"
+              />
+            </div>
+            <div className="rounded-xl border hair bg-[var(--s1)] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium">Windows 端 OpenSSH 一键配置脚本</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      let script = winScript;
+                      if (!script) {
+                        script = await api.getWindowsSetupScript().catch(() => '');
+                        setWinScript(script);
+                      }
+                      if (script) {
+                        await navigator.clipboard.writeText(script);
+                        onToast('已复制 Windows PowerShell 初始化脚本');
+                      }
+                    }}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <Icon name="copy" className="w-3.5 h-3.5" />
+                    <span>复制脚本</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!winScript) {
+                        const s = await api.getWindowsSetupScript().catch(() => '');
+                        setWinScript(s);
+                      }
+                      setShowWinGuide((v) => !v);
+                    }}
+                    className="btn btn-ghost btn-sm"
+                  >
+                    {showWinGuide ? '收起' : '查看'}
+                  </button>
+                </div>
+              </div>
+              <div className="text-[11.5px] text-[var(--mut)] mt-1">
+                在目标 Windows 上以管理员 PowerShell 运行：自动开启 OpenSSH Server、设 PowerShell 为默认 Shell、放行 22 端口、关闭休眠与配置 WSL 2 保活。
+              </div>
+              {showWinGuide && winScript && (
+                <pre className="mt-2.5 p-2.5 rounded-lg bg-[var(--s2)] text-[11.5px] mono overflow-x-auto max-h-48 scroll whitespace-pre">
+                  {winScript}
+                </pre>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div>
+            <label className="label">Nginx 配置目录（可选）</label>
+            <input
+              className="field mono"
+              value={nginxDir}
+              onChange={(e) => setNginxDir(e.target.value)}
+              placeholder="/etc/nginx/conf.d"
+            />
+          </div>
+        )}
 
         {testBanner && (
           <div
@@ -1114,6 +1241,7 @@ export const BindGitRepoModal: React.FC<{
   const [authMode, setAuthMode] = useState(creds[0]?.id || 'server_local');
   const [linkedService, setLinkedService] = useState('');
   const [postPullCmd, setPostPullCmd] = useState('');
+  const [wslDistro, setWslDistro] = useState('');
   const [browseOpen, setBrowseOpen] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1129,6 +1257,7 @@ export const BindGitRepoModal: React.FC<{
       pullStrategy: 'ff-only',
       linkedService: linkedService.trim(),
       postPullCmd: postPullCmd.trim(),
+      wslDistro: wslDistro.trim() || undefined,
     });
     onSaved(saved);
   };
@@ -1215,6 +1344,15 @@ export const BindGitRepoModal: React.FC<{
               placeholder="npm run build && pm2 reload blog-api"
             />
           </div>
+        </div>
+        <div>
+          <label className="label">WSL 2 发行版（仅 Windows 宿主机操作 WSL 内部仓库时填写）</label>
+          <input
+            className="field mono"
+            value={wslDistro}
+            onChange={(e) => setWslDistro(e.target.value)}
+            placeholder="留空则在宿主机直接执行；例如 Ubuntu-24.04"
+          />
         </div>
         {browseOpen && (
           <RemoteFilePickerModal
@@ -1335,6 +1473,10 @@ export const WorkbenchEditModal: React.FC<{
   const [restartCmd, setRestartCmd] = useState(item.customCmds?.restartCmd || '');
   const [statusCmd, setStatusCmd] = useState(item.customCmds?.statusCmd || '');
   const [logPath, setLogPath] = useState(item.customCmds?.logPath || '');
+  const [execEnv, setExecEnv] = useState<'' | 'default' | 'powershell' | 'wsl'>(
+    item.customCmds?.execEnv || '',
+  );
+  const [wslDistro, setWslDistro] = useState(item.customCmds?.wslDistro || '');
   const [actions, setActions] = useState<QuickAction[]>(item.quickActions || []);
   const [newLabel, setNewLabel] = useState('');
   const [newCmd, setNewCmd] = useState('');
@@ -1377,6 +1519,8 @@ export const WorkbenchEditModal: React.FC<{
                 restartCmd: restartCmd.trim(),
                 statusCmd: statusCmd.trim(),
                 logPath: logPath.trim(),
+                execEnv: execEnv || undefined,
+                wslDistro: execEnv === 'wsl' ? wslDistro.trim() || undefined : undefined,
               },
             }
           : {}),
@@ -1499,6 +1643,31 @@ export const WorkbenchEditModal: React.FC<{
           <div className="space-y-2.5 pt-2 border-t hair">
             <div className="text-[12px] font-medium text-[var(--mut)]">
               自定义启停与日志命令（填写重启命令后，改配置支持一键重启）
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="label">执行环境（Windows 主机可选 WSL 2）</label>
+                <select
+                  className="field"
+                  value={execEnv}
+                  onChange={(e) => setExecEnv(e.target.value as '' | 'default' | 'powershell' | 'wsl')}
+                >
+                  <option value="">默认（Linux sh / Windows PowerShell）</option>
+                  <option value="powershell">Windows PowerShell</option>
+                  <option value="wsl">WSL 2 Linux 环境</option>
+                </select>
+              </div>
+              {execEnv === 'wsl' && (
+                <div>
+                  <label className="label">WSL 发行版（留空使用默认）</label>
+                  <input
+                    className="field mono"
+                    value={wslDistro}
+                    onChange={(e) => setWslDistro(e.target.value)}
+                    placeholder="Ubuntu-24.04"
+                  />
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>

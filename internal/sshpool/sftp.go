@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,14 +46,22 @@ var (
 )
 
 type FileEntry struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	IsDir      bool   `json:"isDir"`
-	Size       int64  `json:"size"`
-	SizeHuman  string `json:"sizeHuman"`
-	Modified   string `json:"modified"`
-	Perms      string `json:"perms"`
-	IsSymlink  bool   `json:"isSymlink"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	IsDir     bool   `json:"isDir"`
+	Size      int64  `json:"size"`
+	SizeHuman string `json:"sizeHuman"`
+	Modified  string `json:"modified"`
+	Perms     string `json:"perms"`
+	IsSymlink bool   `json:"isSymlink"`
+}
+
+type DriveInfo struct {
+	Name    string  `json:"name"`    // e.g. "C:"
+	Path    string  `json:"path"`    // e.g. "/C:/"
+	TotalGB float64 `json:"totalGb"`
+	FreeGB  float64 `json:"freeGb"`
+	UsedPct int     `json:"usedPct"`
 }
 
 type TransferProgress struct {
@@ -62,7 +71,11 @@ type TransferProgress struct {
 	Transferred int64  `json:"transferred"`
 	Total       int64  `json:"total"`
 	Pct         int    `json:"pct"`
+	SpeedBps    int64  `json:"speedBps,omitempty"`
+	FileIndex   int    `json:"fileIndex,omitempty"`
+	FileTotal   int    `json:"fileTotal,omitempty"`
 	Done        bool   `json:"done"`
+	Canceled    bool   `json:"canceled,omitempty"`
 	Err         string `json:"err,omitempty"`
 }
 
@@ -103,6 +116,92 @@ func (p *Pool) getSFTP(ctx context.Context, hostID string) (*sftp.Client, error)
 	return sc, nil
 }
 
+// GetInitialDir returns the sensible starting directory for hostID (home dir on Windows, "/" on Linux).
+func (p *Pool) GetInitialDir(ctx context.Context, hostID string) (string, error) {
+	if p.IsLocalHost(hostID) {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "/", nil
+		}
+		return home, nil
+	}
+	osFamily := p.HostOSFamily(hostID)
+	if osFamily != "windows" {
+		return "/", nil
+	}
+	sc, err := p.getSFTP(ctx, hostID)
+	if err != nil {
+		return "/C:/", err
+	}
+	wd, err := sc.Getwd()
+	if err != nil || strings.TrimSpace(wd) == "" {
+		return "/C:/", nil
+	}
+	norm := NormalizeSFTPPath("windows", wd)
+	if norm == "/" {
+		return "/C:/", nil
+	}
+	return norm, nil
+}
+
+// ListDrives enumerates mounted filesystem drives on a Windows remote host.
+func (p *Pool) ListDrives(ctx context.Context, hostID string) ([]DriveInfo, error) {
+	if !p.IsWindowsHost(hostID) {
+		return []DriveInfo{}, nil
+	}
+	ps := `Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { $_.Name.Length -eq 1 } | ForEach-Object {
+  $used = if ($null -ne $_.Used) { [double]$_.Used } else { 0 }
+  $free = if ($null -ne $_.Free) { [double]$_.Free } else { 0 }
+  $tot = $used + $free
+  if ($tot -gt 0 -or $_.Name -eq 'C') {
+    Write-Output ("$($_.Name.ToUpper()):` + "`t" + `$([math]::Round($tot/1GB,1))` + "`t" + `$([math]::Round($free/1GB,1))")
+  }
+}`
+	out, err := p.Exec(ctx, hostID, "", ps)
+	if err != nil && strings.TrimSpace(out) == "" {
+		return nil, err
+	}
+	return parseWindowsDrivesOutput(out), nil
+}
+
+func parseWindowsDrivesOutput(out string) []DriveInfo {
+	var drives []DriveInfo
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		if len(parts) < 3 {
+			continue
+		}
+		name := strings.TrimSpace(parts[0])
+		if len(name) != 2 || name[1] != ':' {
+			continue
+		}
+		tot, _ := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+		free, _ := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64)
+		pct := 0
+		if tot > 0 {
+			pct = int(((tot - free) * 100) / tot)
+			if pct < 0 {
+				pct = 0
+			} else if pct > 100 {
+				pct = 100
+			}
+		}
+		drives = append(drives, DriveInfo{
+			Name:    strings.ToUpper(name),
+			Path:    "/" + strings.ToUpper(name) + "/",
+			TotalGB: tot,
+			FreeGB:  free,
+			UsedPct: pct,
+		})
+	}
+	sort.Slice(drives, func(i, j int) bool { return drives[i].Name < drives[j].Name })
+	return drives
+}
+
 func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry, error) {
 	p.vault.TouchActivity()
 	if p.IsLocalHost(hostID) {
@@ -111,9 +210,33 @@ func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry
 		}
 		return listLocalDir(dirPath)
 	}
-	if dirPath == "" {
-		dirPath = "/"
+	osFamily := p.HostOSFamily(hostID)
+	dirPath = NormalizeSFTPPath(osFamily, dirPath)
+
+	// Virtual root on Windows displays mounted drives (C:, D:, ...)
+	if osFamily == "windows" && dirPath == "/" {
+		drives, derr := p.ListDrives(ctx, hostID)
+		if derr == nil && len(drives) > 0 {
+			entries := make([]FileEntry, 0, len(drives))
+			for _, d := range drives {
+				sizeLabel := "磁盘"
+				if d.TotalGB > 0 {
+					sizeLabel = fmt.Sprintf("%.0f GB (余 %.0f GB)", d.TotalGB, d.FreeGB)
+				}
+				entries = append(entries, FileEntry{
+					Name:      d.Name,
+					Path:      d.Path,
+					IsDir:     true,
+					SizeHuman: sizeLabel,
+					Modified:  "—",
+					Perms:     "drive",
+				})
+			}
+			return entries, nil
+		}
+		dirPath = "/C:/"
 	}
+
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return nil, err
@@ -124,7 +247,7 @@ func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry
 	}
 	entries := make([]FileEntry, 0, len(infos))
 	for _, info := range infos {
-		full := path.Join(dirPath, info.Name())
+		full := JoinSFTPPath(osFamily, dirPath, info.Name())
 		isSymlink := info.Mode()&os.ModeSymlink != 0
 		isDir := info.IsDir()
 		if isSymlink {
@@ -165,6 +288,7 @@ func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (str
 		}
 		return readLocalTextFile(remotePath)
 	}
+	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return "", err
@@ -201,6 +325,11 @@ func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (str
 
 func (p *Pool) TailFile(ctx context.Context, hostID, remotePath string, lines int) (string, error) {
 	n := ClampLogLines(lines)
+	if p.IsWindowsHost(hostID) {
+		winPath := SFTPPathToWindows(remotePath)
+		ps := fmt.Sprintf("Get-Content -LiteralPath %s -Tail %d -Encoding UTF8", PSQuote(winPath), n)
+		return p.Exec(ctx, hostID, "", ps)
+	}
 	return p.Exec(ctx, hostID, "", fmt.Sprintf("tail -n %d -- %s", n, ShellQuote(remotePath)))
 }
 
@@ -216,11 +345,27 @@ func (p *Pool) ReadFileLineRange(ctx context.Context, hostID, remotePath string,
 	if endLine-startLine+1 > MaxLogFetchLines {
 		return FileLogChunk{}, fmt.Errorf("单次最多加载 %d 行，请缩小行号区间", MaxLogFetchLines)
 	}
-	qPath := ShellQuote(remotePath)
-	cmd := fmt.Sprintf(
-		`echo "===TOTAL==="; wc -l < %s 2>/dev/null || echo 0; echo "===DATA==="; sed -n '%d,%dp;%dq' -- %s`,
-		qPath, startLine, endLine, endLine, qPath,
-	)
+	var cmd string
+	if p.IsWindowsHost(hostID) {
+		winPath := SFTPPathToWindows(remotePath)
+		cmd = fmt.Sprintf(`$p = %s
+$total = 0
+$buf = New-Object System.Collections.Generic.List[string]
+foreach ($line in [System.IO.File]::ReadLines($p, [System.Text.Encoding]::UTF8)) {
+  $total++
+  if ($total -ge %d -and $total -le %d) { $buf.Add($line) }
+}
+Write-Output "===TOTAL==="
+Write-Output $total
+Write-Output "===DATA==="
+if ($buf.Count -gt 0) { Write-Output ($buf -join [Environment]::NewLine) }`, PSQuote(winPath), startLine, endLine)
+	} else {
+		qPath := ShellQuote(remotePath)
+		cmd = fmt.Sprintf(
+			`echo "===TOTAL==="; wc -l < %s 2>/dev/null || echo 0; echo "===DATA==="; sed -n '%d,%dp;%dq' -- %s`,
+			qPath, startLine, endLine, endLine, qPath,
+		)
+	}
 	out, err := p.Exec(ctx, hostID, "", cmd)
 	if err != nil && out == "" {
 		return FileLogChunk{}, err
@@ -239,6 +384,7 @@ func (p *Pool) ReadFileLineRange(ctx context.Context, hostID, remotePath string,
 }
 
 func parseFileLineRangeOutput(out string) (int, string) {
+	out = strings.ReplaceAll(out, "\r\n", "\n")
 	total := 0
 	const totalMarker = "===TOTAL===\n"
 	const dataMarker = "===DATA===\n"
@@ -263,6 +409,7 @@ func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content st
 		}
 		return writeLocalTextFile(remotePath, content)
 	}
+	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return err
@@ -286,6 +433,7 @@ func (p *Pool) Mkdir(ctx context.Context, hostID, remotePath string) error {
 		}
 		return mkdirLocal(remotePath)
 	}
+	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return err
@@ -301,9 +449,11 @@ func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error 
 		}
 		return deleteLocalPath(remotePath)
 	}
-	if remotePath == "" || remotePath == "/" {
-		return errors.New("禁止删除根目录")
+	osFamily := p.HostOSFamily(hostID)
+	if IsProtectedRootPath(osFamily, remotePath) {
+		return errors.New("禁止删除根目录或磁盘根路径")
 	}
+	remotePath = NormalizeSFTPPath(osFamily, remotePath)
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
 		return err
@@ -313,6 +463,11 @@ func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error 
 		return err
 	}
 	if info.IsDir() {
+		if osFamily == "windows" {
+			winPath := SFTPPathToWindows(remotePath)
+			_, err = p.Exec(ctx, hostID, "", "Remove-Item -LiteralPath "+PSQuote(winPath)+" -Recurse -Force")
+			return err
+		}
 		_, err = p.Exec(ctx, hostID, "", "rm -rf -- "+ShellQuote(remotePath))
 		return err
 	}
@@ -345,14 +500,22 @@ func (p *Pool) UploadFile(ctx context.Context, hostID, taskID, localPath, remote
 	}
 
 	name := filepath.Base(localPath)
-	dstPath := path.Join(remoteDir, name)
+	dstPath := JoinSFTPPath(p.HostOSFamily(hostID), remoteDir, name)
 	dst, err := sc.Create(dstPath)
 	if err != nil {
 		return err
 	}
+	stopWatch := context.AfterFunc(ctx, func() { _ = dst.Close() })
+	defer stopWatch()
 	defer dst.Close()
 
-	return copyWithProgress(ctx, dst, src, st.Size(), taskID, name, "upload", onProgress)
+	if err := copyWithProgress(ctx, dst, src, st.Size(), taskID, name, "upload", onProgress); err != nil {
+		if ctx.Err() != nil {
+			_ = sc.Remove(dstPath)
+		}
+		return err
+	}
+	return nil
 }
 
 func (p *Pool) DownloadFile(ctx context.Context, hostID, taskID, remotePath, localPath string, onProgress func(TransferProgress)) error {
@@ -370,7 +533,8 @@ func (p *Pool) DownloadFile(ctx context.Context, hostID, taskID, remotePath, loc
 	if err != nil {
 		return err
 	}
-	return downloadSFTPFile(ctx, sc, remotePath, localPath, taskID, path.Base(remotePath), onProgress)
+	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
+	return downloadSFTPFile(ctx, sc, remotePath, localPath, taskID, path.Base(strings.TrimSuffix(remotePath, "/")), onProgress)
 }
 
 func downloadSFTPFile(ctx context.Context, sc *sftp.Client, remotePath, localPath, taskID, displayName string, onProgress func(TransferProgress)) error {
@@ -378,6 +542,8 @@ func downloadSFTPFile(ctx context.Context, sc *sftp.Client, remotePath, localPat
 	if err != nil {
 		return err
 	}
+	stopWatch := context.AfterFunc(ctx, func() { _ = src.Close() })
+	defer stopWatch()
 	defer src.Close()
 	st, err := src.Stat()
 	if err != nil {
@@ -439,56 +605,113 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 	}
 
 	res := DownloadBatchResult{DestDir: localDir}
+	var lastFilename string
+	if len(cleaned) == 1 {
+		lastFilename = path.Base(strings.TrimSuffix(strings.ReplaceAll(cleaned[0], `\`, "/"), "/"))
+	} else {
+		lastFilename = fmt.Sprintf("%d 项", len(cleaned))
+	}
+	fileProgress := func(tp TransferProgress) {
+		if tp.Filename != "" {
+			lastFilename = tp.Filename
+		}
+		if onProgress == nil {
+			return
+		}
+		// Keep batch task active across individual files; final completion is emitted once below.
+		tp.Done = false
+		tp.Err = ""
+		tp.Canceled = false
+		tp.FileIndex = res.FileCount + 1
+		onProgress(tp)
+	}
+	emitBatchFinal := func(runErr error) {
+		if onProgress == nil {
+			return
+		}
+		tp := TransferProgress{
+			TaskID:    taskID,
+			Filename:  lastFilename,
+			Direction: "download",
+			FileIndex: res.FileCount,
+			FileTotal: res.FileCount,
+			Done:      true,
+		}
+		if runErr != nil {
+			if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				tp.Canceled = true
+			} else {
+				tp.Err = runErr.Error()
+			}
+		} else {
+			tp.Pct = 100
+		}
+		onProgress(tp)
+	}
 
 	if p.IsLocalHost(hostID) {
 		if err := p.vault.RequireUnlocked(); err != nil {
+			emitBatchFinal(err)
 			return DownloadBatchResult{}, err
 		}
 		for _, srcPath := range cleaned {
 			if err := ctx.Err(); err != nil {
+				emitBatchFinal(err)
 				return res, err
 			}
 			base := filepath.Base(filepath.Clean(srcPath))
 			dstPath, err := safeLocalChild(localDir, base)
 			if err != nil {
+				emitBatchFinal(err)
 				return res, err
 			}
-			if err := downloadLocalPathRecursive(ctx, srcPath, dstPath, taskID, 0, &res, onProgress); err != nil {
+			if err := downloadLocalPathRecursive(ctx, srcPath, dstPath, taskID, 0, &res, fileProgress); err != nil {
+				emitBatchFinal(err)
 				return res, err
 			}
 		}
+		emitBatchFinal(nil)
 		return res, nil
 	}
 
 	sc, err := p.getSFTP(ctx, hostID)
 	if err != nil {
+		emitBatchFinal(err)
 		return DownloadBatchResult{}, err
 	}
+	osFamily := p.HostOSFamily(hostID)
 	for _, rp := range cleaned {
 		if err := ctx.Err(); err != nil {
+			emitBatchFinal(err)
 			return res, err
 		}
-		cleanRemote := path.Clean(rp)
-		base := path.Base(cleanRemote)
+		cleanRemote := NormalizeSFTPPath(osFamily, rp)
+		base := path.Base(strings.TrimSuffix(cleanRemote, "/"))
 		dstPath, err := safeLocalChild(localDir, base)
 		if err != nil {
+			emitBatchFinal(err)
 			return res, err
 		}
 		st, err := sc.Stat(cleanRemote)
 		if err != nil {
-			return res, fmt.Errorf("无法读取 %s: %w", cleanRemote, err)
+			rerr := fmt.Errorf("无法读取 %s: %w", cleanRemote, err)
+			emitBatchFinal(rerr)
+			return res, rerr
 		}
 		if st.IsDir() {
-			if err := downloadSFTPDirRecursive(ctx, sc, cleanRemote, dstPath, taskID, 0, &res, onProgress); err != nil {
+			if err := downloadSFTPDirRecursive(ctx, sc, cleanRemote, dstPath, taskID, 0, &res, fileProgress); err != nil {
+				emitBatchFinal(err)
 				return res, err
 			}
 		} else {
-			if err := downloadSFTPFile(ctx, sc, cleanRemote, dstPath, taskID, base, onProgress); err != nil {
+			if err := downloadSFTPFile(ctx, sc, cleanRemote, dstPath, taskID, base, fileProgress); err != nil {
+				emitBatchFinal(err)
 				return res, err
 			}
 			res.FileCount++
 		}
 	}
+	emitBatchFinal(nil)
 	return res, nil
 }
 
@@ -623,15 +846,25 @@ func downloadLocalPathRecursive(ctx context.Context, srcPath, dstPath, taskID st
 func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, total int64, taskID, name, dir string, cb func(TransferProgress)) error {
 	buf := make([]byte, 32*1024)
 	var doneBytes int64
+	startedAt := time.Now()
 	lastEmit := time.Time{}
 
-	emit := func(done bool, errStr string) {
+	emit := func(done, canceled bool, errStr string) {
 		if cb == nil {
 			return
 		}
-		pct := 100
+		pct := 0
 		if total > 0 {
 			pct = int((doneBytes * 100) / total)
+			if pct > 100 {
+				pct = 100
+			}
+		} else if done && !canceled && errStr == "" {
+			pct = 100
+		}
+		var speed int64
+		if elapsed := time.Since(startedAt).Seconds(); elapsed > 0.05 && doneBytes > 0 {
+			speed = int64(float64(doneBytes) / elapsed)
 		}
 		cb(TransferProgress{
 			TaskID:      taskID,
@@ -640,34 +873,51 @@ func copyWithProgress(ctx context.Context, dst io.Writer, src io.Reader, total i
 			Transferred: doneBytes,
 			Total:       total,
 			Pct:         pct,
+			SpeedBps:    speed,
 			Done:        done,
+			Canceled:    canceled,
 			Err:         errStr,
 		})
 	}
 
+	emit(false, false, "")
+	lastEmit = time.Now()
+
 	for {
 		if err := ctx.Err(); err != nil {
-			emit(true, err.Error())
+			emit(true, errors.Is(err, context.Canceled), "")
 			return err
 		}
 		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				emit(true, werr.Error())
+				if cerr := ctx.Err(); cerr != nil {
+					emit(true, errors.Is(cerr, context.Canceled), "")
+					return cerr
+				}
+				emit(true, false, werr.Error())
 				return werr
 			}
 			doneBytes += int64(n)
 			if time.Since(lastEmit) > 120*time.Millisecond {
-				emit(false, "")
+				emit(false, false, "")
 				lastEmit = time.Now()
 			}
 		}
 		if rerr == io.EOF {
-			emit(true, "")
+			if cerr := ctx.Err(); cerr != nil {
+				emit(true, errors.Is(cerr, context.Canceled), "")
+				return cerr
+			}
+			emit(true, false, "")
 			return nil
 		}
 		if rerr != nil {
-			emit(true, rerr.Error())
+			if cerr := ctx.Err(); cerr != nil {
+				emit(true, errors.Is(cerr, context.Canceled), "")
+				return cerr
+			}
+			emit(true, false, rerr.Error())
 			return rerr
 		}
 	}

@@ -99,7 +99,10 @@ func isDockerPermErr(out string, err error) bool {
 
 func isDockerMissing(out string) bool {
 	s := strings.ToLower(out)
-	return strings.Contains(s, "command not found") || strings.Contains(s, "no such file or directory")
+	return strings.Contains(s, "command not found") ||
+		strings.Contains(s, "no such file or directory") ||
+		strings.Contains(s, "not recognized as the name of a cmdlet") ||
+		strings.Contains(s, "commandnotfoundexception")
 }
 
 // runDockerCmd executes a docker CLI command, transparently retrying with ExecSudo if docker.sock requires root.
@@ -111,7 +114,7 @@ func runDockerCmd(ctx context.Context, pool *sshpool.Pool, hostID, cmd string) (
 	if isDockerMissing(out) {
 		return out, false, errors.New("未检测到 Docker（该主机未安装 docker 或不在 PATH 中）")
 	}
-	if isDockerPermErr(out, err) {
+	if !pool.IsWindowsHost(hostID) && isDockerPermErr(out, err) {
 		sout, serr := pool.ExecSudo(ctx, hostID, "", cmd+" 2>&1")
 		return sout, true, serr
 	}

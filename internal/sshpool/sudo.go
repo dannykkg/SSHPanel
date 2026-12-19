@@ -75,6 +75,10 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 	}
 	defer clear(pwd)
 
+	if p.IsWindowsHost(hostID) {
+		return errors.New("Windows 主机不使用 sudo 密码")
+	}
+
 	pc, err := p.getOrConnect(ctx, hostID)
 	if err != nil {
 		return err
@@ -141,6 +145,10 @@ func (p *Pool) resolveSudoMode(ctx context.Context, hostID string) (int, []byte,
 		}
 		p.localMu.Unlock()
 		return mode, pwdCopy, nil
+	}
+
+	if p.IsWindowsHost(hostID) {
+		return sudoRoot, nil, nil
 	}
 
 	pc, err := p.getOrConnect(ctx, hostID)

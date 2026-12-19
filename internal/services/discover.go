@@ -78,6 +78,9 @@ type RefreshOptions struct {
 func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) ([]DiscoveredItem, error) {
 	var items []DiscoveredItem
 
+	meta, _ := st.GetHost(hostID)
+	isWin := pool.IsWindowsHost(hostID)
+
 	if procs, err := ListPm2(ctx, pool, hostID); err == nil {
 		for _, p := range procs {
 			items = append(items, DiscoveredItem{
@@ -90,20 +93,21 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 		}
 	}
 
-	meta, _ := st.GetHost(hostID)
-	if confs, err := ListNginxConfs(ctx, pool, hostID, meta.NginxDir); err == nil {
-		for _, c := range confs {
-			items = append(items, DiscoveredItem{
-				Kind:    "nginx",
-				Label:   c.Domain,
-				Sub:     c.Name,
-				Target:  c.Path,
-				Workdir: path.Dir(c.Path),
-			})
+	if !isWin {
+		if confs, err := ListNginxConfs(ctx, pool, hostID, meta.NginxDir); err == nil {
+			for _, c := range confs {
+				items = append(items, DiscoveredItem{
+					Kind:    "nginx",
+					Label:   c.Domain,
+					Sub:     c.Name,
+					Target:  c.Path,
+					Workdir: path.Dir(c.Path),
+				})
+			}
 		}
 	}
 
-	if !meta.IsLocal {
+	if !meta.IsLocal && !isWin {
 		if units, err := ListSystemd(ctx, pool, hostID); err == nil {
 			for _, u := range units {
 				if u.ActiveState == "active" || u.ActiveState == "failed" {
@@ -153,26 +157,28 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 		}
 	}
 
-	if procs, err := ListSupervisorProcs(ctx, pool, hostID); err == nil {
-		for _, p := range procs {
+	if !isWin {
+		if procs, err := ListSupervisorProcs(ctx, pool, hostID); err == nil {
+			for _, p := range procs {
+				items = append(items, DiscoveredItem{
+					Kind:    "supervisor",
+					Label:   p.Name,
+					Sub:     "Supervisor · " + p.State,
+					Target:  p.Name,
+					Workdir: "/etc/supervisor/conf.d",
+				})
+			}
+		}
+
+		if cdoc, err := DetectCaddy(ctx, pool, hostID); err == nil && cdoc.Installed {
 			items = append(items, DiscoveredItem{
-				Kind:    "supervisor",
-				Label:   p.Name,
-				Sub:     "Supervisor · " + p.State,
-				Target:  p.Name,
-				Workdir: "/etc/supervisor/conf.d",
+				Kind:    "caddy",
+				Label:   "Caddy Web Server",
+				Sub:     cdoc.Path,
+				Target:  cdoc.Path,
+				Workdir: path.Dir(cdoc.Path),
 			})
 		}
-	}
-
-	if cdoc, err := DetectCaddy(ctx, pool, hostID); err == nil && cdoc.Installed {
-		items = append(items, DiscoveredItem{
-			Kind:    "caddy",
-			Label:   "Caddy Web Server",
-			Sub:     cdoc.Path,
-			Target:  cdoc.Path,
-			Workdir: path.Dir(cdoc.Path),
-		})
 	}
 
 	if items == nil {
@@ -183,6 +189,9 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 
 func ListCandidateDirs(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) ([]CandidateDir, error) {
 	meta, _ := st.GetHost(hostID)
+	if pool.IsWindowsHost(hostID) {
+		return listWindowsCandidateDirs(ctx, meta, pool, hostID)
+	}
 	bases := `/var/www /opt "$HOME"`
 	if meta.IsLocal {
 		bases = `"$HOME/Documents" "$HOME/Projects" "$HOME/Code" "$HOME/workspace" "$HOME/dev" "$HOME"`
@@ -228,7 +237,60 @@ done | head -n 30`
 	return dirs, nil
 }
 
+func listWindowsCandidateDirs(ctx context.Context, meta store.HostMeta, pool *sshpool.Pool, hostID string) ([]CandidateDir, error) {
+	ps := `$bases = @(
+  (Join-Path $env:USERPROFILE 'Projects'),
+  (Join-Path $env:USERPROFILE 'Code'),
+  (Join-Path $env:USERPROFILE 'workspace'),
+  (Join-Path $env:USERPROFILE 'Documents'),
+  'D:\Projects', 'D:\Code', 'D:\workspace', 'C:\Projects'
+)
+$count = 0
+foreach ($base in $bases) {
+  if (-not (Test-Path -LiteralPath $base -PathType Container)) { continue }
+  Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($count -ge 30) { return }
+    $p = $_.FullName
+    $tag = '项目目录'
+    if (Test-Path (Join-Path $p 'package.json')) { $tag = 'Node.js' }
+    if ((Test-Path (Join-Path $p 'pyproject.toml')) -or (Test-Path (Join-Path $p 'requirements.txt'))) { $tag = 'Python' }
+    if (Test-Path (Join-Path $p '.git')) { $tag = "$tag · Git" }
+    Write-Output "$p|$tag"
+    $count++
+  }
+}`
+	out, _ := pool.Exec(ctx, hostID, "", ps)
+	seen := make(map[string]bool)
+	var dirs []CandidateDir
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		parts := strings.SplitN(strings.TrimSpace(line), "|", 2)
+		if len(parts) != 2 || parts[0] == "" {
+			continue
+		}
+		norm := sshpool.NormalizeSFTPPath("windows", parts[0])
+		if seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		dirs = append(dirs, CandidateDir{Dir: norm, Tag: parts[1]})
+	}
+	for _, bm := range meta.Bookmarks {
+		norm := sshpool.NormalizeSFTPPath("windows", bm)
+		if norm != "/" && !seen[norm] {
+			dirs = append(dirs, CandidateDir{Dir: norm, Tag: "收藏目录"})
+			seen[norm] = true
+		}
+	}
+	if dirs == nil {
+		dirs = []CandidateDir{}
+	}
+	return dirs, nil
+}
+
 func ScanDirScripts(ctx context.Context, pool *sshpool.Pool, hostID, dir string) (DirScanResult, error) {
+	if pool.IsWindowsHost(hostID) {
+		return scanWindowsDirScripts(ctx, pool, hostID, dir)
+	}
 	res := DirScanResult{
 		Dir:     dir,
 		Scripts: []ScriptCandidate{},
@@ -334,6 +396,100 @@ func ScanDirScripts(ctx context.Context, pool *sshpool.Pool, hostID, dir string)
 
 	// 6. Config files (filter out build/dependency manifests)
 	res.Configs = filterConfigCandidates(dir, strings.Split(sec["CFGS"], "\n"))
+	return res, nil
+}
+
+func scanWindowsDirScripts(ctx context.Context, pool *sshpool.Pool, hostID, dir string) (DirScanResult, error) {
+	normDir := sshpool.NormalizeSFTPPath("windows", dir)
+	res := DirScanResult{
+		Dir:     normDir,
+		Scripts: []ScriptCandidate{},
+		Logs:    []string{},
+		Configs: []ConfigCandidate{},
+	}
+	ps := `Write-Output "===PS1==="
+Get-ChildItem -File -Filter '*.ps1' -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.Name }
+Write-Output "===BAT==="
+Get-ChildItem -File -Include '*.bat','*.cmd' -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.Name }
+Write-Output "===PKG==="
+if (Test-Path 'package.json') { Get-Content 'package.json' -Raw -Encoding UTF8 }
+Write-Output "===PY==="
+Get-ChildItem -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(main|app|server|train|eval).*\.py$' -or $_.Name -in @('pyproject.toml','pytest.ini') } | ForEach-Object { Write-Output $_.Name }
+Write-Output "===LOGS==="
+Get-ChildItem -File -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -First 8 | ForEach-Object { Write-Output $_.Name }
+if (Test-Path 'logs') { Get-ChildItem -Path 'logs' -File -Filter '*.log' -ErrorAction SilentlyContinue | Select-Object -First 6 | ForEach-Object { Write-Output ("logs/" + $_.Name) } }`
+	out, err := pool.Exec(ctx, hostID, normDir, ps)
+	if err != nil && out == "" {
+		return res, err
+	}
+	sec := splitMarkerSections(strings.ReplaceAll(out, "\r\n", "\n"))
+	for _, f := range strings.Split(sec["PS1"], "\n") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		res.Scripts = append(res.Scripts, ScriptCandidate{
+			Label:      f + " (PowerShell)",
+			StartCmd:   `.\` + f,
+			RestartCmd: `.\` + f,
+		})
+	}
+	for _, f := range strings.Split(sec["BAT"], "\n") {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			continue
+		}
+		res.Scripts = append(res.Scripts, ScriptCandidate{
+			Label:      f + " (Batch)",
+			StartCmd:   `cmd /c ` + f,
+			RestartCmd: `cmd /c ` + f,
+		})
+	}
+	if pkgRaw := strings.TrimSpace(sec["PKG"]); pkgRaw != "" {
+		var pkg struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		if json.Unmarshal([]byte(pkgRaw), &pkg) == nil {
+			for _, k := range []string{"test", "dev", "start", "build"} {
+				if _, ok := pkg.Scripts[k]; ok {
+					res.Scripts = append(res.Scripts, ScriptCandidate{
+						Label:      "npm run " + k,
+						StartCmd:   "npm run " + k,
+						RestartCmd: "npm run " + k,
+					})
+				}
+			}
+		}
+	}
+	hasPytest := false
+	for _, py := range strings.Split(sec["PY"], "\n") {
+		py = strings.TrimSpace(py)
+		if py == "" {
+			continue
+		}
+		if py == "pyproject.toml" || py == "pytest.ini" {
+			hasPytest = true
+			continue
+		}
+		res.Scripts = append(res.Scripts, ScriptCandidate{
+			Label:      py + " (Python)",
+			StartCmd:   "python " + py,
+			RestartCmd: "python " + py,
+		})
+	}
+	if hasPytest {
+		res.Scripts = append(res.Scripts, ScriptCandidate{
+			Label:      "pytest (Python 测试)",
+			StartCmd:   "pytest",
+			RestartCmd: "pytest",
+		})
+	}
+	for _, lf := range strings.Split(sec["LOGS"], "\n") {
+		lf = strings.TrimSpace(lf)
+		if lf != "" {
+			res.Logs = append(res.Logs, sshpool.JoinSFTPPath("windows", normDir, lf))
+		}
+	}
 	return res, nil
 }
 
@@ -757,7 +913,12 @@ func probeWorkbenchItem(
 		}
 	case "custom":
 		if it.CustomCmds != nil && strings.TrimSpace(it.CustomCmds.StatusCmd) != "" {
-			_, cerr := pool.Exec(itemCtx, host.ID, it.Workdir, it.CustomCmds.StatusCmd)
+			var cerr error
+			if host.IsWindows() && it.CustomCmds.ExecEnv == "wsl" {
+				_, cerr = pool.ExecWSL(itemCtx, host.ID, it.CustomCmds.WSLDistro, it.Workdir, it.CustomCmds.StatusCmd)
+			} else {
+				_, cerr = pool.Exec(itemCtx, host.ID, it.Workdir, it.CustomCmds.StatusCmd)
+			}
 			status.Status, status.Detail = classifyCustomStatus(cerr)
 		} else {
 			status.Status = "running"

@@ -2471,6 +2471,62 @@ export namespace services {
 	        this.body = source["body"];
 	    }
 	}
+	export class TmuxSession {
+	    distro: string;
+	    name: string;
+	    windows: number;
+	    attached: boolean;
+	    created: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new TmuxSession(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.distro = source["distro"];
+	        this.name = source["name"];
+	        this.windows = source["windows"];
+	        this.attached = source["attached"];
+	        this.created = source["created"];
+	    }
+	}
+	export class WSLDistro {
+	    name: string;
+	    state: string;
+	    version: string;
+	    isDefault: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new WSLDistro(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.state = source["state"];
+	        this.version = source["version"];
+	        this.isDefault = source["isDefault"];
+	    }
+	}
+	export class WindowsService {
+	    name: string;
+	    displayName: string;
+	    status: string;
+	    startType: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WindowsService(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.displayName = source["displayName"];
+	        this.status = source["status"];
+	        this.startType = source["startType"];
+	    }
+	}
 
 }
 
@@ -2490,6 +2546,26 @@ export namespace sshpool {
 	        this.destDir = source["destDir"];
 	        this.fileCount = source["fileCount"];
 	        this.dirCount = source["dirCount"];
+	    }
+	}
+	export class DriveInfo {
+	    name: string;
+	    path: string;
+	    totalGb: number;
+	    freeGb: number;
+	    usedPct: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new DriveInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.totalGb = source["totalGb"];
+	        this.freeGb = source["freeGb"];
+	        this.usedPct = source["usedPct"];
 	    }
 	}
 	export class FileEntry {
@@ -2536,6 +2612,30 @@ export namespace sshpool {
 	        this.endLine = source["endLine"];
 	    }
 	}
+	export class GPUMetric {
+	    index: number;
+	    name: string;
+	    utilPct: number;
+	    memUsedMb: number;
+	    memTotalMb: number;
+	    memPct: number;
+	    tempC: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GPUMetric(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.index = source["index"];
+	        this.name = source["name"];
+	        this.utilPct = source["utilPct"];
+	        this.memUsedMb = source["memUsedMb"];
+	        this.memTotalMb = source["memTotalMb"];
+	        this.memPct = source["memPct"];
+	        this.tempC = source["tempC"];
+	    }
+	}
 	export class HostMetrics {
 	    hostId: string;
 	    online: boolean;
@@ -2547,6 +2647,8 @@ export namespace sshpool {
 	    diskTotal: string;
 	    latencyMs: number;
 	    osName?: string;
+	    osFamily?: string;
+	    gpus?: GPUMetric[];
 	    error?: string;
 	
 	    static createFrom(source: any = {}) {
@@ -2565,12 +2667,35 @@ export namespace sshpool {
 	        this.diskTotal = source["diskTotal"];
 	        this.latencyMs = source["latencyMs"];
 	        this.osName = source["osName"];
+	        this.osFamily = source["osFamily"];
+	        this.gpus = this.convertValues(source["gpus"], GPUMetric);
 	        this.error = source["error"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TestConnectResult {
 	    hostKeyPub: string;
 	    osName: string;
+	    osFamily: string;
+	    shellType: string;
+	    wslDistros?: string[];
 	    latencyMs: number;
 	
 	    static createFrom(source: any = {}) {
@@ -2581,6 +2706,9 @@ export namespace sshpool {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.hostKeyPub = source["hostKeyPub"];
 	        this.osName = source["osName"];
+	        this.osFamily = source["osFamily"];
+	        this.shellType = source["shellType"];
+	        this.wslDistros = source["wslDistros"];
 	        this.latencyMs = source["latencyMs"];
 	    }
 	}
@@ -2639,6 +2767,8 @@ export namespace store {
 	    stopCmd: string;
 	    restartCmd: string;
 	    logPath: string;
+	    execEnv?: string;
+	    wslDistro?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new CustomCmds(source);
@@ -2651,6 +2781,8 @@ export namespace store {
 	        this.stopCmd = source["stopCmd"];
 	        this.restartCmd = source["restartCmd"];
 	        this.logPath = source["logPath"];
+	        this.execEnv = source["execEnv"];
+	        this.wslDistro = source["wslDistro"];
 	    }
 	}
 	export class DBConnMeta {
@@ -2714,6 +2846,7 @@ export namespace store {
 	    pullStrategy: string;
 	    linkedService: string;
 	    postPullCmd: string;
+	    wslDistro?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new GitRepoBinding(source);
@@ -2731,6 +2864,7 @@ export namespace store {
 	        this.pullStrategy = source["pullStrategy"];
 	        this.linkedService = source["linkedService"];
 	        this.postPullCmd = source["postPullCmd"];
+	        this.wslDistro = source["wslDistro"];
 	    }
 	}
 	export class HostMeta {
@@ -2748,6 +2882,9 @@ export namespace store {
 	    bookmarks: string[];
 	    hostKeyPub: string;
 	    osName: string;
+	    osFamily?: string;
+	    shellType?: string;
+	    defaultWslDistro?: string;
 	    nginxDir: string;
 	
 	    static createFrom(source: any = {}) {
@@ -2770,6 +2907,9 @@ export namespace store {
 	        this.bookmarks = source["bookmarks"];
 	        this.hostKeyPub = source["hostKeyPub"];
 	        this.osName = source["osName"];
+	        this.osFamily = source["osFamily"];
+	        this.shellType = source["shellType"];
+	        this.defaultWslDistro = source["defaultWslDistro"];
 	        this.nginxDir = source["nginxDir"];
 	    }
 	}

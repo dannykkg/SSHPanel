@@ -22,6 +22,7 @@ import type {
   DockerImage,
   DockerInspectInfo,
   DownloadBatchResult,
+  DriveInfo,
   FileEntry,
   FileLogChunk,
   FirewallRuleInput,
@@ -63,9 +64,12 @@ import type {
   TableSchema,
   TableSummary,
   TestConnectResult,
+  TmuxSession,
   TunnelInfo,
   VaultState,
+  WindowsService,
   WorkbenchItem,
+  WSLDistro,
 } from '../types';
 
 declare global {
@@ -137,6 +141,8 @@ export const api = {
   runWorkbenchQuickAction: (itemId: string, actionId: string) => appMethod<string>('RunWorkbenchQuickAction', itemId, actionId),
 
   // SFTP
+  getInitialDir: (hostId: string) => appMethod<string>('GetInitialDir', hostId),
+  listDrives: (hostId: string) => appMethod<DriveInfo[]>('ListDrives', hostId),
   listDir: (hostId: string, path: string) => appMethod<FileEntry[]>('ListDir', hostId, path),
   readTextFile: (hostId: string, path: string) => appMethod<string>('ReadTextFile', hostId, path),
   tailFile: (hostId: string, path: string, lines: number) => appMethod<string>('TailFile', hostId, path, lines),
@@ -149,6 +155,7 @@ export const api = {
   downloadFileDialog: (hostId: string, remotePath: string) => appMethod<string>('DownloadFileDialog', hostId, remotePath),
   downloadPathsDialog: (hostId: string, remotePaths: string[]) =>
     appMethod<DownloadBatchResult>('DownloadPathsDialog', hostId, remotePaths),
+  cancelTransfer: (taskId: string) => appMethod<boolean>('CancelTransfer', taskId),
 
   // Services
   listSystemd: (hostId: string) => appMethod<SystemdUnit[]>('ListSystemd', hostId),
@@ -362,6 +369,16 @@ export const api = {
     appMethod<LocalMonitorSnapshot>('GetLocalMonitorSnapshot', includeProcesses),
   killLocalProcess: (pid: number, force: boolean) =>
     appMethod<void>('KillLocalProcess', pid, force),
+
+  // Windows / WSL 2 / External RDP
+  listWSLDistros: (hostId: string) => appMethod<WSLDistro[]>('ListWSLDistros', hostId),
+  listWSLTmuxSessions: (hostId: string, distro: string) =>
+    appMethod<TmuxSession[]>('ListWSLTmuxSessions', hostId, distro),
+  listWindowsServices: (hostId: string) => appMethod<WindowsService[]>('ListWindowsServices', hostId),
+  controlWindowsService: (hostId: string, name: string, action: string) =>
+    appMethod<string>('ControlWindowsService', hostId, name, action),
+  getWindowsSetupScript: () => appMethod<string>('GetWindowsSetupScript'),
+  openExternalRDP: (hostId: string) => appMethod<string>('OpenExternalRDP', hostId),
 
   // AI Agent
   setAgentGlobal: (enabled: boolean) => appMethod<void>('SetAgentGlobal', enabled),

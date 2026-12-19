@@ -15,6 +15,8 @@ export function ApplyConfigUpdate(arg1:services.ConfigApplyRequest):Promise<serv
 
 export function BindGitRepo(arg1:store.GitRepoBinding):Promise<store.GitRepoBinding>;
 
+export function CancelTransfer(arg1:string):Promise<boolean>;
+
 export function ChangeMasterPassword(arg1:string,arg2:string):Promise<void>;
 
 export function CloseDBConn(arg1:string):Promise<void>;
@@ -36,6 +38,8 @@ export function ControlPm2(arg1:string,arg2:string,arg3:string):Promise<string>;
 export function ControlSupervisorProc(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function ControlSystemd(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function ControlWindowsService(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function DeleteComposeProjectMeta(arg1:string):Promise<void>;
 
@@ -77,6 +81,8 @@ export function GetDockerExecCmd(arg1:string,arg2:string,arg3:string):Promise<st
 
 export function GetFirewallStatus(arg1:string):Promise<services.FirewallStatus>;
 
+export function GetInitialDir(arg1:string):Promise<string>;
+
 export function GetLocalMonitorSnapshot(arg1:boolean):Promise<localmon.Snapshot>;
 
 export function GetLocalNetStatus():Promise<netdial.LocalNetStatus>;
@@ -88,6 +94,8 @@ export function GetSettings():Promise<store.Settings>;
 export function GetSystemdUnitBlocks(arg1:string,arg2:string):Promise<Array<services.SystemdUnitBlock>>;
 
 export function GetVaultState():Promise<string>;
+
+export function GetWindowsSetupScript():Promise<string>;
 
 export function InitVault(arg1:string):Promise<void>;
 
@@ -119,6 +127,8 @@ export function ListDockerContainers(arg1:string):Promise<Array<services.DockerC
 
 export function ListDockerImages(arg1:string):Promise<Array<services.DockerImage>>;
 
+export function ListDrives(arg1:string):Promise<Array<sshpool.DriveInfo>>;
+
 export function ListGitCreds():Promise<Array<store.GitCredMeta>>;
 
 export function ListGitRepos(arg1:string):Promise<Array<store.GitRepoBinding>>;
@@ -138,6 +148,12 @@ export function ListSupervisorConfs(arg1:string):Promise<Array<services.Supervis
 export function ListSupervisorProcs(arg1:string):Promise<Array<services.SupervisorProc>>;
 
 export function ListSystemd(arg1:string):Promise<Array<services.SystemdUnit>>;
+
+export function ListWSLDistros(arg1:string):Promise<Array<services.WSLDistro>>;
+
+export function ListWSLTmuxSessions(arg1:string,arg2:string):Promise<Array<services.TmuxSession>>;
+
+export function ListWindowsServices(arg1:string):Promise<Array<services.WindowsService>>;
 
 export function ListWorkbench():Promise<Array<store.WorkbenchItem>>;
 
@@ -176,6 +192,8 @@ export function MysqlOverview(arg1:string):Promise<dbclient.SQLOverview>;
 export function MysqlQueryTableRows(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string,arg7:string,arg8:string):Promise<dbclient.QueryResult>;
 
 export function MysqlTableSchema(arg1:string,arg2:string,arg3:string):Promise<dbclient.TableSchema>;
+
+export function OpenExternalRDP(arg1:string):Promise<string>;
 
 export function OpenExternalURL(arg1:string):Promise<void>;
 

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 )
 
@@ -35,9 +36,38 @@ type HostMeta struct {
 	AllowAgent bool     `json:"allowAgent"`
 	Hue        string   `json:"hue"`
 	Bookmarks  []string `json:"bookmarks"`
-	HostKeyPub string   `json:"hostKeyPub"` // "<key-type> <base64>"
-	OSName     string   `json:"osName"`
-	NginxDir   string   `json:"nginxDir"`
+	HostKeyPub       string   `json:"hostKeyPub"` // "<key-type> <base64>"
+	OSName           string   `json:"osName"`
+	OSFamily         string   `json:"osFamily,omitempty"`         // "linux" | "windows" | "darwin"
+	ShellType        string   `json:"shellType,omitempty"`        // "sh" | "powershell" | "cmd" | "wsl"
+	DefaultWSLDistro string   `json:"defaultWslDistro,omitempty"` // optional default WSL distro
+	NginxDir         string   `json:"nginxDir"`
+}
+
+func (h HostMeta) EffectiveOSFamily() string {
+	if h.IsLocal {
+		return runtime.GOOS
+	}
+	switch strings.ToLower(strings.TrimSpace(h.OSFamily)) {
+	case "windows":
+		return "windows"
+	case "darwin", "macos":
+		return "darwin"
+	case "linux":
+		return "linux"
+	}
+	low := strings.ToLower(h.OSName)
+	if strings.Contains(low, "windows") {
+		return "windows"
+	}
+	if strings.Contains(low, "darwin") || strings.Contains(low, "macos") {
+		return "darwin"
+	}
+	return "linux"
+}
+
+func (h HostMeta) IsWindows() bool {
+	return h.EffectiveOSFamily() == "windows"
 }
 
 type ServiceGroup struct {
@@ -51,6 +81,8 @@ type CustomCmds struct {
 	StopCmd    string `json:"stopCmd"`
 	RestartCmd string `json:"restartCmd"`
 	LogPath    string `json:"logPath"`
+	ExecEnv    string `json:"execEnv,omitempty"`   // "" | "default" | "powershell" | "wsl"
+	WSLDistro  string `json:"wslDistro,omitempty"` // optional WSL distro when ExecEnv == "wsl"
 }
 
 type QuickAction struct {
@@ -86,6 +118,7 @@ type GitRepoBinding struct {
 	PullStrategy  string `json:"pullStrategy"` // "ff-only" | "rebase" | "reset"
 	LinkedService string `json:"linkedService"`
 	PostPullCmd   string `json:"postPullCmd"`
+	WSLDistro     string `json:"wslDistro,omitempty"`
 }
 
 type GitCredMeta struct {
@@ -474,6 +507,8 @@ func defaultLocalHost() HostMeta {
 		Hue:        "#10b981",
 		Bookmarks:  bookmarks,
 		OSName:     osLabel,
+		OSFamily:   runtime.GOOS,
+		ShellType:  "sh",
 		NginxDir:   defaultLocalNginxDir(),
 	}
 }
@@ -601,11 +636,20 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 		if h.Hue == "" {
 			h.Hue = "#7c6cff"
 		}
-		if h.NginxDir == "" {
-			h.NginxDir = "/etc/nginx/conf.d"
-		}
-		if len(h.Bookmarks) == 0 {
-			h.Bookmarks = []string{"/", "/etc/nginx", "/var/www", "/opt"}
+		if h.IsWindows() {
+			if h.ShellType == "" {
+				h.ShellType = "powershell"
+			}
+			if len(h.Bookmarks) == 0 {
+				h.Bookmarks = []string{"/C:/Users", "/C:/"}
+			}
+		} else {
+			if h.NginxDir == "" {
+				h.NginxDir = "/etc/nginx/conf.d"
+			}
+			if len(h.Bookmarks) == 0 {
+				h.Bookmarks = []string{"/", "/etc/nginx", "/var/www", "/opt"}
+			}
 		}
 	}
 
@@ -629,6 +673,15 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 				}
 				if h.OSName == "" {
 					h.OSName = existing.OSName
+				}
+				if h.OSFamily == "" {
+					h.OSFamily = existing.OSFamily
+				}
+				if h.ShellType == "" {
+					h.ShellType = existing.ShellType
+				}
+				if h.DefaultWSLDistro == "" {
+					h.DefaultWSLDistro = existing.DefaultWSLDistro
 				}
 				s.state.Hosts[i] = h
 				found = true
@@ -662,14 +715,30 @@ func (s *Store) UpdateHostKeyPub(hostID, pubLine string) error {
 }
 
 func (s *Store) UpdateHostOS(hostID, osName string) error {
+	return s.UpdateHostPlatform(hostID, osName, "", "")
+}
+
+func (s *Store) UpdateHostPlatform(hostID, osName, osFamily, shellType string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.state.Hosts {
 		if s.state.Hosts[i].ID == hostID {
-			if s.state.Hosts[i].OSName == osName {
+			changed := false
+			if osName != "" && s.state.Hosts[i].OSName != osName {
+				s.state.Hosts[i].OSName = osName
+				changed = true
+			}
+			if osFamily != "" && s.state.Hosts[i].OSFamily != osFamily {
+				s.state.Hosts[i].OSFamily = osFamily
+				changed = true
+			}
+			if shellType != "" && s.state.Hosts[i].ShellType != shellType {
+				s.state.Hosts[i].ShellType = shellType
+				changed = true
+			}
+			if !changed {
 				return nil
 			}
-			s.state.Hosts[i].OSName = osName
 			return s.saveLocked()
 		}
 	}

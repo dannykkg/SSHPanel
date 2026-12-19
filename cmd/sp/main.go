@@ -162,8 +162,17 @@ func formatGuide(hosts []agentvault.AllowedHost, listErr error) string {
 				authMode = "内置安全通道"
 			}
 			extra := ""
+			if h.OSFamily != "" {
+				extra += " · " + h.OSFamily
+				if h.ShellType != "" {
+					extra += "/" + h.ShellType
+				}
+			}
 			if h.OSName != "" {
 				extra += " · " + h.OSName
+			}
+			if h.DefaultWSLDistro != "" {
+				extra += " · WSL:" + h.DefaultWSLDistro
 			}
 			if !h.HostKeyReady {
 				extra += " · [待首连确认指纹，需用户先在 SSHPanel 中连接一次]"
@@ -171,7 +180,11 @@ func formatGuide(hosts []agentvault.AllowedHost, listErr error) string {
 			fmt.Fprintf(&b, "- `%s`（%s · %s · %s%s）\n", h.Alias, h.Name, authMode, netMode, extra)
 		}
 		sample := hosts[0].Alias
-		fmt.Fprintf(&b, "\n## 快速示例\n- `sp ssh %s \"uname -a && uptime\"`\n- `sp scp ./local.txt %s:/tmp/`\n", sample, sample)
+		if hosts[0].OSFamily == "windows" {
+			fmt.Fprintf(&b, "\n## 快速示例（Windows 主机）\n- `sp ssh %s \"powershell -NoProfile -Command 'nvidia-smi; Get-Date'\"`\n- `sp ssh %s \"wsl -e sh -c 'uname -a && tmux ls'\"`\n- `sp scp ./local.txt %s:/C:/Users/Public/`\n", sample, sample, sample)
+		} else {
+			fmt.Fprintf(&b, "\n## 快速示例\n- `sp ssh %s \"uname -a && uptime\"`\n- `sp scp ./local.txt %s:/tmp/`\n", sample, sample)
+		}
 	}
 
 	b.WriteString(`
@@ -222,11 +235,15 @@ func runList(args []string) int {
 		fmt.Fprintln(os.Stdout, "暂无已授权给 AI/CLI 的主机（请在 SSHPanel 的「AI 鉴权」页开启主机授权）")
 		return 0
 	}
-	fmt.Printf("%-18s %-20s %-10s %-10s %s\n", "ALIAS", "NAME", "AUTH", "NETWORK", "STATUS")
+	fmt.Printf("%-18s %-20s %-10s %-10s %-10s %s\n", "ALIAS", "NAME", "OS", "AUTH", "NETWORK", "STATUS")
 	for _, h := range resp.AllowedHosts {
 		tun := "系统路由"
 		if h.BypassTun {
 			tun = "绕过TUN"
+		}
+		osCol := h.OSFamily
+		if osCol == "" {
+			osCol = "linux"
 		}
 		status := "就绪"
 		if !h.HostKeyReady {
@@ -235,7 +252,7 @@ func runList(args []string) int {
 		if h.OSName != "" {
 			status += " (" + h.OSName + ")"
 		}
-		fmt.Printf("%-18s %-20s %-10s %-10s %s\n", h.Alias, h.Name, h.AuthType, tun, status)
+		fmt.Printf("%-18s %-20s %-10s %-10s %-10s %s\n", h.Alias, h.Name, osCol, h.AuthType, tun, status)
 	}
 	return 0
 }

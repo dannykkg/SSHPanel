@@ -25,6 +25,7 @@ import { ConfirmActionModal, type ConfirmActionSpec } from './components/Confirm
 import { ConfigEditorModal } from './components/ConfigEditorModal';
 import { LogViewerModal } from './components/LogViewerModal';
 import { SudoPasswordModal, type SudoPromptState } from './components/SudoPasswordModal';
+import { TransferPanel } from './components/TransferPanel';
 import {
   BindGitRepoModal,
   GitCredModal,
@@ -106,6 +107,8 @@ export const App: React.FC = () => {
   const [sudoPrompt, setSudoPrompt] = useState<SudoPromptState | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | null>(null);
+  const [transfers, setTransfers] = useState<TransferProgress[]>([]);
+  const [cancelingTransferIds, setCancelingTransferIds] = useState<Set<string>>(() => new Set());
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -175,6 +178,8 @@ export const App: React.FC = () => {
         setPaletteOpen(false);
         setPendingApprovals([]);
         setApprovedAgentHostIds([]);
+        setTransfers([]);
+        setCancelingTransferIds(new Set());
       }),
       onEvent<HostMetrics>('host:metrics', (m) => {
         setMetricsMap((prev) => ({ ...prev, [m.hostId]: m }));
@@ -188,10 +193,22 @@ export const App: React.FC = () => {
         setWbStatusMap((prev) => ({ ...prev, [st.itemId]: st }));
       }),
       onEvent<TransferProgress>('sftp:progress', (p) => {
-        if (p.err) {
-          showToast(`${p.filename} 传输失败：${p.err}`);
-        } else if (!p.done) {
-          showToast(`${p.direction === 'upload' ? '上传' : '下载'} ${p.filename} · ${p.pct}%`);
+        setTransfers((prev) => {
+          const idx = prev.findIndex((x) => x.taskId === p.taskId);
+          if (idx === -1) {
+            return [p, ...prev].slice(0, 12);
+          }
+          const next = [...prev];
+          next[idx] = p;
+          return next;
+        });
+        if (p.done) {
+          setCancelingTransferIds((prev) => {
+            if (!prev.has(p.taskId)) return prev;
+            const next = new Set(prev);
+            next.delete(p.taskId);
+            return next;
+          });
         }
       }),
       onEvent<AgentLog>('agent:log', (entry) => {
@@ -289,6 +306,16 @@ export const App: React.FC = () => {
       nextTab = 'database';
     }
     if (!target?.isLocal && nextTab === 'monitor') {
+      nextTab = 'files';
+    }
+    const targetIsWindows =
+      !target?.isLocal &&
+      (target?.osFamily === 'windows' ||
+        (!target?.osFamily && (target?.osName || '').toLowerCase().includes('windows')));
+    if (targetIsWindows && (nextTab === 'systemd' || nextTab === 'nginx' || nextTab === 'systools')) {
+      nextTab = 'files';
+    }
+    if (!targetIsWindows && nextTab === 'windows') {
       nextTab = 'files';
     }
     setActiveHostId(hostId);
@@ -1097,6 +1124,28 @@ export const App: React.FC = () => {
         prompt={sudoPrompt}
         onClose={() => setSudoPrompt(null)}
         onToast={showToast}
+      />
+
+      {/* Floating File Transfer Progress Panel */}
+      <TransferPanel
+        transfers={transfers}
+        cancelingIds={cancelingTransferIds}
+        onCancel={async (taskId) => {
+          setCancelingTransferIds((prev) => new Set(prev).add(taskId));
+          try {
+            await api.cancelTransfer(taskId);
+          } catch {
+            setCancelingTransferIds((prev) => {
+              const next = new Set(prev);
+              next.delete(taskId);
+              return next;
+            });
+          }
+        }}
+        onDismiss={(taskId) =>
+          setTransfers((prev) => prev.filter((t) => t.taskId !== taskId))
+        }
+        onClearDone={() => setTransfers((prev) => prev.filter((t) => !t.done))}
       />
 
       {/* Floating Bottom Toast */}

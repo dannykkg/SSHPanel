@@ -66,12 +66,15 @@ type RPCResponse struct {
 }
 
 type AllowedHost struct {
-	Alias        string `json:"alias"`
-	Name         string `json:"name"`
-	AuthType     string `json:"authType"`
-	BypassTun    bool   `json:"bypassTun"`
-	OSName       string `json:"osName,omitempty"`
-	HostKeyReady bool   `json:"hostKeyReady"`
+	Alias            string `json:"alias"`
+	Name             string `json:"name"`
+	AuthType         string `json:"authType"`
+	BypassTun        bool   `json:"bypassTun"`
+	OSName           string `json:"osName,omitempty"`
+	OSFamily         string `json:"osFamily,omitempty"`
+	ShellType        string `json:"shellType,omitempty"`
+	DefaultWSLDistro string `json:"defaultWslDistro,omitempty"`
+	HostKeyReady     bool   `json:"hostKeyReady"`
 }
 
 type ApprovalRequest struct {
@@ -556,12 +559,15 @@ func (s *Server) handleListAllowed() RPCResponse {
 	for _, h := range s.store.ListHosts() {
 		if h.AllowAgent && !h.IsLocal {
 			allowed = append(allowed, AllowedHost{
-				Alias:        h.Alias,
-				Name:         h.Name,
-				AuthType:     h.AuthType,
-				BypassTun:    h.BypassTun,
-				OSName:       h.OSName,
-				HostKeyReady: strings.TrimSpace(h.HostKeyPub) != "",
+				Alias:            h.Alias,
+				Name:             h.Name,
+				AuthType:         h.AuthType,
+				BypassTun:        h.BypassTun,
+				OSName:           h.OSName,
+				OSFamily:         h.EffectiveOSFamily(),
+				ShellType:        h.ShellType,
+				DefaultWSLDistro: h.DefaultWSLDistro,
+				HostKeyReady:     strings.TrimSpace(h.HostKeyPub) != "",
 			})
 		}
 	}

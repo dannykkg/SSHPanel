@@ -53,9 +53,10 @@ func (p *Pool) StartStream(
 	}
 	p.vault.TouchActivity()
 
+	isWindows := p.IsWindowsHost(hostID)
 	var sudoPwd []byte
 	finalCmd := cmd
-	if useSudo {
+	if useSudo && !isWindows {
 		mode, pwd, err := p.resolveSudoMode(ctx, hostID)
 		if err != nil {
 			return "", err
@@ -78,7 +79,7 @@ func (p *Pool) StartStream(
 		}
 	}
 
-	if len(sudoPwd) == 0 {
+	if len(sudoPwd) == 0 && !isWindows {
 		// Wrap with stdin-EOF watcher so closing stdin cleanly kills streaming child processes.
 		finalCmd = fmt.Sprintf(
 			`(%s) & _P=$!; (cat >/dev/null; pkill -P $_P 2>/dev/null; kill $_P 2>/dev/null) & wait $_P`,
@@ -141,7 +142,11 @@ func (p *Pool) StartStream(
 			_ = sess.Close()
 			return "", err
 		}
-		if err := sess.Start(wrapLoginPathCmd("", finalCmd)); err != nil {
+		startCmd := wrapLoginPathCmd("", finalCmd)
+		if isWindows {
+			startCmd = WrapWindowsPowerShellCmd("", finalCmd)
+		}
+		if err := sess.Start(startCmd); err != nil {
 			_ = sess.Close()
 			return "", err
 		}

@@ -114,10 +114,8 @@ func (p *Pool) OpenTerminalWithCmd(ctx context.Context, hostID, cwd, initCmd str
 
 	p.vault.TouchActivity()
 
-	if initCmd != "" {
-		_, _ = io.WriteString(stdin, initCmd+"\n")
-	} else if cwd != "" && cwd != "/" {
-		_, _ = io.WriteString(stdin, "cd "+ShellQuote(cwd)+" && clear\n")
+	if seq := BuildTerminalInitSequence(p.HostOSFamily(hostID), p.HostShellType(hostID), cwd, initCmd); seq != "" {
+		_, _ = io.WriteString(stdin, seq)
 	}
 
 	readPipe := func(r io.Reader) {

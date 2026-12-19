@@ -19,6 +19,10 @@ func (m *Manager) DiscoverHostDBs(ctx context.Context, hostID string) ([]Discove
 		return nil, err
 	}
 
+	if m.pool.IsWindowsHost(hostID) {
+		return m.discoverWindowsHostDBs(ctx, hostID)
+	}
+
 	script := `echo "===SS==="
 if command -v ss >/dev/null 2>&1; then
   ss -tlnp 2>/dev/null || true
@@ -56,6 +60,137 @@ fi`
 		discovered = []DiscoveredDB{}
 	}
 	return discovered, nil
+}
+
+func (m *Manager) discoverWindowsHostDBs(ctx context.Context, hostID string) ([]DiscoveredDB, error) {
+	ps := `Write-Output "===WINLISTEN==="
+Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+  $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+  $pname = if ($p) { $p.ProcessName } else { '' }
+  Write-Output ("$($_.LocalAddress)` + "`t" + `$($_.LocalPort)` + "`t" + `$pname")
+}
+Write-Output "===DOCKER==="
+if (Get-Command docker.exe -ErrorAction SilentlyContinue) {
+  docker ps --format "{{.Names}}` + "`t" + `{{.Image}}` + "`t" + `{{.Ports}}" 2>$null
+}`
+	out, err := m.pool.Exec(ctx, hostID, "", ps)
+	if err != nil && out == "" {
+		return nil, err
+	}
+	saved := m.store.ListDBConns(hostID)
+	savedKeys := make(map[string]bool)
+	for _, c := range saved {
+		savedKeys[fmt.Sprintf("%s:%s:%d", c.Engine, c.Addr, c.Port)] = true
+		if c.ContainerName != "" {
+			savedKeys[fmt.Sprintf("%s:docker:%s", c.Engine, c.ContainerName)] = true
+		}
+	}
+	discovered := parseWindowsDiscoveredDBs(out, savedKeys)
+	if discovered == nil {
+		discovered = []DiscoveredDB{}
+	}
+	return discovered, nil
+}
+
+func parseWindowsDiscoveredDBs(out string, savedKeys map[string]bool) []DiscoveredDB {
+	var results []DiscoveredDB
+	seen := make(map[string]bool)
+	dockerHostPorts := make(map[int]bool)
+
+	var winLines, dockerLines []string
+	section := ""
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		trim := strings.TrimSpace(line)
+		switch trim {
+		case "===WINLISTEN===":
+			section = "win"
+			continue
+		case "===DOCKER===":
+			section = "docker"
+			continue
+		}
+		if trim == "" {
+			continue
+		}
+		if section == "win" {
+			winLines = append(winLines, trim)
+		} else if section == "docker" {
+			dockerLines = append(dockerLines, trim)
+		}
+	}
+
+	for _, line := range dockerLines {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 3 {
+			continue
+		}
+		name, img, ports := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1]), strings.TrimSpace(parts[2])
+		engine, defaultPort := classifyDockerImage(img, name)
+		if engine == "" {
+			continue
+		}
+		port := defaultPort
+		detail := fmt.Sprintf("Docker Desktop (%s)", img)
+		if mp := extractMappedPort(ports, defaultPort); mp > 0 {
+			port = mp
+			dockerHostPorts[mp] = true
+			detail = fmt.Sprintf("Docker Desktop · 映射端口 %d", mp)
+		}
+		dedup := fmt.Sprintf("%s:127.0.0.1:%d", engine, port)
+		if seen[dedup] {
+			continue
+		}
+		seen[dedup] = true
+		results = append(results, DiscoveredDB{
+			Engine:        engine,
+			Name:          name,
+			Addr:          "127.0.0.1",
+			Port:          port,
+			Source:        "docker",
+			ContainerName: name,
+			Detail:        detail,
+			AlreadySaved:  savedKeys[dedup] || savedKeys[fmt.Sprintf("%s:docker:%s", engine, name)],
+		})
+	}
+
+	for _, line := range winLines {
+		parts := strings.Split(line, "\t")
+		if len(parts) < 2 {
+			continue
+		}
+		localAddr := strings.TrimSpace(parts[0])
+		port, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+		proc := ""
+		if len(parts) >= 3 {
+			proc = strings.TrimSpace(parts[2])
+		}
+		if port <= 0 || dockerHostPorts[port] {
+			continue
+		}
+		lowProc := strings.ToLower(proc)
+		if isDockerProxyProc(lowProc) || strings.Contains(lowProc, "com.docker") || strings.Contains(lowProc, "wslrelay") {
+			continue
+		}
+		engine := classifyHostSocket(lowProc, port)
+		if engine == "" {
+			continue
+		}
+		dedup := fmt.Sprintf("%s:127.0.0.1:%d", engine, port)
+		if seen[dedup] {
+			continue
+		}
+		seen[dedup] = true
+		results = append(results, DiscoveredDB{
+			Engine:       engine,
+			Name:         fmt.Sprintf("%s :%d", engineLabel(engine), port),
+			Addr:         "127.0.0.1",
+			Port:         port,
+			Source:       "host",
+			Detail:       fmt.Sprintf("Windows 监听 %s:%d (%s)", localAddr, port, proc),
+			AlreadySaved: savedKeys[dedup],
+		})
+	}
+	return results
 }
 
 func parseDiscoveredDBs(out string, savedKeys map[string]bool) []DiscoveredDB {

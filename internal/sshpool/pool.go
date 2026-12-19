@@ -21,24 +21,39 @@ import (
 	"sshpanel/internal/vault"
 )
 
+type GPUMetric struct {
+	Index      int    `json:"index"`
+	Name       string `json:"name"`
+	UtilPct    int    `json:"utilPct"`
+	MemUsedMB  int    `json:"memUsedMb"`
+	MemTotalMB int    `json:"memTotalMb"`
+	MemPct     int    `json:"memPct"`
+	TempC      int    `json:"tempC"`
+}
+
 type HostMetrics struct {
-	HostID    string `json:"hostId"`
-	Online    bool   `json:"online"`
-	CPU       int    `json:"cpu"`
-	MemUsed   string `json:"memUsed"`
-	MemTotal  string `json:"memTotal"`
-	MemPct    int    `json:"memPct"`
-	DiskPct   int    `json:"diskPct"`
-	DiskTotal string `json:"diskTotal"`
-	LatencyMs int64  `json:"latencyMs"`
-	OSName    string `json:"osName,omitempty"`
-	Error     string `json:"error,omitempty"`
+	HostID    string      `json:"hostId"`
+	Online    bool        `json:"online"`
+	CPU       int         `json:"cpu"`
+	MemUsed   string      `json:"memUsed"`
+	MemTotal  string      `json:"memTotal"`
+	MemPct    int         `json:"memPct"`
+	DiskPct   int         `json:"diskPct"`
+	DiskTotal string      `json:"diskTotal"`
+	LatencyMs int64       `json:"latencyMs"`
+	OSName    string      `json:"osName,omitempty"`
+	OSFamily  string      `json:"osFamily,omitempty"`
+	GPUs      []GPUMetric `json:"gpus,omitempty"`
+	Error     string      `json:"error,omitempty"`
 }
 
 type TestConnectResult struct {
-	HostKeyPub string `json:"hostKeyPub"`
-	OSName     string `json:"osName"`
-	LatencyMs  int64  `json:"latencyMs"`
+	HostKeyPub string   `json:"hostKeyPub"`
+	OSName     string   `json:"osName"`
+	OSFamily   string   `json:"osFamily"`
+	ShellType  string   `json:"shellType"`
+	WSLDistros []string `json:"wslDistros,omitempty"`
+	LatencyMs  int64    `json:"latencyMs"`
 }
 
 type cpuSample struct {
@@ -106,6 +121,32 @@ func (p *Pool) OnHostClose(fn func(hostID string)) {
 	p.hookMu.Lock()
 	defer p.hookMu.Unlock()
 	p.onHostClose = append(p.onHostClose, fn)
+}
+
+// HostOSFamily returns the effective OS family ("linux" | "windows" | "darwin") for hostID.
+func (p *Pool) HostOSFamily(hostID string) string {
+	if meta, ok := p.store.GetHost(hostID); ok {
+		return meta.EffectiveOSFamily()
+	}
+	return "linux"
+}
+
+// IsWindowsHost reports whether hostID is a Windows remote host.
+func (p *Pool) IsWindowsHost(hostID string) bool {
+	return p.HostOSFamily(hostID) == "windows"
+}
+
+// HostShellType returns the configured or default shell type for hostID.
+func (p *Pool) HostShellType(hostID string) string {
+	if meta, ok := p.store.GetHost(hostID); ok {
+		if meta.ShellType != "" {
+			return meta.ShellType
+		}
+		if meta.IsWindows() {
+			return "powershell"
+		}
+	}
+	return "sh"
 }
 
 // SetDialFunc allows overriding the underlying dialer in tests.
@@ -218,21 +259,175 @@ func (p *Pool) TestAndFetchHostKey(ctx context.Context, meta store.HostMeta, sec
 	defer client.Close()
 	latency := time.Since(start).Milliseconds()
 
-	osName := "Linux"
-	if sess, err := client.NewSession(); err == nil {
-		if out, err := sess.CombinedOutput(`grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"' || uname -s`); err == nil {
-			if s := strings.TrimSpace(string(out)); s != "" {
-				osName = s
-			}
-		}
-		_ = sess.Close()
-	}
+	osName, osFamily, shellType, wslDistros := detectRemotePlatform(client, meta.OSFamily)
 
 	return TestConnectResult{
 		HostKeyPub: capturedPub,
 		OSName:     osName,
+		OSFamily:   osFamily,
+		ShellType:  shellType,
+		WSLDistros: wslDistros,
 		LatencyMs:  latency,
 	}, nil
+}
+
+func isWindowsServerBanner(banner string) bool {
+	return strings.Contains(strings.ToLower(banner), "windows")
+}
+
+func parsePOSIXPlatformProbe(raw string) (osName, osFamily string, ok bool) {
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(line)
+		// Reject echoed command lines
+		if strings.Contains(t, "$(") || strings.Contains(t, "echo ") {
+			continue
+		}
+		if v, found := strings.CutPrefix(t, "OSFAMILY="); found {
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			if v == "" {
+				continue
+			}
+			low := strings.ToLower(v)
+			switch {
+			case strings.Contains(low, "darwin"):
+				osFamily = "darwin"
+				ok = true
+			case strings.Contains(low, "mingw"), strings.Contains(low, "msys"), strings.Contains(low, "cygwin"), strings.Contains(low, "windows"):
+				osFamily = "windows"
+				ok = true
+			case strings.Contains(low, "linux"), strings.Contains(low, "freebsd"), strings.Contains(low, "openbsd"), strings.Contains(low, "netbsd"):
+				osFamily = "linux"
+				ok = true
+			}
+		} else if v, found := strings.CutPrefix(t, "OSNAME="); found {
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			if v != "" {
+				osName = v
+			}
+		}
+	}
+	if ok && osName == "" {
+		if osFamily == "darwin" {
+			osName = "macOS"
+		} else if osFamily == "windows" {
+			osName = "Windows"
+		} else {
+			osName = "Linux"
+		}
+	}
+	if osFamily == "darwin" && strings.EqualFold(osName, "Darwin") {
+		osName = "macOS"
+	}
+	return osName, osFamily, ok
+}
+
+func parseWindowsPlatformProbe(raw string) (osName, shellType string, wslDistros []string, ok bool) {
+	clean := CleanUTF16Output(raw)
+	inWSL := false
+	for _, line := range strings.Split(strings.ReplaceAll(clean, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "===WSL===" {
+			inWSL = true
+			continue
+		}
+		if inWSL {
+			low := strings.ToLower(t)
+			if t != "" && !strings.HasPrefix(low, "windows subsystem for linux") && !strings.HasPrefix(low, "wsl ") && !strings.Contains(low, "not recognized") {
+				wslDistros = append(wslDistros, t)
+			}
+			continue
+		}
+		if t == "OSFAMILY=windows" {
+			ok = true
+			if osName == "" {
+				osName = "Windows"
+			}
+			if shellType == "" {
+				shellType = "powershell"
+			}
+		} else if v, found := strings.CutPrefix(t, "OSNAME="); found && strings.TrimSpace(v) != "" {
+			osName = strings.TrimSpace(v)
+		} else if v, found := strings.CutPrefix(t, "SHELL="); found && strings.TrimSpace(v) != "" {
+			shellType = strings.TrimSpace(v)
+		}
+	}
+	return osName, shellType, wslDistros, ok
+}
+
+func parseWindowsVerOutput(raw string) (string, bool) {
+	clean := strings.TrimSpace(CleanUTF16Output(raw))
+	for _, line := range strings.Split(strings.ReplaceAll(clean, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.Contains(strings.ToLower(t), "microsoft windows") {
+			return t, true
+		}
+	}
+	return "", false
+}
+
+func detectRemotePlatform(client *ssh.Client, hintOSFamily string) (osName, osFamily, shellType string, wslDistros []string) {
+	isWinBanner := isWindowsServerBanner(string(client.ServerVersion()))
+
+	// 1. Fast POSIX probe (skipped immediately when SSH server banner already announces Windows)
+	if !isWinBanner {
+		if sess, err := client.NewSession(); err == nil {
+			posixProbe := `if [ -f /etc/os-release ]; then printf 'OSFAMILY=linux\n'; printf 'OSNAME=%s\n' "$(grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"')"; elif uname -s >/dev/null 2>&1; then _U="$(uname -s)"; printf 'OSFAMILY=%s\nOSNAME=%s\n' "$_U" "$_U"; fi`
+			out, err := sess.CombinedOutput(posixProbe)
+			_ = sess.Close()
+			if err == nil {
+				if name, fam, ok := parsePOSIXPlatformProbe(string(out)); ok && fam != "windows" {
+					return name, fam, "sh", nil
+				}
+			}
+		}
+	}
+
+	// 2. Windows probe via PowerShell EncodedCommand (works under both cmd.exe & powershell.exe DefaultShell).
+	// Explicitly ends with `exit 0` so a missing WSL installation never causes a non-zero exit status,
+	// and parses stdout even if PowerShell returned a non-zero status.
+	if sess, err := client.NewSession(); err == nil {
+		psProbe := `
+$os = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
+if (-not $os) { $os = [System.Environment]::OSVersion.VersionString }
+Write-Output "OSFAMILY=windows"
+Write-Output ("OSNAME=" + $os)
+$defShell = (Get-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -ErrorAction SilentlyContinue).DefaultShell
+if ($defShell -match 'pwsh|powershell') { Write-Output "SHELL=powershell" }
+elseif ($defShell -match 'wsl|bash') { Write-Output "SHELL=wsl" }
+else { Write-Output "SHELL=cmd" }
+Write-Output "===WSL==="
+try {
+  if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
+    $w = & wsl.exe -l -q 2>$null
+    if ($LASTEXITCODE -eq 0 -and $w) { $w | ForEach-Object { Write-Output $_ } }
+  }
+} catch {}
+exit 0
+`
+		out, _ := sess.CombinedOutput(EncodePowerShellCommand(psProbe))
+		_ = sess.Close()
+		if name, sh, distros, ok := parseWindowsPlatformProbe(string(out)); ok {
+			return name, "windows", sh, distros
+		}
+	}
+
+	// 3. Fallback cmd.exe probe in case PowerShell is restricted or unavailable
+	if sess, err := client.NewSession(); err == nil {
+		out, _ := sess.CombinedOutput("cmd /c ver")
+		_ = sess.Close()
+		if name, ok := parseWindowsVerOutput(string(out)); ok {
+			return name, "windows", "cmd", nil
+		}
+	}
+
+	// 4. Authoritative SSH banner fallback or preserve caller's hint instead of misclassifying as Linux
+	if isWinBanner || strings.EqualFold(strings.TrimSpace(hintOSFamily), "windows") {
+		return "Windows", "windows", "powershell", nil
+	}
+	if strings.EqualFold(strings.TrimSpace(hintOSFamily), "darwin") {
+		return "macOS", "darwin", "sh", nil
+	}
+	return "Linux", "linux", "sh", nil
 }
 
 func (p *Pool) getOrConnect(ctx context.Context, hostID string) (*pooledConn, error) {
@@ -481,7 +676,33 @@ func (p *Pool) ExecWithStdin(ctx context.Context, hostID, workdir, cmd string, s
 	if !isBackgroundProbe(ctx) {
 		p.vault.TouchActivity()
 	}
-	fullCmd := wrapLoginPathCmd(workdir, cmd)
+	var fullCmd string
+	if p.IsWindowsHost(hostID) {
+		fullCmd = WrapWindowsPowerShellCmd(workdir, cmd)
+	} else {
+		fullCmd = wrapLoginPathCmd(workdir, cmd)
+	}
+	return p.execRawWithStdin(ctx, hostID, fullCmd, stdinData)
+}
+
+// ExecWSL executes a POSIX shell command inside WSL 2 on a Windows host (or directly on Linux).
+func (p *Pool) ExecWSL(ctx context.Context, hostID, distro, workdir, cmd string) (string, error) {
+	return p.ExecWSLWithStdin(ctx, hostID, distro, workdir, cmd, nil)
+}
+
+// ExecWSLWithStdin executes a POSIX shell command with stdin inside WSL 2 on a Windows host.
+func (p *Pool) ExecWSLWithStdin(ctx context.Context, hostID, distro, workdir, cmd string, stdinData []byte) (string, error) {
+	if !p.IsWindowsHost(hostID) {
+		return p.ExecWithStdin(ctx, hostID, workdir, cmd, stdinData)
+	}
+	if !isBackgroundProbe(ctx) {
+		p.vault.TouchActivity()
+	}
+	fullCmd := WrapWSLCommand(distro, workdir, cmd)
+	return p.execRawWithStdin(ctx, hostID, fullCmd, stdinData)
+}
+
+func (p *Pool) execRawWithStdin(ctx context.Context, hostID, fullCmd string, stdinData []byte) (string, error) {
 	for attempt := 0; attempt < 2; attempt++ {
 		pc, err := p.getOrConnect(ctx, hostID)
 		if err != nil {
@@ -505,6 +726,15 @@ func (p *Pool) ExecWithStdin(ctx context.Context, hostID, workdir, cmd string, s
 // ExecWithGitAgent mounts privKeyPEM into the host's ScopedAgentRouter for a single session only,
 // requests SSH agent forwarding, executes cmd, and immediately unmounts the key on defer.
 func (p *Pool) ExecWithGitAgent(ctx context.Context, hostID, workdir, cmd string, privKeyPEM, passphrase []byte) (string, error) {
+	return p.execWithGitAgentMode(ctx, hostID, "", workdir, cmd, privKeyPEM, passphrase, false)
+}
+
+// ExecWSLWithGitAgent mounts privKeyPEM into ScopedAgentRouter and runs a git command inside WSL 2.
+func (p *Pool) ExecWSLWithGitAgent(ctx context.Context, hostID, distro, workdir, cmd string, privKeyPEM, passphrase []byte) (string, error) {
+	return p.execWithGitAgentMode(ctx, hostID, distro, workdir, cmd, privKeyPEM, passphrase, true)
+}
+
+func (p *Pool) execWithGitAgentMode(ctx context.Context, hostID, wslDistro, workdir, cmd string, privKeyPEM, passphrase []byte, inWSL bool) (string, error) {
 	if p.IsLocalHost(hostID) {
 		return p.execLocalWithGitAgent(ctx, workdir, cmd, privKeyPEM, passphrase)
 	}
@@ -532,10 +762,19 @@ func (p *Pool) ExecWithGitAgent(ctx context.Context, hostID, workdir, cmd string
 	defer sess.Close()
 
 	if err := agent.RequestAgentForwarding(sess); err != nil {
-		return "", fmt.Errorf("服务器拒绝 SSH Agent 转发（请检查 /etc/ssh/sshd_config 中 AllowAgentForwarding 是否为 yes）: %w", err)
+		return "", fmt.Errorf("服务器拒绝 SSH Agent 转发（请检查 sshd_config 中 AllowAgentForwarding 是否为 yes）: %w", err)
 	}
 
-	fullCmd := wrapLoginPathCmd(workdir, cmd)
+	var fullCmd string
+	if p.IsWindowsHost(hostID) {
+		if inWSL {
+			fullCmd = WrapWSLCommand(wslDistro, workdir, cmd)
+		} else {
+			fullCmd = WrapWindowsPowerShellCmd(workdir, cmd)
+		}
+	} else {
+		fullCmd = wrapLoginPathCmd(workdir, cmd)
+	}
 	return runSessionWithContext(ctx, sess, fullCmd, nil)
 }
 
@@ -622,16 +861,22 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 		return res
 	}
 
+	res.OSFamily = p.HostOSFamily(hostID)
+	if res.OSFamily == "windows" {
+		return p.collectWindowsMetrics(ctx, hostID, res)
+	}
+
 	pc.mu.Lock()
 	hasPrev := pc.lastCPU != nil
 	pc.mu.Unlock()
 
+	gpuProbe := `; echo "===GPU==="; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null || true`
 	var script string
 	if hasPrev {
-		script = `echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'`
+		script = `echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'` + gpuProbe
 	} else {
 		// First sample: 250ms dual-sample inside one command for immediate accurate CPU%
-		script = `echo "===STAT0==="; head -n1 /proc/stat 2>/dev/null; sleep 0.25; echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'`
+		script = `echo "===STAT0==="; head -n1 /proc/stat 2>/dev/null; sleep 0.25; echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'` + gpuProbe
 	}
 
 	out, err := p.Exec(ctx, hostID, "", script)
@@ -702,6 +947,98 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 		}
 	}
 
+	if gpuOut, ok := sections["GPU"]; ok && strings.TrimSpace(gpuOut) != "" {
+		res.GPUs = ParseNvidiaSMICSV(gpuOut)
+	}
+
+	return res
+}
+
+func (p *Pool) collectWindowsMetrics(ctx context.Context, hostID string, res HostMetrics) HostMetrics {
+	ps := `
+$os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+$cpu = (Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Measure-Object -Property LoadPercentage -Average).Average
+if ($null -eq $cpu) { $cpu = 0 }
+$disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" -ErrorAction SilentlyContinue
+Write-Output "===CPU==="
+Write-Output ([int][math]::Round([double]$cpu))
+Write-Output "===MEM==="
+if ($os) {
+  Write-Output ("$($os.TotalVisibleMemorySize) $($os.FreePhysicalMemory)")
+}
+Write-Output "===DISK==="
+if ($disk -and $disk.Size -gt 0) {
+  $used = $disk.Size - $disk.FreeSpace
+  $pct = [int][math]::Round(($used * 100.0) / $disk.Size)
+  $totGB = [int][math]::Round($disk.Size / 1GB)
+  Write-Output "$pct $totGB"
+}
+Write-Output "===OS==="
+if ($os -and $os.Caption) { Write-Output $os.Caption.Trim() }
+Write-Output "===GPU==="
+$nvsmi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+if (-not $nvsmi -and (Test-Path 'C:\Windows\System32\nvidia-smi.exe')) { $nvsmi = 'C:\Windows\System32\nvidia-smi.exe' }
+if ($nvsmi) {
+  & $nvsmi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>$null
+}
+`
+	out, err := p.Exec(ctx, hostID, "", ps)
+	if err != nil && out == "" {
+		res.Error = err.Error()
+		return res
+	}
+	res.Online = true
+	return parseWindowsMetricsOutput(out, res, func(osName string) {
+		_ = p.store.UpdateHostPlatform(hostID, osName, "windows", "")
+	})
+}
+
+func parseWindowsMetricsOutput(out string, res HostMetrics, onOS func(string)) HostMetrics {
+	sections := parseSections(strings.ReplaceAll(out, "\r\n", "\n"))
+	if cpuStr, ok := sections["CPU"]; ok {
+		if v, err := strconv.Atoi(strings.TrimSpace(cpuStr)); err == nil {
+			if v < 0 {
+				v = 0
+			} else if v > 100 {
+				v = 100
+			}
+			res.CPU = v
+		}
+	}
+	if memStr, ok := sections["MEM"]; ok {
+		fields := strings.Fields(memStr)
+		if len(fields) >= 2 {
+			totalKB, _ := strconv.ParseUint(fields[0], 10, 64)
+			freeKB, _ := strconv.ParseUint(fields[1], 10, 64)
+			if totalKB > 0 {
+				usedKB := uint64(0)
+				if totalKB > freeKB {
+					usedKB = totalKB - freeKB
+				}
+				res.MemPct = int((usedKB * 100) / totalKB)
+				res.MemUsed = fmt.Sprintf("%.1fG", float64(usedKB)/1024/1024)
+				res.MemTotal = fmt.Sprintf("%.1fG", float64(totalKB)/1024/1024)
+			}
+		}
+	}
+	if diskStr, ok := sections["DISK"]; ok {
+		fields := strings.Fields(diskStr)
+		if len(fields) >= 2 {
+			res.DiskPct, _ = strconv.Atoi(fields[0])
+			res.DiskTotal = fmt.Sprintf("C: %s GB", fields[1])
+		}
+	}
+	if osLine, ok := sections["OS"]; ok {
+		if s := strings.TrimSpace(osLine); s != "" {
+			res.OSName = s
+			if onOS != nil {
+				onOS(s)
+			}
+		}
+	}
+	if gpuOut, ok := sections["GPU"]; ok && strings.TrimSpace(gpuOut) != "" {
+		res.GPUs = ParseNvidiaSMICSV(gpuOut)
+	}
 	return res
 }
 

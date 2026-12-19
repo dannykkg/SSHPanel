@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -98,7 +97,7 @@ func (p *Pool) StartStream(
 
 	if p.IsLocalHost(hostID) {
 		c := exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", finalCmd))
-		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		setProcessGroup(c)
 		c.Env = os.Environ()
 		var err error
 		stdin, err = c.StdinPipe()

@@ -42,6 +42,22 @@ type HostMeta struct {
 	ShellType        string   `json:"shellType,omitempty"`        // "sh" | "powershell" | "cmd" | "wsl"
 	DefaultWSLDistro string   `json:"defaultWslDistro,omitempty"` // optional default WSL distro
 	NginxDir         string   `json:"nginxDir"`
+	ConnMode         string   `json:"connMode,omitempty"`    // "" | "direct" | "relay" | "jump"
+	RelayID          string   `json:"relayId,omitempty"`     // RelayProfile.ID when ConnMode == "relay"
+	RelayNodeID      string   `json:"relayNodeId,omitempty"` // Target nodeId on Relay when ConnMode == "relay"
+	JumpHostID       string   `json:"jumpHostId,omitempty"`  // Optional bastion HostMeta.ID when ConnMode == "jump"
+}
+
+type RelayProfile struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Kind            string `json:"kind"` // "official" | "self_hosted"
+	Endpoint        string `json:"endpoint"`
+	CertFingerprint string `json:"certFingerprint,omitempty"`
+	ManagedHostID   string `json:"managedHostId,omitempty"`
+	ListenPort      int    `json:"listenPort,omitempty"`
+	BypassTun       bool   `json:"bypassTun"`
+	Enabled         bool   `json:"enabled"`
 }
 
 func (h HostMeta) EffectiveOSFamily() string {
@@ -164,6 +180,7 @@ type AppState struct {
 	GitCredMetas    []GitCredMeta        `json:"gitCredMetas"`
 	DBConns         []DBConnMeta         `json:"dbConns,omitempty"`
 	ComposeProjects []ComposeProjectMeta `json:"composeProjects,omitempty"`
+	Relays          []RelayProfile       `json:"relays,omitempty"`
 	Settings        Settings             `json:"settings"`
 }
 
@@ -190,6 +207,11 @@ type Store struct {
 }
 
 func DefaultDataDir() (string, error) {
+	if runtime.GOOS == "windows" {
+		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+			return filepath.Join(cfgDir, "SSHPanel"), nil
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -219,6 +241,7 @@ func NewStore(dataDir string) (*Store, error) {
 			GitCredMetas:    []GitCredMeta{},
 			DBConns:         []DBConnMeta{},
 			ComposeProjects: []ComposeProjectMeta{},
+			Relays:          []RelayProfile{},
 			Settings: Settings{
 				AgentGlobalEnabled: false,
 				AutoLockMinutes:    15,
@@ -262,6 +285,7 @@ func (s *Store) clearSensitiveLocked() {
 	s.state.GitCredMetas = []GitCredMeta{}
 	s.state.DBConns = []DBConnMeta{}
 	s.state.ComposeProjects = []ComposeProjectMeta{}
+	s.state.Relays = []RelayProfile{}
 	s.state.Settings.AgentGlobalEnabled = false
 }
 
@@ -323,6 +347,9 @@ func normalizeAppState(st *AppState) {
 	}
 	if st.ComposeProjects == nil {
 		st.ComposeProjects = []ComposeProjectMeta{}
+	}
+	if st.Relays == nil {
+		st.Relays = []RelayProfile{}
 	}
 	if st.Settings.AutoLockMinutes <= 0 {
 		st.Settings.AutoLockMinutes = 15
@@ -624,7 +651,25 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 		if h.Alias == "local" {
 			return HostMeta{}, errors.New(`别名 "local" 为内置本机保留`)
 		}
-		if h.Host == "" || h.Username == "" {
+		if h.ConnMode == "relay" {
+			if strings.TrimSpace(h.RelayID) == "" || strings.TrimSpace(h.RelayNodeID) == "" {
+				return HostMeta{}, errors.New("中转主机必须选择 Relay 与目标节点")
+			}
+			if strings.TrimSpace(h.Host) == "" {
+				h.Host = "relay-" + h.RelayNodeID + ".local"
+			}
+			if h.Port <= 0 {
+				h.Port = 22
+			}
+		} else {
+			if h.ConnMode == "jump" && strings.TrimSpace(h.JumpHostID) == "" {
+				return HostMeta{}, errors.New("跳板机模式必须指定跳板主机")
+			}
+			if h.Host == "" {
+				return HostMeta{}, errors.New("主机地址与用户名不能为空")
+			}
+		}
+		if h.Username == "" {
 			return HostMeta{}, errors.New("主机地址与用户名不能为空")
 		}
 		if h.Port <= 0 {
@@ -1207,5 +1252,69 @@ func (s *Store) DeleteComposeProject(id string) error {
 		}
 	}
 	s.state.ComposeProjects = next
+	return s.saveLocked()
+}
+
+// --- Relays ---
+
+func (s *Store) ListRelays() []RelayProfile {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]RelayProfile, len(s.state.Relays))
+	copy(out, s.state.Relays)
+	return out
+}
+
+func (s *Store) GetRelay(id string) (RelayProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.state.Relays {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return RelayProfile{}, false
+}
+
+func (s *Store) SaveRelay(rp RelayProfile) (RelayProfile, error) {
+	rp.Name = strings.TrimSpace(rp.Name)
+	rp.Endpoint = strings.TrimSpace(rp.Endpoint)
+	if rp.Name == "" || rp.Endpoint == "" {
+		return RelayProfile{}, errors.New("中转服务器名称与地址不能为空")
+	}
+	if rp.Kind != "official" && rp.Kind != "self_hosted" {
+		rp.Kind = "self_hosted"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if rp.ID == "" {
+		rp.ID = NewID("relay")
+		s.state.Relays = append(s.state.Relays, rp)
+	} else {
+		found := false
+		for i := range s.state.Relays {
+			if s.state.Relays[i].ID == rp.ID {
+				s.state.Relays[i] = rp
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.state.Relays = append(s.state.Relays, rp)
+		}
+	}
+	return rp, s.saveLocked()
+}
+
+func (s *Store) DeleteRelay(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.Relays[:0]
+	for _, r := range s.state.Relays {
+		if r.ID != id {
+			next = append(next, r)
+		}
+	}
+	s.state.Relays = next
 	return s.saveLocked()
 }

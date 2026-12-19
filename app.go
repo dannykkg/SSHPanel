@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	"sshpanel/internal/dbclient"
 	"sshpanel/internal/localmon"
 	"sshpanel/internal/netdial"
+	relayClient "sshpanel/internal/relay/client"
+	relayNode "sshpanel/internal/relay/node"
 	"sshpanel/internal/services"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
@@ -42,6 +45,8 @@ type App struct {
 	store            *store.Store
 	vault            *vault.Vault
 	pool             *sshpool.Pool
+	relayMgr         *relayClient.Manager
+	nodeAgent        *relayNode.Agent
 	dbMgr            *dbclient.Manager
 	localMon         *localmon.Collector
 	agentSrv         *agentvault.Server
@@ -71,6 +76,24 @@ func (a *App) startup(ctx context.Context) {
 	st.BindSecureBackend(v)
 	a.vault = v
 	a.pool = sshpool.NewPool(st, v)
+	a.relayMgr = relayClient.NewManager(st, v, netdial.DialContext)
+	a.relayMgr.SetOnStateChange(func(state relayClient.RelayRuntimeState) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "relay:state", state)
+		}
+	})
+	a.pool.SetRelayDialer(a.relayMgr)
+
+	a.nodeAgent = relayNode.NewAgent(netdial.DialContext)
+	a.nodeAgent.SetOnStatusChange(func(st relayNode.AgentStatus) {
+		if a.ctx != nil {
+			wailsRuntime.EventsEmit(a.ctx, "relay:node:status", st)
+		}
+	})
+	if ncfg, nerr := relayNode.LoadConfig(a.nodeConfigPath(), "desktop"); nerr == nil && ncfg.Enabled && ncfg.AutoStart && ncfg.NodeToken != "" {
+		_ = a.nodeAgent.Start(ncfg)
+	}
+
 	a.dbMgr = dbclient.NewManager(st, v, a.pool)
 	a.localMon = localmon.NewCollector()
 
@@ -113,8 +136,26 @@ func (a *App) startup(ctx context.Context) {
 	}
 }
 
+func (a *App) netDialFunc() func(ctx context.Context, host string, port int, bypassTun bool) (net.Conn, error) {
+	return netdial.DialContext
+}
+
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	if a.nodeAgent != nil && a.nodeAgent.Status().Running {
+		wailsRuntime.WindowHide(ctx)
+		return true
+	}
+	return false
+}
+
 func (a *App) shutdown(ctx context.Context) {
 	a.cancelAllTransfers()
+	if a.nodeAgent != nil {
+		a.nodeAgent.Stop()
+	}
+	if a.relayMgr != nil {
+		a.relayMgr.StopAll()
+	}
 	if a.agentSrv != nil {
 		a.agentSrv.Stop()
 	}
@@ -147,6 +188,9 @@ func (a *App) InitVault(masterPwd string) error {
 	}
 	_, _ = a.store.EnsureLocalHost()
 	a.vault.SetAutoLockMinutes(a.store.GetSettings().AutoLockMinutes)
+	if a.relayMgr != nil {
+		a.relayMgr.SyncSubscriptions()
+	}
 	return nil
 }
 
@@ -162,6 +206,9 @@ func (a *App) UnlockVault(masterPwd string) error {
 	}
 	_, _ = a.store.EnsureLocalHost()
 	a.vault.SetAutoLockMinutes(a.store.GetSettings().AutoLockMinutes)
+	if a.relayMgr != nil {
+		a.relayMgr.SyncSubscriptions()
+	}
 	return nil
 }
 

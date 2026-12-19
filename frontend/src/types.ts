@@ -34,6 +34,133 @@ export interface HostMeta {
   shellType?: 'sh' | 'powershell' | 'cmd' | 'wsl' | string;
   defaultWslDistro?: string;
   nginxDir: string;
+  connMode?: '' | 'direct' | 'relay' | 'jump';
+  relayId?: string;
+  relayNodeId?: string;
+  jumpHostId?: string;
+}
+
+export interface RelayProfile {
+  id: string;
+  name: string;
+  kind: 'official' | 'self_hosted' | string;
+  endpoint: string;
+  certFingerprint?: string;
+  managedHostId?: string;
+  listenPort?: number;
+  bypassTun: boolean;
+  enabled: boolean;
+}
+
+export interface RelayProfileInput extends RelayProfile {
+  masterToken?: string;
+}
+
+export interface RelayNodeInfo {
+  nodeId: string;
+  namespaceId: string;
+  name: string;
+  hostname: string;
+  osFamily: string;
+  arch: string;
+  sshPort: number;
+  sshReady: boolean;
+  appVersion: string;
+  mode: 'desktop' | 'cli' | string;
+  online: boolean;
+  remoteIp?: string;
+  lastSeenUnix: number;
+  connectedUnix?: number;
+  activeStreams: number;
+}
+
+export interface RelayRuntimeState {
+  relayId: string;
+  connected: boolean;
+  namespaceId?: string;
+  version?: string;
+  lastError?: string;
+  nodes: RelayNodeInfo[];
+}
+
+export interface RelayServerStatusResponse {
+  ok: boolean;
+  version: string;
+  namespaceId: string;
+  onlineNodes: number;
+  totalNodes: number;
+  activeStreams: number;
+  uptimeSeconds: number;
+  certFingerprint?: string;
+}
+
+export interface JoinBundleResult {
+  relayId: string;
+  bundle: string;
+  joinToken: string;
+  expiresAtUnix: number;
+  installCommand: string;
+  certFingerprint?: string;
+}
+
+export interface DeployRelayRequest {
+  hostId: string;
+  name: string;
+  publicHost: string;
+  listenPort: number;
+  noTls: boolean;
+}
+
+export interface RemoteRelayStatus {
+  installed: boolean;
+  active: boolean;
+  serviceState: string;
+  version: string;
+  certFingerprint: string;
+  logs?: string;
+}
+
+export interface LocalNodeConfig {
+  enabled: boolean;
+  autoStart: boolean;
+  nodeId: string;
+  namespaceId?: string;
+  nodeName: string;
+  relayEndpoint: string;
+  certFingerprint?: string;
+  nodeToken: string;
+  localSshPort: number;
+  mode: string;
+  bypassTun: boolean;
+}
+
+export interface LocalNodeAgentStatus {
+  running: boolean;
+  state: 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'revoked' | 'error' | string;
+  nodeId: string;
+  namespaceId: string;
+  nodeName: string;
+  relayEndpoint: string;
+  localSshPort: number;
+  localSshReady: boolean;
+  activeStreams: number;
+  lastError?: string;
+  connectedSince?: number;
+  osFamily: string;
+}
+
+export interface LocalNodeSetupResult {
+  config: LocalNodeConfig;
+  status: LocalNodeAgentStatus;
+}
+
+export interface LocalSSHGuide {
+  osFamily: string;
+  port: number;
+  ready: boolean;
+  title: string;
+  description: string;
+  commandHint?: string;
 }
 
 export interface HostSecretInput {

@@ -51,6 +51,73 @@ export namespace agentvault {
 
 }
 
+export namespace client {
+	
+	export class JoinBundleResult {
+	    relayId: string;
+	    bundle: string;
+	    joinToken: string;
+	    expiresAtUnix: number;
+	    installCommand: string;
+	    certFingerprint?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new JoinBundleResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.relayId = source["relayId"];
+	        this.bundle = source["bundle"];
+	        this.joinToken = source["joinToken"];
+	        this.expiresAtUnix = source["expiresAtUnix"];
+	        this.installCommand = source["installCommand"];
+	        this.certFingerprint = source["certFingerprint"];
+	    }
+	}
+	export class RelayRuntimeState {
+	    relayId: string;
+	    connected: boolean;
+	    namespaceId?: string;
+	    version?: string;
+	    lastError?: string;
+	    nodes: proto.NodeInfo[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RelayRuntimeState(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.relayId = source["relayId"];
+	        this.connected = source["connected"];
+	        this.namespaceId = source["namespaceId"];
+	        this.version = source["version"];
+	        this.lastError = source["lastError"];
+	        this.nodes = this.convertValues(source["nodes"], proto.NodeInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace dbclient {
 	
 	export class DBDatabaseSummary {
@@ -801,6 +868,53 @@ export namespace dbclient {
 
 }
 
+export namespace deploy {
+	
+	export class DeployRequest {
+	    hostId: string;
+	    name: string;
+	    publicHost: string;
+	    listenPort: number;
+	    noTls: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new DeployRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hostId = source["hostId"];
+	        this.name = source["name"];
+	        this.publicHost = source["publicHost"];
+	        this.listenPort = source["listenPort"];
+	        this.noTls = source["noTls"];
+	    }
+	}
+	export class RemoteRelayStatus {
+	    installed: boolean;
+	    active: boolean;
+	    serviceState: string;
+	    version: string;
+	    certFingerprint: string;
+	    logs?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RemoteRelayStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.installed = source["installed"];
+	        this.active = source["active"];
+	        this.serviceState = source["serviceState"];
+	        this.version = source["version"];
+	        this.certFingerprint = source["certFingerprint"];
+	        this.logs = source["logs"];
+	    }
+	}
+
+}
+
 export namespace localmon {
 	
 	export class BatterySnapshot {
@@ -1253,6 +1367,90 @@ export namespace main {
 	        this.passphrase = source["passphrase"];
 	    }
 	}
+	export class LocalNodeSetupResult {
+	    config: node.NodeConfig;
+	    status: node.AgentStatus;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalNodeSetupResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.config = this.convertValues(source["config"], node.NodeConfig);
+	        this.status = this.convertValues(source["status"], node.AgentStatus);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class LocalSSHGuide {
+	    osFamily: string;
+	    port: number;
+	    ready: boolean;
+	    title: string;
+	    description: string;
+	    commandHint?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalSSHGuide(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.osFamily = source["osFamily"];
+	        this.port = source["port"];
+	        this.ready = source["ready"];
+	        this.title = source["title"];
+	        this.description = source["description"];
+	        this.commandHint = source["commandHint"];
+	    }
+	}
+	export class RelayProfileInput {
+	    id: string;
+	    name: string;
+	    kind: string;
+	    endpoint: string;
+	    certFingerprint?: string;
+	    managedHostId?: string;
+	    listenPort?: number;
+	    bypassTun: boolean;
+	    enabled: boolean;
+	    masterToken?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RelayProfileInput(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.endpoint = source["endpoint"];
+	        this.certFingerprint = source["certFingerprint"];
+	        this.managedHostId = source["managedHostId"];
+	        this.listenPort = source["listenPort"];
+	        this.bypassTun = source["bypassTun"];
+	        this.enabled = source["enabled"];
+	        this.masterToken = source["masterToken"];
+	    }
+	}
 
 }
 
@@ -1280,6 +1478,148 @@ export namespace netdial {
 	        this.hasIPv6Default = source["hasIPv6Default"];
 	        this.hasTun = source["hasTun"];
 	        this.tunIfaces = source["tunIfaces"];
+	    }
+	}
+
+}
+
+export namespace node {
+	
+	export class AgentStatus {
+	    running: boolean;
+	    state: string;
+	    nodeId: string;
+	    namespaceId: string;
+	    nodeName: string;
+	    relayEndpoint: string;
+	    localSshPort: number;
+	    localSshReady: boolean;
+	    activeStreams: number;
+	    lastError?: string;
+	    connectedSince?: number;
+	    osFamily: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AgentStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.state = source["state"];
+	        this.nodeId = source["nodeId"];
+	        this.namespaceId = source["namespaceId"];
+	        this.nodeName = source["nodeName"];
+	        this.relayEndpoint = source["relayEndpoint"];
+	        this.localSshPort = source["localSshPort"];
+	        this.localSshReady = source["localSshReady"];
+	        this.activeStreams = source["activeStreams"];
+	        this.lastError = source["lastError"];
+	        this.connectedSince = source["connectedSince"];
+	        this.osFamily = source["osFamily"];
+	    }
+	}
+	export class NodeConfig {
+	    enabled: boolean;
+	    autoStart: boolean;
+	    nodeId: string;
+	    namespaceId?: string;
+	    nodeName: string;
+	    relayEndpoint: string;
+	    certFingerprint?: string;
+	    nodeToken: string;
+	    localSshPort: number;
+	    mode: string;
+	    bypassTun: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new NodeConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.autoStart = source["autoStart"];
+	        this.nodeId = source["nodeId"];
+	        this.namespaceId = source["namespaceId"];
+	        this.nodeName = source["nodeName"];
+	        this.relayEndpoint = source["relayEndpoint"];
+	        this.certFingerprint = source["certFingerprint"];
+	        this.nodeToken = source["nodeToken"];
+	        this.localSshPort = source["localSshPort"];
+	        this.mode = source["mode"];
+	        this.bypassTun = source["bypassTun"];
+	    }
+	}
+
+}
+
+export namespace proto {
+	
+	export class NodeInfo {
+	    nodeId: string;
+	    namespaceId: string;
+	    name: string;
+	    hostname: string;
+	    osFamily: string;
+	    arch: string;
+	    sshPort: number;
+	    sshReady: boolean;
+	    appVersion: string;
+	    mode: string;
+	    online: boolean;
+	    remoteIp?: string;
+	    lastSeenUnix: number;
+	    connectedUnix?: number;
+	    activeStreams: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new NodeInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.nodeId = source["nodeId"];
+	        this.namespaceId = source["namespaceId"];
+	        this.name = source["name"];
+	        this.hostname = source["hostname"];
+	        this.osFamily = source["osFamily"];
+	        this.arch = source["arch"];
+	        this.sshPort = source["sshPort"];
+	        this.sshReady = source["sshReady"];
+	        this.appVersion = source["appVersion"];
+	        this.mode = source["mode"];
+	        this.online = source["online"];
+	        this.remoteIp = source["remoteIp"];
+	        this.lastSeenUnix = source["lastSeenUnix"];
+	        this.connectedUnix = source["connectedUnix"];
+	        this.activeStreams = source["activeStreams"];
+	    }
+	}
+	export class ServerStatusResponse {
+	    ok: boolean;
+	    version: string;
+	    namespaceId: string;
+	    onlineNodes: number;
+	    totalNodes: number;
+	    activeStreams: number;
+	    uptimeSeconds: number;
+	    certFingerprint?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ServerStatusResponse(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ok = source["ok"];
+	        this.version = source["version"];
+	        this.namespaceId = source["namespaceId"];
+	        this.onlineNodes = source["onlineNodes"];
+	        this.totalNodes = source["totalNodes"];
+	        this.activeStreams = source["activeStreams"];
+	        this.uptimeSeconds = source["uptimeSeconds"];
+	        this.certFingerprint = source["certFingerprint"];
 	    }
 	}
 
@@ -2886,6 +3226,10 @@ export namespace store {
 	    shellType?: string;
 	    defaultWslDistro?: string;
 	    nginxDir: string;
+	    connMode?: string;
+	    relayId?: string;
+	    relayNodeId?: string;
+	    jumpHostId?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new HostMeta(source);
@@ -2911,6 +3255,10 @@ export namespace store {
 	        this.shellType = source["shellType"];
 	        this.defaultWslDistro = source["defaultWslDistro"];
 	        this.nginxDir = source["nginxDir"];
+	        this.connMode = source["connMode"];
+	        this.relayId = source["relayId"];
+	        this.relayNodeId = source["relayNodeId"];
+	        this.jumpHostId = source["jumpHostId"];
 	    }
 	}
 	export class QuickAction {
@@ -2927,6 +3275,34 @@ export namespace store {
 	        this.id = source["id"];
 	        this.label = source["label"];
 	        this.cmd = source["cmd"];
+	    }
+	}
+	export class RelayProfile {
+	    id: string;
+	    name: string;
+	    kind: string;
+	    endpoint: string;
+	    certFingerprint?: string;
+	    managedHostId?: string;
+	    listenPort?: number;
+	    bypassTun: boolean;
+	    enabled: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new RelayProfile(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.endpoint = source["endpoint"];
+	        this.certFingerprint = source["certFingerprint"];
+	        this.managedHostId = source["managedHostId"];
+	        this.listenPort = source["listenPort"];
+	        this.bypassTun = source["bypassTun"];
+	        this.enabled = source["enabled"];
 	    }
 	}
 	export class ServiceGroup {

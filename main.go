@@ -35,7 +35,8 @@ func main() {
 			setDockIcon(appIcon)
 			app.startup(ctx)
 		},
-		OnShutdown: app.shutdown,
+		OnBeforeClose: app.beforeClose,
+		OnShutdown:    app.shutdown,
 		Mac: &mac.Options{
 			TitleBar:             mac.TitleBarHiddenInset(),
 			WebviewIsTransparent: false,

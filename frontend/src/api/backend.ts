@@ -13,6 +13,7 @@ import type {
   CronTabDoc,
   DBConnMeta,
   DDLTableSpec,
+  DeployRelayRequest,
   DirScanResult,
   DiscoveredDB,
   DiscoveredItem,
@@ -36,8 +37,11 @@ import type {
   HostMeta,
   HostMetrics,
   HostSecretInput,
+  JoinBundleResult,
   LocalMonitorSnapshot,
   LocalNetStatus,
+  LocalNodeSetupResult,
+  LocalSSHGuide,
   MongoCollectionSummary,
   MongoIndexInfo,
   MongoOverview,
@@ -52,6 +56,12 @@ import type {
   RedisKeyValue,
   RedisOverview,
   RedisScanResult,
+  RelayNodeInfo,
+  RelayProfile,
+  RelayProfileInput,
+  RelayRuntimeState,
+  RelayServerStatusResponse,
+  RemoteRelayStatus,
   RowMutation,
   ServiceGroup,
   Settings,
@@ -390,4 +400,31 @@ export const api = {
   getPendingAgentApprovals: () => appMethod<AgentApprovalRequest[]>('GetPendingAgentApprovals'),
   resolveAgentApproval: (id: string, approved: boolean) => appMethod<boolean>('ResolveAgentApproval', id, approved),
   revokeAgentHostApproval: (hostId: string) => appMethod<void>('RevokeAgentHostApproval', hostId),
+
+  // Relay Network & Local Controlled Node
+  listRelays: () => appMethod<RelayProfile[]>('ListRelays'),
+  listRelayRuntimeStates: () => appMethod<RelayRuntimeState[]>('ListRelayRuntimeStates'),
+  testRelayConnection: (endpoint: string, certFingerprint: string, masterToken: string, bypassTun: boolean) =>
+    appMethod<RelayServerStatusResponse>('TestRelayConnection', endpoint, certFingerprint, masterToken, bypassTun),
+  saveRelayProfile: (input: RelayProfileInput) => appMethod<RelayProfile>('SaveRelayProfile', input),
+  deleteRelayProfile: (id: string) => appMethod<void>('DeleteRelayProfile', id),
+  refreshRelayNodes: (relayId: string) => appMethod<RelayNodeInfo[]>('RefreshRelayNodes', relayId),
+  createRelayJoinBundle: (relayId: string, label: string, ttlMinutes: number, maxUses: number) =>
+    appMethod<JoinBundleResult>('CreateRelayJoinBundle', relayId, label, ttlMinutes, maxUses),
+  revokeRelayNode: (relayId: string, nodeId: string) => appMethod<void>('RevokeRelayNode', relayId, nodeId),
+  deploySelfHostedRelay: (req: DeployRelayRequest) => appMethod<RelayProfile>('DeploySelfHostedRelay', req),
+  manageRemoteRelay: (relayId: string, action: string) =>
+    appMethod<RemoteRelayStatus>('ManageRemoteRelay', relayId, action),
+
+  getLocalNodeState: () => appMethod<LocalNodeSetupResult>('GetLocalNodeState'),
+  pairLocalNodeWithBundle: (bundleStr: string, nodeName: string, localSshPort: number, bypassTun: boolean) =>
+    appMethod<LocalNodeSetupResult>('PairLocalNodeWithBundle', bundleStr, nodeName, localSshPort, bypassTun),
+  pairLocalNodeWithRelay: (relayId: string, nodeName: string, localSshPort: number) =>
+    appMethod<LocalNodeSetupResult>('PairLocalNodeWithRelay', relayId, nodeName, localSshPort),
+  setLocalNodeEnabled: (enabled: boolean) => appMethod<LocalNodeSetupResult>('SetLocalNodeEnabled', enabled),
+  updateLocalNodeSettings: (nodeName: string, localSshPort: number, autoStart: boolean, bypassTun: boolean) =>
+    appMethod<LocalNodeSetupResult>('UpdateLocalNodeSettings', nodeName, localSshPort, autoStart, bypassTun),
+  unpairLocalNode: () => appMethod<LocalNodeSetupResult>('UnpairLocalNode'),
+  getLocalSSHGuide: (port: number) => appMethod<LocalSSHGuide>('GetLocalSSHGuide', port),
+  openLocalSSHSettings: () => appMethod<void>('OpenLocalSSHSettings'),
 };

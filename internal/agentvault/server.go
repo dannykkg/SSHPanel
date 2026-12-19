@@ -643,7 +643,7 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 	resp := RPCResponse{
 		OK:            true,
 		AuthType:      meta.AuthType,
-		BypassTun:     meta.BypassTun,
+		BypassTun:     meta.BypassTun || meta.ConnMode == "relay" || meta.ConnMode == "jump",
 		SessionTicket: sessTicket,
 	}
 
@@ -670,7 +670,11 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 		mech = "单次密钥代签"
 	}
 
-	if meta.BypassTun {
+	if meta.ConnMode == "relay" {
+		mech += " · Relay 中转"
+	} else if meta.ConnMode == "jump" {
+		mech += " · 跳板机中转"
+	} else if meta.BypassTun {
 		mech += " · 绕过 TUN"
 	}
 	s.recordLog(cmdLog, meta.Alias, mech, true)
@@ -973,8 +977,16 @@ func (s *Server) handleDial(conn net.Conn, reader *bufio.Reader, ticket string) 
 	s.vault.BeginActiveOp()
 	defer s.vault.EndActiveOp()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	remote, err := dial(ctx, entry.host, entry.port, entry.bypassTun)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	var (
+		remote net.Conn
+		err    error
+	)
+	if meta, hasMeta := s.store.GetHost(entry.hostID); hasMeta && (meta.ConnMode == "relay" || meta.ConnMode == "jump") && s.pool != nil {
+		remote, _, err = s.pool.DialHostTransport(ctx, meta)
+	} else {
+		remote, err = dial(ctx, entry.host, entry.port, entry.bypassTun)
+	}
 	cancel()
 	if err != nil {
 		writeResp(conn, RPCResponse{OK: false, Error: err.Error()})

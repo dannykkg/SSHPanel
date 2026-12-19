@@ -66,6 +66,10 @@ export function ControlWindowsService(arg1, arg2, arg3) {
   return window['go']['main']['App']['ControlWindowsService'](arg1, arg2, arg3);
 }
 
+export function CreateRelayJoinBundle(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['CreateRelayJoinBundle'](arg1, arg2, arg3, arg4);
+}
+
 export function DeleteComposeProjectMeta(arg1) {
   return window['go']['main']['App']['DeleteComposeProjectMeta'](arg1);
 }
@@ -96,6 +100,14 @@ export function DeleteHost(arg1) {
 
 export function DeletePath(arg1, arg2) {
   return window['go']['main']['App']['DeletePath'](arg1, arg2);
+}
+
+export function DeleteRelayProfile(arg1) {
+  return window['go']['main']['App']['DeleteRelayProfile'](arg1);
+}
+
+export function DeploySelfHostedRelay(arg1) {
+  return window['go']['main']['App']['DeploySelfHostedRelay'](arg1);
 }
 
 export function DetectCaddy(arg1) {
@@ -156,6 +168,14 @@ export function GetLocalMonitorSnapshot(arg1) {
 
 export function GetLocalNetStatus() {
   return window['go']['main']['App']['GetLocalNetStatus']();
+}
+
+export function GetLocalNodeState() {
+  return window['go']['main']['App']['GetLocalNodeState']();
+}
+
+export function GetLocalSSHGuide(arg1) {
+  return window['go']['main']['App']['GetLocalSSHGuide'](arg1);
 }
 
 export function GetPendingAgentApprovals() {
@@ -270,6 +290,14 @@ export function ListPm2(arg1) {
   return window['go']['main']['App']['ListPm2'](arg1);
 }
 
+export function ListRelayRuntimeStates() {
+  return window['go']['main']['App']['ListRelayRuntimeStates']();
+}
+
+export function ListRelays() {
+  return window['go']['main']['App']['ListRelays']();
+}
+
 export function ListSupervisorConfs(arg1) {
   return window['go']['main']['App']['ListSupervisorConfs'](arg1);
 }
@@ -300,6 +328,10 @@ export function ListWorkbench() {
 
 export function LockVault() {
   return window['go']['main']['App']['LockVault']();
+}
+
+export function ManageRemoteRelay(arg1, arg2) {
+  return window['go']['main']['App']['ManageRemoteRelay'](arg1, arg2);
 }
 
 export function Mkdir(arg1, arg2) {
@@ -378,12 +410,24 @@ export function OpenExternalURL(arg1) {
   return window['go']['main']['App']['OpenExternalURL'](arg1);
 }
 
+export function OpenLocalSSHSettings() {
+  return window['go']['main']['App']['OpenLocalSSHSettings']();
+}
+
 export function OpenTerminal(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['OpenTerminal'](arg1, arg2, arg3, arg4);
 }
 
 export function OpenTerminalWithCmd(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['OpenTerminalWithCmd'](arg1, arg2, arg3, arg4, arg5);
+}
+
+export function PairLocalNodeWithBundle(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['PairLocalNodeWithBundle'](arg1, arg2, arg3, arg4);
+}
+
+export function PairLocalNodeWithRelay(arg1, arg2, arg3) {
+  return window['go']['main']['App']['PairLocalNodeWithRelay'](arg1, arg2, arg3);
 }
 
 export function ParseINIConfig(arg1, arg2) {
@@ -506,6 +550,10 @@ export function RefreshAllStatus() {
   return window['go']['main']['App']['RefreshAllStatus']();
 }
 
+export function RefreshRelayNodes(arg1) {
+  return window['go']['main']['App']['RefreshRelayNodes'](arg1);
+}
+
 export function RemoveDockerImage(arg1, arg2, arg3) {
   return window['go']['main']['App']['RemoveDockerImage'](arg1, arg2, arg3);
 }
@@ -524,6 +572,10 @@ export function ResolveAgentApproval(arg1, arg2) {
 
 export function RevokeAgentHostApproval(arg1) {
   return window['go']['main']['App']['RevokeAgentHostApproval'](arg1);
+}
+
+export function RevokeRelayNode(arg1, arg2) {
+  return window['go']['main']['App']['RevokeRelayNode'](arg1, arg2);
 }
 
 export function RollbackConfigBackup(arg1, arg2, arg3) {
@@ -586,6 +638,10 @@ export function SaveINIConfig(arg1, arg2, arg3) {
   return window['go']['main']['App']['SaveINIConfig'](arg1, arg2, arg3);
 }
 
+export function SaveRelayProfile(arg1) {
+  return window['go']['main']['App']['SaveRelayProfile'](arg1);
+}
+
 export function SaveSettings(arg1) {
   return window['go']['main']['App']['SaveSettings'](arg1);
 }
@@ -608,6 +664,10 @@ export function SetHostAllowAgent(arg1, arg2) {
 
 export function SetHostSudoPassword(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetHostSudoPassword'](arg1, arg2, arg3);
+}
+
+export function SetLocalNodeEnabled(arg1) {
+  return window['go']['main']['App']['SetLocalNodeEnabled'](arg1);
 }
 
 export function SimulateAgentCheck(arg1) {
@@ -678,6 +738,10 @@ export function TestNginx(arg1) {
   return window['go']['main']['App']['TestNginx'](arg1);
 }
 
+export function TestRelayConnection(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['TestRelayConnection'](arg1, arg2, arg3, arg4);
+}
+
 export function ToggleFirewall(arg1, arg2, arg3) {
   return window['go']['main']['App']['ToggleFirewall'](arg1, arg2, arg3);
 }
@@ -694,12 +758,20 @@ export function UnlockVault(arg1) {
   return window['go']['main']['App']['UnlockVault'](arg1);
 }
 
+export function UnpairLocalNode() {
+  return window['go']['main']['App']['UnpairLocalNode']();
+}
+
 export function UpdateHostBookmarks(arg1, arg2) {
   return window['go']['main']['App']['UpdateHostBookmarks'](arg1, arg2);
 }
 
 export function UpdateHostNginxDir(arg1, arg2) {
   return window['go']['main']['App']['UpdateHostNginxDir'](arg1, arg2);
+}
+
+export function UpdateLocalNodeSettings(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UpdateLocalNodeSettings'](arg1, arg2, arg3, arg4);
 }
 
 export function UploadFilesDialog(arg1, arg2) {

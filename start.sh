@@ -32,8 +32,25 @@ refresh_mac_icon_cache() {
   fi
 }
 
+build_relay_assets() {
+  echo "==> 交叉编译并压缩 sp-relay 与 sp-node (linux/amd64, linux/arm64)..."
+  mkdir -p "$ROOT_DIR/bin/relay"
+  for bin in sp-relay sp-node; do
+    for arch in amd64 arm64; do
+      local raw="$ROOT_DIR/bin/relay/${bin}-linux-${arch}"
+      local gz="${raw}.gz"
+      (cd "$ROOT_DIR" && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$raw" "./cmd/$bin")
+      gzip -9 -f "$raw"
+    done
+  done
+  echo "==> 编译本机 sp-relay 与 sp-node..."
+  (cd "$ROOT_DIR" && go build -o "$ROOT_DIR/bin/sp-relay" ./cmd/sp-relay)
+  (cd "$ROOT_DIR" && go build -o "$ROOT_DIR/bin/sp-node" ./cmd/sp-node)
+}
+
 do_build() {
   require_wails
+  build_relay_assets
   echo "==> 编译 SSHPanel.app ..."
   (cd "$ROOT_DIR" && "$WAILS_BIN" build -clean)
   echo "==> 编译 sp 命令行工具..."
@@ -41,10 +58,13 @@ do_build() {
   (cd "$ROOT_DIR" && go build -o "$SP_BIN" ./cmd/sp)
   cp "$SP_BIN" "$APP_PATH/Contents/MacOS/sp"
   chmod +x "$APP_PATH/Contents/MacOS/sp"
+  mkdir -p "$APP_PATH/Contents/Resources/relay"
+  cp "$ROOT_DIR/bin/relay/"*.gz "$APP_PATH/Contents/Resources/relay/"
   refresh_mac_icon_cache "$APP_PATH"
   echo "==> 构建完成："
-  echo "    应用: $APP_PATH"
-  echo "    CLI : $SP_BIN"
+  echo "    应用  : $APP_PATH"
+  echo "    CLI   : $SP_BIN"
+  echo "    Relay : $ROOT_DIR/bin/relay/*.gz (已打包至应用 Resources)"
 }
 
 do_open() {

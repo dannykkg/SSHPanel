@@ -3,11 +3,14 @@
 import {services} from '../models';
 import {store} from '../models';
 import {sshpool} from '../models';
+import {client} from '../models';
+import {deploy} from '../models';
 import {dbclient} from '../models';
 import {agentvault} from '../models';
 import {localmon} from '../models';
 import {netdial} from '../models';
 import {main} from '../models';
+import {proto} from '../models';
 
 export function AddFirewallRule(arg1:string,arg2:services.FirewallRuleInput):Promise<string>;
 
@@ -41,6 +44,8 @@ export function ControlSystemd(arg1:string,arg2:string,arg3:string):Promise<stri
 
 export function ControlWindowsService(arg1:string,arg2:string,arg3:string):Promise<string>;
 
+export function CreateRelayJoinBundle(arg1:string,arg2:string,arg3:number,arg4:number):Promise<client.JoinBundleResult>;
+
 export function DeleteComposeProjectMeta(arg1:string):Promise<void>;
 
 export function DeleteDBConn(arg1:string):Promise<void>;
@@ -56,6 +61,10 @@ export function DeleteGroup(arg1:string):Promise<void>;
 export function DeleteHost(arg1:string):Promise<void>;
 
 export function DeletePath(arg1:string,arg2:string):Promise<void>;
+
+export function DeleteRelayProfile(arg1:string):Promise<void>;
+
+export function DeploySelfHostedRelay(arg1:deploy.DeployRequest):Promise<store.RelayProfile>;
 
 export function DetectCaddy(arg1:string):Promise<services.CaddyDoc>;
 
@@ -86,6 +95,10 @@ export function GetInitialDir(arg1:string):Promise<string>;
 export function GetLocalMonitorSnapshot(arg1:boolean):Promise<localmon.Snapshot>;
 
 export function GetLocalNetStatus():Promise<netdial.LocalNetStatus>;
+
+export function GetLocalNodeState():Promise<main.LocalNodeSetupResult>;
+
+export function GetLocalSSHGuide(arg1:number):Promise<main.LocalSSHGuide>;
 
 export function GetPendingAgentApprovals():Promise<Array<agentvault.ApprovalRequest>>;
 
@@ -143,6 +156,10 @@ export function ListNginxConfs(arg1:string,arg2:string):Promise<Array<services.N
 
 export function ListPm2(arg1:string):Promise<Array<services.Pm2Process>>;
 
+export function ListRelayRuntimeStates():Promise<Array<client.RelayRuntimeState>>;
+
+export function ListRelays():Promise<Array<store.RelayProfile>>;
+
 export function ListSupervisorConfs(arg1:string):Promise<Array<services.SupervisorConfFile>>;
 
 export function ListSupervisorProcs(arg1:string):Promise<Array<services.SupervisorProc>>;
@@ -158,6 +175,8 @@ export function ListWindowsServices(arg1:string):Promise<Array<services.WindowsS
 export function ListWorkbench():Promise<Array<store.WorkbenchItem>>;
 
 export function LockVault():Promise<void>;
+
+export function ManageRemoteRelay(arg1:string,arg2:string):Promise<deploy.RemoteRelayStatus>;
 
 export function Mkdir(arg1:string,arg2:string):Promise<void>;
 
@@ -197,9 +216,15 @@ export function OpenExternalRDP(arg1:string):Promise<string>;
 
 export function OpenExternalURL(arg1:string):Promise<void>;
 
+export function OpenLocalSSHSettings():Promise<void>;
+
 export function OpenTerminal(arg1:string,arg2:string,arg3:number,arg4:number):Promise<string>;
 
 export function OpenTerminalWithCmd(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number):Promise<string>;
+
+export function PairLocalNodeWithBundle(arg1:string,arg2:string,arg3:number,arg4:boolean):Promise<main.LocalNodeSetupResult>;
+
+export function PairLocalNodeWithRelay(arg1:string,arg2:string,arg3:number):Promise<main.LocalNodeSetupResult>;
 
 export function ParseINIConfig(arg1:string,arg2:string):Promise<Array<services.SystemdUnitBlock>>;
 
@@ -261,6 +286,8 @@ export function RedisSetTTL(arg1:string,arg2:number,arg3:string,arg4:number):Pro
 
 export function RefreshAllStatus():Promise<void>;
 
+export function RefreshRelayNodes(arg1:string):Promise<Array<proto.NodeInfo>>;
+
 export function RemoveDockerImage(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function RemoveWorkbenchItem(arg1:string):Promise<void>;
@@ -270,6 +297,8 @@ export function ResizeTerminal(arg1:string,arg2:number,arg3:number):Promise<void
 export function ResolveAgentApproval(arg1:string,arg2:boolean):Promise<boolean>;
 
 export function RevokeAgentHostApproval(arg1:string):Promise<void>;
+
+export function RevokeRelayNode(arg1:string,arg2:string):Promise<void>;
 
 export function RollbackConfigBackup(arg1:string,arg2:string,arg3:string):Promise<void>;
 
@@ -301,6 +330,8 @@ export function SaveHost(arg1:store.HostMeta,arg2:main.HostSecretInput):Promise<
 
 export function SaveINIConfig(arg1:string,arg2:string,arg3:Array<services.SystemdUnitBlock>):Promise<void>;
 
+export function SaveRelayProfile(arg1:main.RelayProfileInput):Promise<store.RelayProfile>;
+
 export function SaveSettings(arg1:store.Settings):Promise<void>;
 
 export function SaveWorkbenchItem(arg1:store.WorkbenchItem):Promise<store.WorkbenchItem>;
@@ -312,6 +343,8 @@ export function SetAgentGlobal(arg1:boolean):Promise<void>;
 export function SetHostAllowAgent(arg1:string,arg2:boolean):Promise<store.HostMeta>;
 
 export function SetHostSudoPassword(arg1:string,arg2:string,arg3:boolean):Promise<void>;
+
+export function SetLocalNodeEnabled(arg1:boolean):Promise<main.LocalNodeSetupResult>;
 
 export function SimulateAgentCheck(arg1:string):Promise<agentvault.AgentLog>;
 
@@ -347,6 +380,8 @@ export function TestDBConn(arg1:store.DBConnMeta,arg2:string):Promise<string>;
 
 export function TestNginx(arg1:string):Promise<services.NginxSaveResult>;
 
+export function TestRelayConnection(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<proto.ServerStatusResponse>;
+
 export function ToggleFirewall(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function ToggleHostBypassTun(arg1:string):Promise<store.HostMeta>;
@@ -355,9 +390,13 @@ export function TouchActivity():Promise<void>;
 
 export function UnlockVault(arg1:string):Promise<void>;
 
+export function UnpairLocalNode():Promise<main.LocalNodeSetupResult>;
+
 export function UpdateHostBookmarks(arg1:string,arg2:Array<string>):Promise<void>;
 
 export function UpdateHostNginxDir(arg1:string,arg2:string):Promise<store.HostMeta>;
+
+export function UpdateLocalNodeSettings(arg1:string,arg2:number,arg3:boolean,arg4:boolean):Promise<main.LocalNodeSetupResult>;
 
 export function UploadFilesDialog(arg1:string,arg2:string):Promise<number>;
 

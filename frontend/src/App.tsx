@@ -8,6 +8,10 @@ import type {
   HostMeta,
   HostMetrics,
   LocalNetStatus,
+  LocalNodeAgentStatus,
+  LocalNodeSetupResult,
+  RelayProfile,
+  RelayRuntimeState,
   ServiceGroup,
   Settings,
   SystemdUnitBlock,
@@ -30,6 +34,7 @@ import {
   BindGitRepoModal,
   GitCredModal,
   HostModal,
+  type HostModalPrefill,
   PromptInputModal,
   SmartServiceWizardModal,
   SystemdBlocksModal,
@@ -38,10 +43,11 @@ import {
 import { WorkbenchView } from './views/WorkbenchView';
 import { HostDetailView, type HostTab } from './views/HostDetailView';
 import { AgentVaultView } from './views/AgentVaultView';
+import { RelayView } from './views/RelayView';
 
 type ModalState =
   | null
-  | { type: 'host'; host?: HostMeta | null }
+  | { type: 'host'; host?: HostMeta | null; prefill?: HostModalPrefill | null }
   | { type: 'wizard' }
   | { type: 'new_group' }
   | { type: 'new_folder'; cwd: string; onDone: () => void }
@@ -68,7 +74,7 @@ type ModalState =
 
 export const App: React.FC = () => {
   const [vaultState, setVaultState] = useState<VaultState>('locked');
-  const [view, setView] = useState<'workbench' | 'host' | 'agent'>('workbench');
+  const [view, setView] = useState<'workbench' | 'host' | 'agent' | 'relay'>('workbench');
   const [activeHostId, setActiveHostId] = useState('');
   const [activeHostTab, setActiveHostTab] = useState<HostTab>('files');
   const [hostInitDir, setHostInitDir] = useState<string | undefined>(undefined);
@@ -88,6 +94,9 @@ export const App: React.FC = () => {
   const [agentLogs, setAgentLogs] = useState<AgentLog[]>([]);
   const [approvedAgentHostIds, setApprovedAgentHostIds] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<AgentApprovalRequest[]>([]);
+  const [relays, setRelays] = useState<RelayProfile[]>([]);
+  const [relayStates, setRelayStates] = useState<Record<string, RelayRuntimeState>>({});
+  const [localNode, setLocalNode] = useState<LocalNodeSetupResult | null>(null);
 
   const [metricsMap, setMetricsMap] = useState<Record<string, HostMetrics>>({});
   const [wbStatusMap, setWbStatusMap] = useState<Record<string, WorkbenchLiveStatus>>({});
@@ -116,9 +125,21 @@ export const App: React.FC = () => {
     toastTimer.current = window.setTimeout(() => setToast(''), 2800);
   }, []);
 
+  const reloadRelays = useCallback(async () => {
+    try {
+      const [rList, rStates] = await Promise.all([api.listRelays(), api.listRelayRuntimeStates()]);
+      setRelays(rList || []);
+      const map: Record<string, RelayRuntimeState> = {};
+      for (const st of rStates || []) {
+        map[st.relayId] = st;
+      }
+      setRelayStates(map);
+    } catch {}
+  }, []);
+
   const loadWorkspaceData = useCallback(async () => {
     try {
-      const [hList, gList, wbList, gcList, cfg, aLogs, approvedIds, pendingList, net] = await Promise.all([
+      const [hList, gList, wbList, gcList, cfg, aLogs, approvedIds, pendingList, net, rList, rStates] = await Promise.all([
         api.listHosts(),
         api.listGroups(),
         api.listWorkbench(),
@@ -128,6 +149,8 @@ export const App: React.FC = () => {
         api.getApprovedAgentHostIDs(),
         api.getPendingAgentApprovals(),
         api.getLocalNetStatus(),
+        api.listRelays().catch(() => [] as RelayProfile[]),
+        api.listRelayRuntimeStates().catch(() => [] as RelayRuntimeState[]),
       ]);
       setHosts(hList || []);
       setGroups(gList || []);
@@ -141,6 +164,12 @@ export const App: React.FC = () => {
       setApprovedAgentHostIds(approvedIds || []);
       setPendingApprovals(pendingList || []);
       setNetStatus(net);
+      setRelays(rList || []);
+      const rMap: Record<string, RelayRuntimeState> = {};
+      for (const st of rStates || []) {
+        rMap[st.relayId] = st;
+      }
+      setRelayStates(rMap);
       if (hList && hList.length > 0 && !activeHostId) {
         setActiveHostId(hList[0].id);
         setTermHostId(hList[0].id);
@@ -166,6 +195,10 @@ export const App: React.FC = () => {
       .getLocalNetStatus()
       .then(setNetStatus)
       .catch(() => {});
+    api
+      .getLocalNodeState()
+      .then(setLocalNode)
+      .catch(() => {});
   }, []);
 
   // Real-time Wails events
@@ -178,6 +211,8 @@ export const App: React.FC = () => {
         setPaletteOpen(false);
         setPendingApprovals([]);
         setApprovedAgentHostIds([]);
+        setRelays([]);
+        setRelayStates({});
         setTransfers([]);
         setCancelingTransferIds(new Set());
       }),
@@ -222,6 +257,12 @@ export const App: React.FC = () => {
       }),
       onEvent<string[]>('agent:approvals:changed', (ids) => {
         setApprovedAgentHostIds(ids || []);
+      }),
+      onEvent<RelayRuntimeState>('relay:state', (st) => {
+        setRelayStates((prev) => ({ ...prev, [st.relayId]: st }));
+      }),
+      onEvent<LocalNodeAgentStatus>('relay:node:status', (st) => {
+        setLocalNode((prev) => (prev ? { ...prev, status: st } : prev));
       }),
     ];
     return () => offs.forEach((off) => off());
@@ -520,6 +561,21 @@ export const App: React.FC = () => {
               className={`dot ${settings.agentGlobalEnabled ? 'dot-ok dot-still' : 'dot-off'}`}
             />
           </button>
+          <button
+            onClick={() => setView('relay')}
+            className={`nav ${view === 'relay' ? 'on' : ''}`}
+          >
+            <Icon name="route" />
+            <span className="flex-1">中转网络</span>
+            <span
+              className={`dot ${
+                Object.values(relayStates).some((s) => s.connected) ||
+                localNode?.status.state === 'connected'
+                  ? 'dot-ok dot-still'
+                  : 'dot-off'
+              }`}
+            />
+          </button>
         </div>
 
         <div className="px-4 pt-7 pb-1.5 flex items-center justify-between">
@@ -553,7 +609,19 @@ export const App: React.FC = () => {
                 {h.isLocal ? (
                   <span className="text-[11px] opacity-55">本机</span>
                 ) : (
-                  m?.online && <span className="text-[12px] num opacity-50">{m.latencyMs}ms</span>
+                  <span className="flex items-center gap-1 shrink-0">
+                    {h.connMode === 'relay' && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
+                        Relay
+                      </span>
+                    )}
+                    {h.connMode === 'jump' && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
+                        跳板
+                      </span>
+                    )}
+                    {m?.online && <span className="text-[12px] num opacity-50">{m.latencyMs}ms</span>}
+                  </span>
                 )}
               </button>
             );
@@ -596,6 +664,8 @@ export const App: React.FC = () => {
               <span className="font-medium">工作台</span>
             ) : view === 'agent' ? (
               <span className="font-medium">AI 鉴权</span>
+            ) : view === 'relay' ? (
+              <span className="font-medium">中转网络</span>
             ) : (
               <>
                 <span className="text-[var(--mut)]">主机</span>
@@ -883,6 +953,44 @@ export const App: React.FC = () => {
               onToast={showToast}
             />
           )}
+
+          {view === 'relay' && (
+            <RelayView
+              hosts={hosts}
+              relays={relays}
+              relayStates={relayStates}
+              localNode={localNode}
+              onRelaysChanged={reloadRelays}
+              onLocalNodeChanged={setLocalNode}
+              onAddHostFromNode={(rp, node) => {
+                const cleanAlias =
+                  node.name
+                    .toLowerCase()
+                    .replace(/[^a-z0-9_-]+/g, '-')
+                    .replace(/^-+|-+$/g, '')
+                    .slice(0, 32) || node.nodeId;
+                setModal({
+                  type: 'host',
+                  host: null,
+                  prefill: {
+                    name: node.name,
+                    alias: cleanAlias,
+                    osFamily: node.osFamily === 'windows' ? 'windows' : 'linux',
+                    connMode: 'relay',
+                    relayId: rp.id,
+                    relayNodeId: node.nodeId,
+                  },
+                });
+              }}
+              onOpenHost={(hid) => selectHost(hid, 'files')}
+              onOpenLogs={(title, content) => setModal({ type: 'logs', title, content })}
+              onNeedSudo={(host, actionDesc, retry) =>
+                setSudoPrompt({ host, actionDesc, onSuccess: retry })
+              }
+              onRequestConfirm={setConfirmSpec}
+              onToast={showToast}
+            />
+          )}
         </main>
 
         {/* Real xterm.js Contextual Terminal Drawer */}
@@ -936,6 +1044,10 @@ export const App: React.FC = () => {
       {modal?.type === 'host' && (
         <HostModal
           editHost={modal.host}
+          prefill={modal.prefill}
+          allHosts={hosts}
+          relays={relays}
+          relayStates={relayStates}
           onClose={() => setModal(null)}
           onSaved={async (saved) => {
             const list = await api.listHosts();

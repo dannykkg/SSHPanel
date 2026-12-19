@@ -8,6 +8,8 @@ import type {
   GitRepoBinding,
   HostMeta,
   QuickAction,
+  RelayProfile,
+  RelayRuntimeState,
   ServiceGroup,
   SystemdUnitBlock,
   WorkbenchItem,
@@ -54,18 +56,46 @@ export const ModalShell: React.FC<{
 );
 
 // ==================== HOST MODAL ====================
+export interface HostModalPrefill {
+  name?: string;
+  alias?: string;
+  osFamily?: 'linux' | 'windows';
+  connMode?: 'direct' | 'relay' | 'jump';
+  relayId?: string;
+  relayNodeId?: string;
+  username?: string;
+}
+
 export const HostModal: React.FC<{
   editHost?: HostMeta | null;
+  prefill?: HostModalPrefill | null;
+  allHosts?: HostMeta[];
+  relays?: RelayProfile[];
+  relayStates?: Record<string, RelayRuntimeState>;
   onClose: () => void;
   onSaved: (h: HostMeta) => void;
   onDelete?: (id: string) => void;
   onToast: (msg: string) => void;
-}> = ({ editHost, onClose, onSaved, onDelete, onToast }) => {
-  const [name, setName] = useState(editHost?.name || '');
-  const [alias, setAlias] = useState(editHost?.alias || '');
+}> = ({ editHost, prefill, allHosts = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onToast }) => {
+  const initConnMode: 'direct' | 'relay' | 'jump' =
+    editHost?.connMode === 'relay' || (!editHost && prefill?.connMode === 'relay')
+      ? 'relay'
+      : editHost?.connMode === 'jump' || (!editHost && prefill?.connMode === 'jump')
+        ? 'jump'
+        : 'direct';
+
+  const [connMode, setConnMode] = useState<'direct' | 'relay' | 'jump'>(initConnMode);
+  const [relayId, setRelayId] = useState(editHost?.relayId || prefill?.relayId || relays[0]?.id || '');
+  const [relayNodeId, setRelayNodeId] = useState(editHost?.relayNodeId || prefill?.relayNodeId || '');
+  const [jumpHostId, setJumpHostId] = useState(editHost?.jumpHostId || '');
+
+  const [name, setName] = useState(editHost?.name || prefill?.name || '');
+  const [alias, setAlias] = useState(editHost?.alias || prefill?.alias || '');
   const [host, setHost] = useState(editHost?.host || '');
   const [port, setPort] = useState(String(editHost?.port || 22));
-  const [username, setUsername] = useState(editHost?.username || 'root');
+  const [username, setUsername] = useState(
+    editHost?.username || prefill?.username || (prefill?.osFamily === 'windows' ? 'Administrator' : 'root'),
+  );
   const [authType, setAuthType] = useState<'ssh_key' | 'password'>(editHost?.authType === 'password' ? 'password' : 'ssh_key');
   const [password, setPassword] = useState('');
   const [privateKeyPem, setPrivateKeyPem] = useState('');
@@ -78,6 +108,7 @@ export const HostModal: React.FC<{
   const [osName, setOsName] = useState(editHost?.osName || '');
   const [osFamily, setOsFamily] = useState<'linux' | 'windows'>(
     editHost?.osFamily === 'windows' ||
+      (!editHost && prefill?.osFamily === 'windows') ||
       (!editHost?.osFamily && (editHost?.osName || '').toLowerCase().includes('windows'))
       ? 'windows'
       : 'linux',
@@ -90,11 +121,14 @@ export const HostModal: React.FC<{
   const [saving, setSaving] = useState(false);
   const [testBanner, setTestBanner] = useState<{ ok: boolean; msg: string } | null>(null);
 
+  const selectedRelayNodes = relayStates[relayId]?.nodes || [];
+  const jumpCandidates = allHosts.filter((h) => !h.isLocal && h.id !== editHost?.id);
+
   const buildMeta = (): HostMeta => ({
     id: editHost?.id || '',
     alias: alias.trim(),
     name: name.trim() || alias.trim(),
-    host: host.trim(),
+    host: connMode === 'relay' ? host.trim() || (relayNodeId ? `relay-${relayNodeId}.local` : '') : host.trim(),
     port: Number(port) || 22,
     username: username.trim() || (osFamily === 'windows' ? 'Administrator' : 'root'),
     authType,
@@ -110,6 +144,10 @@ export const HostModal: React.FC<{
     shellType: shellType || (osFamily === 'windows' ? 'powershell' : 'sh'),
     defaultWslDistro: defaultWslDistro.trim(),
     nginxDir: osFamily === 'windows' ? '' : nginxDir.trim() || '/etc/nginx/conf.d',
+    connMode: connMode === 'direct' ? '' : connMode,
+    relayId: connMode === 'relay' ? relayId : '',
+    relayNodeId: connMode === 'relay' ? relayNodeId.trim() : '',
+    jumpHostId: connMode === 'jump' ? jumpHostId : '',
   });
 
   const handleSelectOSFamily = (next: 'linux' | 'windows') => {
@@ -201,7 +239,7 @@ export const HostModal: React.FC<{
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={testing || !host}
+                disabled={testing || (connMode === 'relay' ? !relayId || !relayNodeId : !host)}
                 onClick={handleTest}
                 className="btn btn-secondary"
               >
@@ -217,6 +255,42 @@ export const HostModal: React.FC<{
           </div>
         }
       >
+        <div>
+          <label className="label">连接方式</label>
+          <div className="seg">
+            <button
+              type="button"
+              className={connMode === 'direct' ? 'on' : ''}
+              onClick={() => setConnMode('direct')}
+            >
+              <Icon name="globe" className="w-3.5 h-3.5" />
+              直连
+            </button>
+            <button
+              type="button"
+              className={connMode === 'relay' ? 'on' : ''}
+              onClick={() => {
+                setConnMode('relay');
+                if (!relayId && relays.length > 0) setRelayId(relays[0].id);
+              }}
+            >
+              <Icon name="route" className="w-3.5 h-3.5" />
+              Relay 中转
+            </button>
+            <button
+              type="button"
+              className={connMode === 'jump' ? 'on' : ''}
+              onClick={() => {
+                setConnMode('jump');
+                if (!jumpHostId && jumpCandidates.length > 0) setJumpHostId(jumpCandidates[0].id);
+              }}
+            >
+              <Icon name="link" className="w-3.5 h-3.5" />
+              跳板机
+            </button>
+          </div>
+        </div>
+
         <div>
           <label className="label">目标系统</label>
           <div className="seg">
@@ -260,36 +334,126 @@ export const HostModal: React.FC<{
               placeholder="aliyun-main"
             />
           </div>
-          <div>
-            <label className="label">地址</label>
-            <input
-              className="field mono"
-              required
-              value={host}
-              onChange={(e) => setHost(e.target.value)}
-              placeholder="IP 或域名"
-            />
-          </div>
-          <div className="grid grid-cols-[88px_1fr] gap-3">
-            <div>
-              <label className="label">端口</label>
-              <input
-                className="field mono"
-                type="number"
-                value={port}
-                onChange={(e) => setPort(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="label">用户</label>
-              <input
-                className="field mono"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-              />
-            </div>
-          </div>
+          {connMode === 'relay' ? (
+            <>
+              <div>
+                <label className="label">中转服务器 (Relay)</label>
+                <select
+                  className="field"
+                  required
+                  value={relayId}
+                  onChange={(e) => {
+                    setRelayId(e.target.value);
+                    setRelayNodeId('');
+                  }}
+                >
+                  <option value="">请选择 Relay…</option>
+                  {relays.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name} ({r.endpoint})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label">目标被控设备 (Node)</label>
+                {selectedRelayNodes.length > 0 ? (
+                  <select
+                    className="field mono"
+                    required
+                    value={relayNodeId}
+                    onChange={(e) => {
+                      const nid = e.target.value;
+                      setRelayNodeId(nid);
+                      const found = selectedRelayNodes.find((n) => n.nodeId === nid);
+                      if (found && !editHost) {
+                        if (!name) setName(found.name);
+                        if (!alias) setAlias(found.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || nid);
+                        if (found.osFamily === 'windows') handleSelectOSFamily('windows');
+                      }
+                    }}
+                  >
+                    <option value="">请选择在线设备…</option>
+                    {selectedRelayNodes.map((n) => (
+                      <option key={n.nodeId} value={n.nodeId}>
+                        {n.online ? '● ' : '○ '}
+                        {n.name} ({n.nodeId})
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    className="field mono"
+                    required
+                    value={relayNodeId}
+                    onChange={(e) => setRelayNodeId(e.target.value)}
+                    placeholder="node-xxxxxx"
+                  />
+                )}
+              </div>
+              <div className="sm:col-span-2">
+                <label className="label">目标被控机 SSH 登录用户</label>
+                <input
+                  className="field mono"
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder={osFamily === 'windows' ? 'Administrator' : 'root'}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              {connMode === 'jump' && (
+                <div className="sm:col-span-2">
+                  <label className="label">跳板主机</label>
+                  <select
+                    className="field"
+                    required
+                    value={jumpHostId}
+                    onChange={(e) => setJumpHostId(e.target.value)}
+                  >
+                    <option value="">请选择已添加的跳板主机…</option>
+                    {jumpCandidates.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name} ({h.host})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div>
+                <label className="label">地址</label>
+                <input
+                  className="field mono"
+                  required
+                  value={host}
+                  onChange={(e) => setHost(e.target.value)}
+                  placeholder={connMode === 'jump' ? '内网 IP 或 127.0.0.1' : 'IP 或域名'}
+                />
+              </div>
+              <div className="grid grid-cols-[88px_1fr] gap-3">
+                <div>
+                  <label className="label">端口</label>
+                  <input
+                    className="field mono"
+                    type="number"
+                    value={port}
+                    onChange={(e) => setPort(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="label">用户</label>
+                  <input
+                    className="field mono"
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         <div>

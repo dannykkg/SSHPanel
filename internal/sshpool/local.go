@@ -13,8 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
-	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
@@ -41,22 +39,6 @@ func wrapLocalPathCmd(workdir, cmd string) string {
 	return prelude + cmd
 }
 
-func killProcessGroup(cmd *exec.Cmd) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	pgid, err := syscall.Getpgid(cmd.Process.Pid)
-	if err == nil && pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
-		go func(id int) {
-			time.Sleep(150 * time.Millisecond)
-			_ = syscall.Kill(-id, syscall.SIGKILL)
-		}(pgid)
-		return
-	}
-	_ = cmd.Process.Kill()
-}
-
 func (p *Pool) execLocalWithStdin(ctx context.Context, workdir, cmdStr string, stdinData []byte) (string, error) {
 	if err := p.vault.RequireUnlocked(); err != nil {
 		return "", err
@@ -67,7 +49,7 @@ func (p *Pool) execLocalWithStdin(ctx context.Context, workdir, cmdStr string, s
 
 	fullCmd := wrapLocalPathCmd(workdir, cmdStr)
 	c := exec.Command("/bin/sh", "-c", fullCmd)
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(c)
 	c.Env = os.Environ()
 
 	var buf syncBuffer
@@ -160,7 +142,7 @@ func (p *Pool) execLocalWithGitAgent(ctx context.Context, workdir, cmdStr string
 
 	fullCmd := wrapLocalPathCmd(workdir, cmdStr)
 	c := exec.Command("/bin/sh", "-c", fullCmd)
-	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(c)
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "SSH_AUTH_SOCK=") {
@@ -230,7 +212,7 @@ func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeC
 
 	if p.IsLocalHost(hostID) {
 		c := exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", cmd))
-		c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		setProcessGroup(c)
 		c.Env = os.Environ()
 
 		stdin, err := c.StdinPipe()

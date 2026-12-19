@@ -3,10 +3,8 @@ package localmon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -71,20 +69,7 @@ func KillProcess(pid int, force bool) error {
 	if pid == os.Getpid() {
 		return errors.New("不能结束 SSHPanel 自身进程")
 	}
-	sig := syscall.SIGTERM
-	if force {
-		sig = syscall.SIGKILL
-	}
-	if err := syscall.Kill(pid, sig); err != nil {
-		if errors.Is(err, syscall.EPERM) {
-			return fmt.Errorf("权限不足，无法结束进程 PID %d（可能属于 root 或系统保护进程）", pid)
-		}
-		if errors.Is(err, syscall.ESRCH) {
-			return fmt.Errorf("进程 PID %d 已不存在", pid)
-		}
-		return err
-	}
-	return nil
+	return killProcessPlatform(pid, force)
 }
 
 func computeCoreUsage(prev, cur []rawCoreTicks, perfCores, effCores int) CPUSnapshot {

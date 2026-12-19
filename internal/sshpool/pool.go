@@ -74,12 +74,18 @@ type pooledConn struct {
 	sudoPwd     []byte // session-only memory, zeroed on close/lock
 }
 
+// RelayDialer abstracts dialing an end-to-end encrypted stream to a controlled node through a Relay.
+type RelayDialer interface {
+	DialNode(ctx context.Context, relayID, nodeID string) (net.Conn, error)
+}
+
 type Pool struct {
-	mu       sync.Mutex
-	store    *store.Store
-	vault    *vault.Vault
-	conns    map[string]*pooledConn
-	dialFunc func(ctx context.Context, host string, port int, bypassTun bool) (net.Conn, error)
+	mu          sync.Mutex
+	store       *store.Store
+	vault       *vault.Vault
+	conns       map[string]*pooledConn
+	dialFunc    func(ctx context.Context, host string, port int, bypassTun bool) (net.Conn, error)
+	relayDialer RelayDialer
 
 	ptyMu    sync.Mutex
 	ptyConns map[string]*ptySession
@@ -154,6 +160,101 @@ func (p *Pool) SetDialFunc(fn func(ctx context.Context, host string, port int, b
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.dialFunc = fn
+}
+
+// SetRelayDialer attaches the Relay client manager used for hosts with ConnMode == "relay".
+func (p *Pool) SetRelayDialer(d RelayDialer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.relayDialer = d
+}
+
+// DialHostTransport resolves the underlying net.Conn to the target host's SSH port
+// according to meta.ConnMode ("direct" | "relay" | "jump"), returning the conn and canonical addr string.
+func (p *Pool) DialHostTransport(ctx context.Context, meta store.HostMeta) (net.Conn, string, error) {
+	switch meta.ConnMode {
+	case "relay":
+		p.mu.Lock()
+		rd := p.relayDialer
+		p.mu.Unlock()
+		if rd == nil {
+			return nil, "", errors.New("未初始化 Relay 中转拨号器")
+		}
+		if meta.RelayID == "" || meta.RelayNodeID == "" {
+			return nil, "", errors.New("中转主机缺少 RelayID 或目标节点 ID")
+		}
+		conn, err := rd.DialNode(ctx, meta.RelayID, meta.RelayNodeID)
+		if err != nil {
+			return nil, "", err
+		}
+		hostLabel := meta.Host
+		if hostLabel == "" {
+			hostLabel = "relay-" + meta.RelayNodeID + ".local"
+		}
+		port := meta.Port
+		if port <= 0 {
+			port = 22
+		}
+		return conn, net.JoinHostPort(hostLabel, strconv.Itoa(port)), nil
+
+	case "jump":
+		if meta.JumpHostID == "" {
+			return nil, "", errors.New("跳板机模式未指定跳板主机")
+		}
+		if err := p.checkJumpCycle(meta.ID, meta.JumpHostID); err != nil {
+			return nil, "", err
+		}
+		port := meta.Port
+		if port <= 0 {
+			port = 22
+		}
+		addr := net.JoinHostPort(meta.Host, strconv.Itoa(port))
+		conn, err := p.DialRemote(ctx, meta.JumpHostID, addr)
+		if err != nil {
+			return nil, "", fmt.Errorf("经跳板机连接 %s 失败: %w", addr, err)
+		}
+		return conn, addr, nil
+
+	default:
+		p.mu.Lock()
+		dial := p.dialFunc
+		p.mu.Unlock()
+		port := meta.Port
+		if port <= 0 {
+			port = 22
+		}
+		conn, err := dial(ctx, meta.Host, port, meta.BypassTun)
+		if err != nil {
+			return nil, "", err
+		}
+		return conn, net.JoinHostPort(meta.Host, strconv.Itoa(port)), nil
+	}
+}
+
+func (p *Pool) checkJumpCycle(startID, nextJumpID string) error {
+	visited := map[string]bool{}
+	if startID != "" {
+		visited[startID] = true
+	}
+	cur := nextJumpID
+	for depth := 0; depth < 8 && cur != ""; depth++ {
+		if visited[cur] {
+			return errors.New("检测到跳板机循环引用，请检查主机跳转配置")
+		}
+		visited[cur] = true
+		jm, ok := p.store.GetHost(cur)
+		if !ok {
+			return fmt.Errorf("未找到跳板主机 %s", cur)
+		}
+		if jm.ConnMode != "jump" {
+			return nil
+		}
+		cur = jm.JumpHostID
+	}
+	if cur != "" {
+		return errors.New("跳板机层级过深（超过 8 跳）")
+	}
+	return nil
 }
 
 func ShellQuote(s string) string {
@@ -242,15 +343,11 @@ func (p *Pool) TestAndFetchHostKey(ctx context.Context, meta store.HostMeta, sec
 	}
 
 	start := time.Now()
-	p.mu.Lock()
-	dial := p.dialFunc
-	p.mu.Unlock()
-
-	rawConn, err := dial(ctx, meta.Host, meta.Port, meta.BypassTun)
+	rawConn, addrStr, err := p.DialHostTransport(ctx, meta)
 	if err != nil {
 		return TestConnectResult{}, err
 	}
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, net.JoinHostPort(meta.Host, strconv.Itoa(meta.Port)), cfg)
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, addrStr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return TestConnectResult{}, fmt.Errorf("SSH 认证失败: %w", err)
@@ -478,16 +575,12 @@ func (p *Pool) getOrConnect(ctx context.Context, hostID string) (*pooledConn, er
 		},
 	}
 
-	p.mu.Lock()
-	dial := p.dialFunc
-	p.mu.Unlock()
-
 	start := time.Now()
-	rawConn, err := dial(ctx, meta.Host, meta.Port, meta.BypassTun)
+	rawConn, addrStr, err := p.DialHostTransport(ctx, meta)
 	if err != nil {
 		return nil, err
 	}
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, net.JoinHostPort(meta.Host, strconv.Itoa(meta.Port)), cfg)
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, addrStr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("连接 %s 认证失败: %w", meta.Name, err)

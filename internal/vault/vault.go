@@ -91,6 +91,29 @@ type DBSecret struct {
 	Password []byte `json:"password,omitempty"`
 }
 
+type RelaySecret struct {
+	ID          string `json:"id"`
+	MasterToken []byte `json:"masterToken,omitempty"`
+}
+
+func (r *RelaySecret) Zero() {
+	if r == nil {
+		return
+	}
+	clear(r.MasterToken)
+	r.MasterToken = nil
+}
+
+func (r *RelaySecret) Clone() *RelaySecret {
+	if r == nil {
+		return nil
+	}
+	return &RelaySecret{
+		ID:          r.ID,
+		MasterToken: cloneBytes(r.MasterToken),
+	}
+}
+
 func (d *DBSecret) Zero() {
 	if d == nil {
 		return
@@ -136,17 +159,19 @@ func (g *GitSecret) Clone() *GitSecret {
 }
 
 type VaultSecrets struct {
-	HostCreds map[string]*HostSecret `json:"hostCreds"`
-	GitCreds  map[string]*GitSecret  `json:"gitCreds"`
-	DBCreds   map[string]*DBSecret   `json:"dbCreds,omitempty"`
-	AppState  json.RawMessage        `json:"appState,omitempty"`
+	HostCreds  map[string]*HostSecret  `json:"hostCreds"`
+	GitCreds   map[string]*GitSecret   `json:"gitCreds"`
+	DBCreds    map[string]*DBSecret    `json:"dbCreds,omitempty"`
+	RelayCreds map[string]*RelaySecret `json:"relayCreds,omitempty"`
+	AppState   json.RawMessage         `json:"appState,omitempty"`
 }
 
 func newEmptySecrets() *VaultSecrets {
 	return &VaultSecrets{
-		HostCreds: make(map[string]*HostSecret),
-		GitCreds:  make(map[string]*GitSecret),
-		DBCreds:   make(map[string]*DBSecret),
+		HostCreds:  make(map[string]*HostSecret),
+		GitCreds:   make(map[string]*GitSecret),
+		DBCreds:    make(map[string]*DBSecret),
+		RelayCreds: make(map[string]*RelaySecret),
 	}
 }
 
@@ -165,6 +190,10 @@ func (vs *VaultSecrets) Zero() {
 	for k, d := range vs.DBCreds {
 		d.Zero()
 		delete(vs.DBCreds, k)
+	}
+	for k, r := range vs.RelayCreds {
+		r.Zero()
+		delete(vs.RelayCreds, k)
 	}
 	clear(vs.AppState)
 	vs.AppState = nil
@@ -363,6 +392,9 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	if sec.DBCreds == nil {
 		sec.DBCreds = make(map[string]*DBSecret)
 	}
+	if sec.RelayCreds == nil {
+		sec.RelayCreds = make(map[string]*RelaySecret)
+	}
 
 	v.zeroLocked()
 	v.salt = salt
@@ -558,6 +590,52 @@ func (v *Vault) DeleteDBSecret(connID string) error {
 	if old, ok := v.secrets.DBCreds[connID]; ok {
 		old.Zero()
 		delete(v.secrets.DBCreds, connID)
+		return v.persistLocked()
+	}
+	return nil
+}
+
+func (v *Vault) SetRelaySecret(relayID string, sec *RelaySecret) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if v.secrets.RelayCreds == nil {
+		v.secrets.RelayCreds = make(map[string]*RelaySecret)
+	}
+	if old, ok := v.secrets.RelayCreds[relayID]; ok {
+		old.Zero()
+	}
+	cp := sec.Clone()
+	cp.ID = relayID
+	v.secrets.RelayCreds[relayID] = cp
+	v.lastActivity = time.Now()
+	return v.persistLocked()
+}
+
+func (v *Vault) GetRelaySecretCopy(relayID string) (*RelaySecret, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return nil, ErrVaultLocked
+	}
+	sec, ok := v.secrets.RelayCreds[relayID]
+	if !ok {
+		return nil, fmt.Errorf("未找到中转服务器 %s 的访问令牌", relayID)
+	}
+	return sec.Clone(), nil
+}
+
+func (v *Vault) DeleteRelaySecret(relayID string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	if old, ok := v.secrets.RelayCreds[relayID]; ok {
+		old.Zero()
+		delete(v.secrets.RelayCreds, relayID)
 		return v.persistLocked()
 	}
 	return nil

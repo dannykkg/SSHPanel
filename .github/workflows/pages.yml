@@ -1,5 +1,6 @@
 name: Deploy Website to GitHub Pages
 
+# Triggered on website or workflow updates to main, or manually via Actions tab
 on:
   push:
     branches:

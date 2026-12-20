@@ -25,11 +25,7 @@ func CmdQuote(s string) string {
 	return `"` + strings.ReplaceAll(s, `"`, `""`) + `"`
 }
 
-// EncodePowerShellCommand encodes a PowerShell script as UTF-16LE Base64 and invokes
-// powershell.exe -EncodedCommand. This works identically regardless of whether the
-// remote Windows OpenSSH DefaultShell is cmd.exe, powershell.exe, or pwsh.exe, and
-// guarantees UTF-8 stdout/stderr with zero quoting/escaping loss.
-func EncodePowerShellCommand(script string) string {
+func encodePowerShellBase64(script string) string {
 	prelude := "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n"
 	full := prelude + script
 	u16 := utf16.Encode([]rune(full))
@@ -38,8 +34,15 @@ func EncodePowerShellCommand(script string) string {
 		raw[i*2] = byte(v)
 		raw[i*2+1] = byte(v >> 8)
 	}
-	b64 := base64.StdEncoding.EncodeToString(raw)
-	return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + b64
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+// EncodePowerShellCommand encodes a PowerShell script as UTF-16LE Base64 and invokes
+// powershell.exe -EncodedCommand. This works identically regardless of whether the
+// remote Windows OpenSSH DefaultShell is cmd.exe, powershell.exe, or pwsh.exe, and
+// guarantees UTF-8 stdout/stderr with zero quoting/escaping loss.
+func EncodePowerShellCommand(script string) string {
+	return "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodePowerShellBase64(script)
 }
 
 // NormalizeSFTPPath normalizes remote paths for Linux or Windows OpenSSH SFTP.

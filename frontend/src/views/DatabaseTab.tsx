@@ -497,8 +497,25 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                   />
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">
-                    密码{draft.id ? '（留空保持不变）' : '（无密码请留空）'}
+                  <label className="flex items-center justify-between text-[12px] text-[var(--mut)] mb-1">
+                    <span>密码{draft.id ? '（留空保持不变）' : '（无密码请留空）'}</span>
+                    {draft.id && (
+                      <button
+                        type="button"
+                        className="text-[11px] text-[var(--err)] hover:underline cursor-pointer"
+                        onClick={async () => {
+                          try {
+                            await api.clearDBConnPassword(draft.id);
+                            setDraftPwd('');
+                            onToast('已清空该连接在保险库中保存的密码');
+                          } catch (e: any) {
+                            onToast(`清空密码失败：${e?.message || e}`);
+                          }
+                        }}
+                      >
+                        清空已存密码
+                      </button>
+                    )}
                   </label>
                   <div className="relative">
                     <input
@@ -521,7 +538,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[12px] text-[var(--mut)] mb-1">
                     {draft.engine === 'redis' ? '默认 DB 编号 (0-15)' : '默认库 / AuthDB'}
@@ -531,6 +548,20 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                     value={draft.defaultDb}
                     onChange={(e) => setDraft({ ...draft, defaultDb: e.target.value })}
                   />
+                </div>
+                <div>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">TLS 加密</label>
+                  <select
+                    className="field"
+                    value={draft.tlsMode || ''}
+                    onChange={(e) =>
+                      setDraft({ ...draft, tlsMode: e.target.value as '' | 'skip-verify' | 'required' })
+                    }
+                  >
+                    <option value="">不启用 (默认)</option>
+                    <option value="skip-verify">TLS (跳过证书校验)</option>
+                    <option value="required">TLS (严格校验)</option>
+                  </select>
                 </div>
                 <div>
                   <label className="block text-[12px] text-[var(--mut)] mb-1">备份方式</label>

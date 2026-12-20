@@ -174,19 +174,66 @@ export const TerminalDrawer: React.FC<Props> = ({
         sessionIdRef.current = sid;
         setStatus('connected');
 
-        offOut = onEvent<string>('terminal:output:' + sid, (b64) => {
-          if (termRef.current && b64) {
-            termRef.current.write(decodeBase64ToBytes(b64));
-          }
-        });
-        offExit = onEvent('terminal:exit:' + sid, () => {
+        let attached = false;
+        const queuedChunks: string[] = [];
+        let queuedExit = false;
+
+        const handleExit = () => {
           if (sessionIdRef.current === sid) {
             sessionIdRef.current = '';
             setStatus('idle');
             termRef.current?.writeln('\r\n\x1b[38;5;245m[会话已结束]\x1b[0m');
           }
+        };
+
+        offOut = onEvent<string>('terminal:output:' + sid, (b64) => {
+          if (!b64) return;
+          if (!attached) {
+            queuedChunks.push(b64);
+            return;
+          }
+          if (termRef.current) {
+            termRef.current.write(decodeBase64ToBytes(b64));
+          }
         });
-        termRef.current.focus();
+        offExit = onEvent('terminal:exit:' + sid, () => {
+          if (!attached) {
+            queuedExit = true;
+            return;
+          }
+          handleExit();
+        });
+        // Replay any early PTY bytes or instant-exit buffered before event handlers were bound
+        try {
+          const snap = await api.attachTerminal(sid);
+          if (!cancelled && snap) {
+            for (const b64 of snap.chunks || []) {
+              if (termRef.current && b64) {
+                termRef.current.write(decodeBase64ToBytes(b64));
+              }
+            }
+            for (const b64 of queuedChunks) {
+              if (termRef.current && b64) {
+                termRef.current.write(decodeBase64ToBytes(b64));
+              }
+            }
+            attached = true;
+            if (snap.exited || queuedExit) {
+              handleExit();
+            }
+          } else {
+            attached = true;
+          }
+        } catch {
+          attached = true;
+          for (const b64 of queuedChunks) {
+            if (termRef.current && b64) {
+              termRef.current.write(decodeBase64ToBytes(b64));
+            }
+          }
+          if (queuedExit) handleExit();
+        }
+        termRef.current?.focus();
       } catch (err: any) {
         if (!cancelled) {
           setStatus('error');

@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, onEvent } from '../api/backend';
+import { isSudoRequiredError } from '../components/SudoPasswordModal';
 import type {
   DriveInfo,
   FileEntry,
@@ -159,8 +160,16 @@ export const HostDetailView: React.FC<Props> = ({
     (host.osFamily === 'windows' ||
       (!host.osFamily && (host.osName || '').toLowerCase().includes('windows')));
 
-  // Files state
-  const [cwd, setCwd] = useState(initialDir || (isWindows ? '/C:/' : '/'));
+  // Files state (scoped to host.id so switching hosts never sends the previous host's cwd)
+  const defaultDirForHost = initialDir || (isWindows ? '/C:/' : '/');
+  const [cwdState, setCwdState] = useState<{ hostId: string; dir: string }>({
+    hostId: host.id,
+    dir: defaultDirForHost,
+  });
+  const cwd = cwdState.hostId === host.id ? cwdState.dir : defaultDirForHost;
+  const setCwd = (dir: string) => setCwdState({ hostId: host.id, dir });
+  const hostEpochRef = useRef(0);
+  const filesReqRef = useRef(0);
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [files, setFiles] = useState<FileEntry[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
@@ -211,32 +220,45 @@ export const HostDetailView: React.FC<Props> = ({
   }, [metrics?.latencyMs, metrics?.cpu, metrics?.online, host.isLocal, activeTab]);
 
   useEffect(() => {
+    const epoch = ++hostEpochRef.current;
+    filesReqRef.current += 1;
     setLatencyHist([]);
     setLocalLive(null);
     setLocalCpuHist([]);
     setDrives([]);
+    setFiles([]);
+    setUnits([]);
+    setPm2List([]);
+    setGitBindings([]);
+    setGitStatuses({});
+    setNginxList([]);
     setActiveConfPath(initialNginxPath || '');
     setNginxDirInput(host.nginxDir || '/etc/nginx/conf.d');
     setDetectedNginxDirs([]);
     setNginxDoc(null);
+    setNginxRawPreview('');
     setNginxBanner(null);
 
     if (initialDir) {
-      setCwd(initialDir);
+      setCwdState({ hostId: host.id, dir: initialDir });
     } else if (isWindows) {
-      setCwd('/C:/');
+      setCwdState({ hostId: host.id, dir: '/C:/' });
       api
         .getInitialDir(host.id)
         .then((dir) => {
-          if (dir) setCwd(dir);
+          if (hostEpochRef.current !== epoch) return;
+          if (dir) setCwdState({ hostId: host.id, dir });
         })
         .catch(() => {});
       api
         .listDrives(host.id)
-        .then((list) => setDrives(list || []))
+        .then((list) => {
+          if (hostEpochRef.current !== epoch) return;
+          setDrives(list || []);
+        })
         .catch(() => {});
     } else {
-      setCwd('/');
+      setCwdState({ hostId: host.id, dir: '/' });
     }
   }, [host.id]);
 
@@ -267,9 +289,12 @@ export const HostDetailView: React.FC<Props> = ({
 
   // Load tab data on switch
   const loadFiles = async (dir: string) => {
+    const epoch = hostEpochRef.current;
+    const reqId = ++filesReqRef.current;
     setLoadingFiles(true);
     try {
       const list = await api.listDir(host.id, dir);
+      if (hostEpochRef.current !== epoch || filesReqRef.current !== reqId) return;
       const next = list || [];
       setFiles(next);
       setSelectedPaths((prev) => {
@@ -279,17 +304,22 @@ export const HostDetailView: React.FC<Props> = ({
         return filtered.size === prev.size ? prev : filtered;
       });
     } catch (err: any) {
+      if (hostEpochRef.current !== epoch || filesReqRef.current !== reqId) return;
       onToast(`读取目录失败：${err?.message || err}`);
     } finally {
-      setLoadingFiles(false);
+      if (hostEpochRef.current === epoch && filesReqRef.current === reqId) {
+        setLoadingFiles(false);
+      }
     }
   };
 
   const loadNginxList = async (dirOverride?: string) => {
+    const epoch = hostEpochRef.current;
     const targetDir = (dirOverride ?? host.nginxDir) || '/etc/nginx/conf.d';
     setLoadingNginx(true);
     try {
       const list = await api.listNginxConfs(host.id, targetDir);
+      if (hostEpochRef.current !== epoch) return;
       setNginxList(list || []);
       const target =
         (activeConfPath && list.some((c) => c.path === activeConfPath) && activeConfPath) ||
@@ -302,11 +332,12 @@ export const HostDetailView: React.FC<Props> = ({
         setNginxDoc(null);
       }
     } catch (err: any) {
+      if (hostEpochRef.current !== epoch) return;
       setNginxList([]);
       setNginxDoc(null);
       onToast(`读取 Nginx 目录失败：${err?.message || err}`);
     } finally {
-      setLoadingNginx(false);
+      if (hostEpochRef.current === epoch) setLoadingNginx(false);
     }
   };
 
@@ -342,54 +373,72 @@ export const HostDetailView: React.FC<Props> = ({
   };
 
   const loadNginxDoc = async (filePath: string) => {
+    const epoch = hostEpochRef.current;
     setNginxBanner(null);
     try {
       const doc = await api.parseNginxConf(host.id, filePath);
+      if (hostEpochRef.current !== epoch) return;
       setNginxDoc(doc);
       setNginxMode(doc.fallbackRaw ? 'raw' : 'blocks');
       setNginxRawPreview(doc.raw);
     } catch (err: any) {
+      if (hostEpochRef.current !== epoch) return;
+      if (isSudoRequiredError(err)) {
+        onNeedSudo('读取 Nginx 配置', () => loadNginxDoc(filePath));
+        return;
+      }
       onToast(`解析配置失败：${err?.message || err}`);
     }
   };
 
   const loadSystemd = async () => {
+    const epoch = hostEpochRef.current;
     setLoadingSystemd(true);
     try {
       const list = await api.listSystemd(host.id);
+      if (hostEpochRef.current !== epoch) return;
       setUnits(list || []);
     } catch (err: any) {
+      if (hostEpochRef.current !== epoch) return;
       onToast(`加载 Systemd 失败：${err?.message || err}`);
     } finally {
-      setLoadingSystemd(false);
+      if (hostEpochRef.current === epoch) setLoadingSystemd(false);
     }
   };
 
   const loadPm2 = async () => {
+    const epoch = hostEpochRef.current;
     setLoadingPm2(true);
     try {
       const list = await api.listPm2(host.id);
+      if (hostEpochRef.current !== epoch) return;
       setPm2List(list || []);
     } catch (err: any) {
+      if (hostEpochRef.current !== epoch) return;
       onToast(`加载 PM2 失败：${err?.message || err}`);
     } finally {
-      setLoadingPm2(false);
+      if (hostEpochRef.current === epoch) setLoadingPm2(false);
     }
   };
 
   const loadGit = async () => {
+    const epoch = hostEpochRef.current;
     setLoadingGit(true);
     try {
       const bindings = await api.listGitRepos(host.id);
+      if (hostEpochRef.current !== epoch) return;
       setGitBindings(bindings || []);
       for (const b of bindings || []) {
         api
           .inspectGitRepo(b.id)
-          .then((st) => setGitStatuses((prev) => ({ ...prev, [b.id]: st })))
+          .then((st) => {
+            if (hostEpochRef.current !== epoch) return;
+            setGitStatuses((prev) => ({ ...prev, [b.id]: st }));
+          })
           .catch(() => {});
       }
     } finally {
-      setLoadingGit(false);
+      if (hostEpochRef.current === epoch) setLoadingGit(false);
     }
   };
 
@@ -398,8 +447,7 @@ export const HostDetailView: React.FC<Props> = ({
       onChangeTab('database');
       return;
     }
-    if (activeTab === 'files') loadFiles(cwd);
-    else if (activeTab === 'nginx') loadNginxList();
+    if (activeTab === 'nginx') loadNginxList();
     else if (activeTab === 'systemd') loadSystemd();
     else if (activeTab === 'pm2') loadPm2();
     else if (activeTab === 'git') loadGit();
@@ -407,7 +455,7 @@ export const HostDetailView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!host.isLocal && activeTab === 'files') loadFiles(cwd);
-  }, [cwd]);
+  }, [host.id, activeTab, cwd]);
 
   // Live Git pull steps subscription
   useEffect(() => {
@@ -584,11 +632,34 @@ export const HostDetailView: React.FC<Props> = ({
 
   // Nginx mode switch & save (opens Diff confirmation first)
   const switchNginxMode = async (m: 'blocks' | 'raw') => {
+    if (m === nginxMode) return;
     if (m === 'raw' && nginxDoc) {
       try {
         const preview = await api.compileNginxPreview(nginxDoc);
         setNginxRawPreview(preview);
-      } catch {}
+      } catch (err: any) {
+        onToast(`生成源码预览失败：${err?.message || err}`);
+        return;
+      }
+      setNginxMode('raw');
+      return;
+    }
+    if (m === 'blocks' && nginxDoc) {
+      try {
+        const parsed = await api.parseNginxSource(nginxDoc.path, nginxRawPreview);
+        if (parsed.fallbackRaw) {
+          onToast(
+            parsed.fallbackReason ||
+              '源码存在未闭合大括号或语法异常，无法切回模块视图，请先修正语法或直接保存源码',
+          );
+          return;
+        }
+        setNginxDoc({ ...parsed, raw: nginxDoc.raw });
+        setNginxMode('blocks');
+      } catch (err: any) {
+        onToast(`解析源码失败，请修正后再切换：${err?.message || err}`);
+      }
+      return;
     }
     setNginxMode(m);
   };
@@ -623,7 +694,16 @@ export const HostDetailView: React.FC<Props> = ({
       const res = await api.saveAndReloadNginx(host.id, payload, doReload);
       setNginxBanner(res);
       if (res.ok) {
-        setNginxDoc((prev) => (prev ? { ...prev, raw: nginxDiff.newText } : prev));
+        if (nginxMode === 'raw') {
+          try {
+            const parsed = await api.parseNginxSource(nginxDoc.path, nginxDiff.newText);
+            setNginxDoc(parsed);
+          } catch {
+            setNginxDoc((prev) => (prev ? { ...prev, raw: nginxDiff.newText } : prev));
+          }
+        } else {
+          setNginxDoc((prev) => (prev ? { ...prev, raw: nginxDiff.newText } : prev));
+        }
         setNginxRawPreview(nginxDiff.newText);
         setNginxDiff(null);
         onToast(res.reloaded ? '校验通过，已平滑重载 Nginx' : '校验通过，配置已保存');
@@ -632,6 +712,10 @@ export const HostDetailView: React.FC<Props> = ({
         onToast('语法检查未通过，已自动回滚线上原配置');
       }
     } catch (err: any) {
+      if (isSudoRequiredError(err)) {
+        onNeedSudo('保存并重载 Nginx 配置', () => executeSaveNginx(doReload));
+        return;
+      }
       onToast(`保存失败：${err?.message || err}`);
     } finally {
       setSavingNginx(false);
@@ -639,14 +723,22 @@ export const HostDetailView: React.FC<Props> = ({
   };
 
   const handleTestNginx = async () => {
-    const res = await api.testNginx(host.id);
-    setNginxBanner(res);
+    try {
+      const res = await api.testNginx(host.id);
+      setNginxBanner(res);
+    } catch (err: any) {
+      if (isSudoRequiredError(err)) {
+        onNeedSudo('执行 nginx -t 校验', handleTestNginx);
+        return;
+      }
+      onToast(`测试失败：${err?.message || err}`);
+    }
   };
 
   // Git actions (with confirmation)
   const handlePullGit = (binding: GitRepoBinding, withRestart: boolean) => {
     const st = gitStatuses[binding.id];
-    const branch = st?.branch || binding.branch || 'main';
+    const branch = binding.branch || st?.branch || 'main';
     const strategy = binding.pullStrategy || 'ff-only';
     const isReset = strategy === 'reset';
 
@@ -1485,12 +1577,19 @@ export const HostDetailView: React.FC<Props> = ({
                         <button
                           onClick={async () => {
                             const fetchLog = (lines: number) => api.tailSystemdLog(host.id, u.name, lines);
-                            try {
-                              const log = await fetchLog(120);
-                              onOpenLogModal(`${u.name} 日志`, log, fetchLog);
-                            } catch (e: any) {
-                              onToast(String(e?.message || e));
-                            }
+                            const openLog = async () => {
+                              try {
+                                const log = await fetchLog(120);
+                                onOpenLogModal(`${u.name} 日志`, log, fetchLog);
+                              } catch (e: any) {
+                                if (isSudoRequiredError(e)) {
+                                  onNeedSudo(`查看 ${u.name} 日志`, openLog);
+                                  return;
+                                }
+                                onToast(String(e?.message || e));
+                              }
+                            };
+                            await openLog();
                           }}
                           className="btn btn-ghost btn-sm btn-icon"
                           title="日志"
@@ -1518,13 +1617,20 @@ export const HostDetailView: React.FC<Props> = ({
                                 commandPreview: `systemctl stop ${u.name}`,
                                 confirmLabel: '确认停止',
                                 onConfirm: async () => {
-                                  try {
-                                    await api.controlSystemd(host.id, u.name, 'stop');
-                                    onToast(`已停止 ${u.name}`);
-                                    loadSystemd();
-                                  } catch (e: any) {
-                                    onToast(`停止失败：${e?.message || e}`);
-                                  }
+                                  const run = async () => {
+                                    try {
+                                      await api.controlSystemd(host.id, u.name, 'stop');
+                                      onToast(`已停止 ${u.name}`);
+                                      loadSystemd();
+                                    } catch (e: any) {
+                                      if (isSudoRequiredError(e)) {
+                                        onNeedSudo(`停止服务 ${u.name}`, run);
+                                        return;
+                                      }
+                                      onToast(`停止失败：${e?.message || e}`);
+                                    }
+                                  };
+                                  await run();
                                 },
                               })
                             }
@@ -1547,13 +1653,20 @@ export const HostDetailView: React.FC<Props> = ({
                               commandPreview: `systemctl restart ${u.name}`,
                               confirmLabel: '确认重启',
                               onConfirm: async () => {
-                                try {
-                                  await api.controlSystemd(host.id, u.name, 'restart');
-                                  onToast(`已重启 ${u.name}`);
-                                  loadSystemd();
-                                } catch (e: any) {
-                                  onToast(`重启失败：${e?.message || e}`);
-                                }
+                                const run = async () => {
+                                  try {
+                                    await api.controlSystemd(host.id, u.name, 'restart');
+                                    onToast(`已重启 ${u.name}`);
+                                    loadSystemd();
+                                  } catch (e: any) {
+                                    if (isSudoRequiredError(e)) {
+                                      onNeedSudo(`重启服务 ${u.name}`, run);
+                                      return;
+                                    }
+                                    onToast(`重启失败：${e?.message || e}`);
+                                  }
+                                };
+                                await run();
                               },
                             })
                           }
@@ -1574,13 +1687,20 @@ export const HostDetailView: React.FC<Props> = ({
                               commandPreview: `systemctl start ${u.name}`,
                               confirmLabel: '确认启动',
                               onConfirm: async () => {
-                                try {
-                                  await api.controlSystemd(host.id, u.name, 'start');
-                                  onToast(`已启动 ${u.name}`);
-                                  loadSystemd();
-                                } catch (e: any) {
-                                  onToast(`启动失败：${e?.message || e}`);
-                                }
+                                const run = async () => {
+                                  try {
+                                    await api.controlSystemd(host.id, u.name, 'start');
+                                    onToast(`已启动 ${u.name}`);
+                                    loadSystemd();
+                                  } catch (e: any) {
+                                    if (isSudoRequiredError(e)) {
+                                      onNeedSudo(`启动服务 ${u.name}`, run);
+                                      return;
+                                    }
+                                    onToast(`启动失败：${e?.message || e}`);
+                                  }
+                                };
+                                await run();
                               },
                             })
                           }
@@ -1830,18 +1950,29 @@ export const HostDetailView: React.FC<Props> = ({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <select
-                        className="field mono"
-                        style={{ height: 32, width: 'auto' }}
-                        value={st?.branch || b.branch}
-                        onChange={(e) => updateGitBindingField(b, { branch: e.target.value })}
-                      >
-                        {(st?.branches?.length ? st.branches : [b.branch || 'main']).map((br) => (
-                          <option key={br} value={br}>
-                            {br}
-                          </option>
-                        ))}
-                      </select>
+                      {(() => {
+                        const selectedBranch = b.branch || st?.branch || 'main';
+                        const branchList = Array.from(
+                          new Set([
+                            ...(st?.branches?.length ? st.branches : []),
+                            selectedBranch,
+                          ].filter(Boolean)),
+                        );
+                        return (
+                          <select
+                            className="field mono"
+                            style={{ height: 32, width: 'auto' }}
+                            value={selectedBranch}
+                            onChange={(e) => updateGitBindingField(b, { branch: e.target.value })}
+                          >
+                            {branchList.map((br) => (
+                              <option key={br} value={br}>
+                                {br}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      })()}
                       <button
                         onClick={() => onQuickPin('git', b.id, b.name, b.path)}
                         className="btn btn-ghost btn-icon"
@@ -1855,6 +1986,27 @@ export const HostDetailView: React.FC<Props> = ({
                         title="打开目录终端"
                       >
                         <Icon name="terminal" className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() =>
+                          onRequestConfirm({
+                            title: `确认解绑代码仓库「${b.name}」？`,
+                            description: '仅移除 SSHPanel 中的仓库绑定记录，不会删除服务器上的任何代码文件。',
+                            risk: 'warning',
+                            hostLabel: `${host.name} (${host.host})`,
+                            targetLabel: b.path,
+                            confirmLabel: '确认解绑',
+                            onConfirm: async () => {
+                              await api.deleteGitRepo(b.id);
+                              setGitBindings((prev) => prev.filter((x) => x.id !== b.id));
+                              onToast(`已解绑 ${b.name}`);
+                            },
+                          })
+                        }
+                        className="btn btn-ghost btn-icon text-[#ef4444]"
+                        title="解绑仓库"
+                      >
+                        <Icon name="trash" className="w-4 h-4" />
                       </button>
                     </div>
                   </div>

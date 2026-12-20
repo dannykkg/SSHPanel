@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/relay/wsconn"
 	"sshpanel/internal/store"
@@ -71,36 +73,20 @@ func DefaultSharedConfigPath() string {
 	return "./node_agent.json"
 }
 
-func legacySPNodeConfigPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
-	}
-	return filepath.Join(home, ".config", "sp-node", "config.json")
-}
-
 func LoadConfig(path string, defaultMode string) (NodeConfig, error) {
 	cfg := DefaultNodeConfig(defaultMode)
-	raw, err := os.ReadFile(path)
+	fi, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// One-time lossless adoption from legacy ~/.config/sp-node/config.json when sharing config with Desktop
-		if leg := legacySPNodeConfigPath(); leg != "" && leg != path {
-			if legRaw, lerr := os.ReadFile(leg); lerr == nil && len(legRaw) > 0 {
-				var legCfg NodeConfig
-				if json.Unmarshal(legRaw, &legCfg) == nil && legCfg.NodeToken != "" {
-					if legCfg.LocalSSHPort <= 0 {
-						legCfg.LocalSSHPort = proto.DefaultSSHPort
-					}
-					if legCfg.Mode == "" {
-						legCfg.Mode = defaultMode
-					}
-					_ = SaveConfig(path, legCfg)
-					return legCfg, nil
-				}
-			}
-		}
 		return cfg, nil
 	}
+	if err != nil {
+		return cfg, err
+	}
+	// Reject group/world-writable node config on Unix to prevent local low-privilege tampering.
+	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
+		return cfg, fmt.Errorf("节点配置文件权限过宽 (%04o)，存在被本机其他进程篡改风险，请执行 chmod 600 %s", fi.Mode().Perm(), path)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return cfg, err
 	}
@@ -110,25 +96,7 @@ func LoadConfig(path string, defaultMode string) (NodeConfig, error) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return cfg, fmt.Errorf("解析节点配置文件失败: %w", err)
 	}
-	// If target config exists but is unpaired, adopt an already-paired legacy sp-node config if available
-	if cfg.NodeToken == "" {
-		if leg := legacySPNodeConfigPath(); leg != "" && leg != path {
-			if legRaw, lerr := os.ReadFile(leg); lerr == nil && len(legRaw) > 0 {
-				var legCfg NodeConfig
-				if json.Unmarshal(legRaw, &legCfg) == nil && legCfg.NodeToken != "" {
-					if legCfg.LocalSSHPort <= 0 {
-						legCfg.LocalSSHPort = proto.DefaultSSHPort
-					}
-					if legCfg.Mode == "" {
-						legCfg.Mode = defaultMode
-					}
-					_ = SaveConfig(path, legCfg)
-					return legCfg, nil
-				}
-			}
-		}
-	}
-	if cfg.LocalSSHPort <= 0 {
+	if cfg.LocalSSHPort <= 0 || cfg.LocalSSHPort > 65535 {
 		cfg.LocalSSHPort = proto.DefaultSSHPort
 	}
 	if cfg.Mode == "" {
@@ -160,9 +128,10 @@ func SaveConfig(path string, cfg NodeConfig) error {
 	return os.Rename(tmp, path)
 }
 
-// ProbeLocalSSH checks whether the local SSH server is accepting TCP connections on 127.0.0.1:<port>.
+// ProbeLocalSSH checks whether the local SSH server is accepting connections on 127.0.0.1:<port>
+// and responds with a valid SSH protocol banner ("SSH-").
 func ProbeLocalSSH(port int) bool {
-	if port <= 0 {
+	if port <= 0 || port > 65535 {
 		port = proto.DefaultSSHPort
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
@@ -170,8 +139,45 @@ func ProbeLocalSSH(port int) bool {
 	if err != nil {
 		return false
 	}
-	_ = conn.Close()
-	return true
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(800 * time.Millisecond))
+	var hdr [4]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return false
+	}
+	return string(hdr[:]) == "SSH-"
+}
+
+var errCapturedLocalHostKey = errors.New("captured local ssh host key")
+
+// ProbeLocalSSHHostKey performs a read-only SSH KEX probe against 127.0.0.1:<port>
+// to retrieve the local sshd's authorized_keys-formatted public host key without authenticating.
+func ProbeLocalSSHHostKey(port int) string {
+	if port <= 0 || port > 65535 {
+		port = proto.DefaultSSHPort
+	}
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	rawConn, err := net.DialTimeout("tcp", addr, 1500*time.Millisecond)
+	if err != nil {
+		return ""
+	}
+	defer rawConn.Close()
+	_ = rawConn.SetDeadline(time.Now().Add(2 * time.Second))
+
+	var captured string
+	cfg := &ssh.ClientConfig{
+		User: "probe",
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			captured = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
+			return errCapturedLocalHostKey
+		},
+		Timeout: 2 * time.Second,
+	}
+	c, _, _, err := ssh.NewClientConn(rawConn, addr, cfg)
+	if err == nil && c != nil {
+		_ = c.Close()
+	}
+	return captured
 }
 
 // RegisterWithBundle exchanges a single-string JoinBundle (spr1....) for a dedicated per-node credential.
@@ -231,14 +237,15 @@ func RegisterWithToken(
 	}
 
 	reqBody := proto.RegisterNodeRequest{
-		JoinToken:  strings.TrimSpace(joinToken),
-		Name:       name,
-		Hostname:   hostname,
-		OSFamily:   runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		SSHPort:    sshPort,
-		Mode:       mode,
-		AppVersion: proto.Version,
+		JoinToken:     strings.TrimSpace(joinToken),
+		Name:          name,
+		Hostname:      hostname,
+		OSFamily:      runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		SSHPort:       sshPort,
+		SSHHostKeyPub: ProbeLocalSSHHostKey(sshPort),
+		Mode:          mode,
+		AppVersion:    proto.Version,
 	}
 	payload, err := json.Marshal(reqBody)
 	if err != nil {

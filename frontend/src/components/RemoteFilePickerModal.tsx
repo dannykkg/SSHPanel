@@ -24,6 +24,20 @@ function parentDirOf(p: string): string {
   return /^\/[A-Za-z]:$/.test(parent) ? parent + '/' : parent;
 }
 
+const KNOWN_FILE_EXTS = [
+  '.conf', '.ini', '.log', '.yaml', '.yml', '.json', '.env', '.sh',
+  '.toml', '.xml', '.txt', '.cfg', '.properties', '.service', '.js', '.ts', '.py',
+];
+
+function looksLikeFilePath(p: string): boolean {
+  const low = p.toLowerCase();
+  const base = low.slice(low.lastIndexOf('/') + 1);
+  if (base === '.env' || base.startsWith('.env.') || base === 'caddyfile' || base === 'dockerfile') {
+    return true;
+  }
+  return KNOWN_FILE_EXTS.some((ext) => low.endsWith(ext));
+}
+
 export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
   hostId,
   hostName,
@@ -36,11 +50,7 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
 }) => {
   const startDir =
     initialPath && initialPath.startsWith('/')
-      ? initialPath.endsWith('.conf') ||
-        initialPath.endsWith('.ini') ||
-        initialPath.endsWith('.log') ||
-        initialPath.endsWith('.yaml') ||
-        initialPath.endsWith('.json')
+      ? looksLikeFilePath(initialPath)
         ? parentDirOf(initialPath)
         : initialPath
       : '/';
@@ -65,8 +75,17 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
       setEntries(list || []);
       setCwd(dir);
     } catch (err: any) {
-      // If initial path doesn't exist yet, fall back to '/' gracefully
+      // If initial path is a file or doesn't exist, try its parent directory first before falling back to '/'
       if (dir !== '/' && entries.length === 0) {
+        const parent = parentDirOf(dir);
+        if (parent !== dir) {
+          try {
+            const pList = await api.listDir(hostId, parent);
+            setEntries(pList || []);
+            setCwd(parent);
+            return;
+          } catch {}
+        }
         try {
           const rootList = await api.listDir(hostId, '/');
           setEntries(rootList || []);

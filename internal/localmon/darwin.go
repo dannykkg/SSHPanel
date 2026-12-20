@@ -19,6 +19,7 @@ package localmon
 #include <net/route.h>
 #include <notify.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -460,28 +461,35 @@ typedef struct {
 	double ssdTempC;
 } sp_hid_temps_t;
 
+static pthread_once_t sp_hid_once = PTHREAD_ONCE_INIT;
+static fn_IOHIDEventSystemClientCreate sp_pCreate = NULL;
+static fn_IOHIDEventSystemClientSetMatching sp_pSetMatching = NULL;
+static fn_IOHIDEventSystemClientCopyServices sp_pCopyServices = NULL;
+static fn_IOHIDServiceClientCopyProperty sp_pCopyProperty = NULL;
+static fn_IOHIDServiceClientCopyEvent sp_pCopyEvent = NULL;
+static fn_IOHIDEventGetFloatValue sp_pGetFloatValue = NULL;
+
+static void sp_init_hid_syms(void) {
+	void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+	if (h != NULL) {
+		sp_pCreate = (fn_IOHIDEventSystemClientCreate)dlsym(h, "IOHIDEventSystemClientCreate");
+		sp_pSetMatching = (fn_IOHIDEventSystemClientSetMatching)dlsym(h, "IOHIDEventSystemClientSetMatching");
+		sp_pCopyServices = (fn_IOHIDEventSystemClientCopyServices)dlsym(h, "IOHIDEventSystemClientCopyServices");
+		sp_pCopyProperty = (fn_IOHIDServiceClientCopyProperty)dlsym(h, "IOHIDServiceClientCopyProperty");
+		sp_pCopyEvent = (fn_IOHIDServiceClientCopyEvent)dlsym(h, "IOHIDServiceClientCopyEvent");
+		sp_pGetFloatValue = (fn_IOHIDEventGetFloatValue)dlsym(h, "IOHIDEventGetFloatValue");
+	}
+}
+
 static int sp_read_hid_temps(sp_hid_temps_t *out) {
 	memset(out, 0, sizeof(*out));
-	static int inited = 0;
-	static fn_IOHIDEventSystemClientCreate pCreate = NULL;
-	static fn_IOHIDEventSystemClientSetMatching pSetMatching = NULL;
-	static fn_IOHIDEventSystemClientCopyServices pCopyServices = NULL;
-	static fn_IOHIDServiceClientCopyProperty pCopyProperty = NULL;
-	static fn_IOHIDServiceClientCopyEvent pCopyEvent = NULL;
-	static fn_IOHIDEventGetFloatValue pGetFloatValue = NULL;
-
-	if (!inited) {
-		inited = 1;
-		void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
-		if (h != NULL) {
-			pCreate = (fn_IOHIDEventSystemClientCreate)dlsym(h, "IOHIDEventSystemClientCreate");
-			pSetMatching = (fn_IOHIDEventSystemClientSetMatching)dlsym(h, "IOHIDEventSystemClientSetMatching");
-			pCopyServices = (fn_IOHIDEventSystemClientCopyServices)dlsym(h, "IOHIDEventSystemClientCopyServices");
-			pCopyProperty = (fn_IOHIDServiceClientCopyProperty)dlsym(h, "IOHIDServiceClientCopyProperty");
-			pCopyEvent = (fn_IOHIDServiceClientCopyEvent)dlsym(h, "IOHIDServiceClientCopyEvent");
-			pGetFloatValue = (fn_IOHIDEventGetFloatValue)dlsym(h, "IOHIDEventGetFloatValue");
-		}
-	}
+	pthread_once(&sp_hid_once, sp_init_hid_syms);
+	fn_IOHIDEventSystemClientCreate pCreate = sp_pCreate;
+	fn_IOHIDEventSystemClientSetMatching pSetMatching = sp_pSetMatching;
+	fn_IOHIDEventSystemClientCopyServices pCopyServices = sp_pCopyServices;
+	fn_IOHIDServiceClientCopyProperty pCopyProperty = sp_pCopyProperty;
+	fn_IOHIDServiceClientCopyEvent pCopyEvent = sp_pCopyEvent;
+	fn_IOHIDEventGetFloatValue pGetFloatValue = sp_pGetFloatValue;
 	if (!pCreate || !pSetMatching || !pCopyServices || !pCopyProperty || !pCopyEvent || !pGetFloatValue) {
 		return -1;
 	}
@@ -883,6 +891,7 @@ func (c *Collector) collectPlatform(ctx context.Context, includeProcesses bool) 
 	effCores := c.cachedEff
 	prevAt := c.lastAt
 	prevCores := c.lastCores
+	prevCPU := c.lastCPU
 	prevNet := c.lastNet
 	prevDisk := c.lastDisk
 	prevPage := c.lastPage
@@ -958,6 +967,9 @@ func (c *Collector) collectPlatform(ctx context.Context, includeProcesses bool) 
 
 	curCores = readDarwinCoreTicks()
 	snap.CPU = computeCoreUsage(prevCores, curCores, perfCores, effCores)
+	if !prevAt.IsZero() && now.Sub(prevAt) < 50*time.Millisecond && snap.CPU.TotalPct == 0 && len(prevCPU.Cores) > 0 {
+		snap.CPU = prevCPU
+	}
 
 	// 3. Memory + Swap + Pressure + Page I/O
 	var curPage *rawPageIO
@@ -1194,6 +1206,9 @@ func (c *Collector) collectPlatform(ctx context.Context, includeProcesses bool) 
 	c.lastAt = now
 	if len(curCores) > 0 {
 		c.lastCores = curCores
+	}
+	if len(snap.CPU.Cores) > 0 {
+		c.lastCPU = snap.CPU
 	}
 	c.lastNet = nextNet
 	if curDisk != nil {

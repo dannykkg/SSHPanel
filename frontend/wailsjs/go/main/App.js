@@ -10,6 +10,14 @@ export function ApplyConfigUpdate(arg1) {
   return window['go']['main']['App']['ApplyConfigUpdate'](arg1);
 }
 
+export function AttachStream(arg1) {
+  return window['go']['main']['App']['AttachStream'](arg1);
+}
+
+export function AttachTerminal(arg1) {
+  return window['go']['main']['App']['AttachTerminal'](arg1);
+}
+
 export function BindGitRepo(arg1) {
   return window['go']['main']['App']['BindGitRepo'](arg1);
 }
@@ -20,6 +28,10 @@ export function CancelTransfer(arg1) {
 
 export function ChangeMasterPassword(arg1, arg2) {
   return window['go']['main']['App']['ChangeMasterPassword'](arg1, arg2);
+}
+
+export function ClearDBConnPassword(arg1) {
+  return window['go']['main']['App']['ClearDBConnPassword'](arg1);
 }
 
 export function CloseDBConn(arg1) {
@@ -438,12 +450,20 @@ export function PairLocalNodeWithRelay(arg1, arg2, arg3) {
   return window['go']['main']['App']['PairLocalNodeWithRelay'](arg1, arg2, arg3);
 }
 
+export function ParseCaddySource(arg1, arg2) {
+  return window['go']['main']['App']['ParseCaddySource'](arg1, arg2);
+}
+
 export function ParseINIConfig(arg1, arg2) {
   return window['go']['main']['App']['ParseINIConfig'](arg1, arg2);
 }
 
 export function ParseNginxConf(arg1, arg2) {
   return window['go']['main']['App']['ParseNginxConf'](arg1, arg2);
+}
+
+export function ParseNginxSource(arg1, arg2) {
+  return window['go']['main']['App']['ParseNginxSource'](arg1, arg2);
 }
 
 export function PgBackupDialog(arg1, arg2) {
@@ -508,6 +528,10 @@ export function PruneDocker(arg1, arg2) {
 
 export function PullGitRepo(arg1, arg2) {
   return window['go']['main']['App']['PullGitRepo'](arg1, arg2);
+}
+
+export function ReadComposeFile(arg1, arg2) {
+  return window['go']['main']['App']['ReadComposeFile'](arg1, arg2);
 }
 
 export function ReadFileLineRange(arg1, arg2, arg3, arg4) {
@@ -748,6 +772,10 @@ export function TestNginx(arg1) {
 
 export function TestRelayConnection(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['TestRelayConnection'](arg1, arg2, arg3, arg4);
+}
+
+export function TestRelayConnectionByID(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['TestRelayConnectionByID'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function ToggleFirewall(arg1, arg2, arg3) {

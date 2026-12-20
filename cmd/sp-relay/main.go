@@ -129,18 +129,45 @@ func resolveLocalAndPublicEndpoints(fcfg FileConfig, hostOverride string) (local
 	return localHTTP, publicWS, publicHTTP
 }
 
-func readFingerprint(fcfg FileConfig) string {
+func resolveDefaultDataDir(cfgPath string) string {
+	if cfgPath == "/etc/sp-relay/config.json" || os.Geteuid() == 0 {
+		if _, err := os.Stat("/var/lib/sp-relay"); err == nil || cfgPath == "/etc/sp-relay/config.json" {
+			return "/var/lib/sp-relay"
+		}
+	}
+	return "./sp-relay-data"
+}
+
+func readFingerprint(fcfg FileConfig, cfgPath string) string {
 	if fcfg.NoTLS {
 		return ""
 	}
-	dataDir := fcfg.DataDir
-	if dataDir == "" {
-		dataDir = "/var/lib/sp-relay"
+	candidates := []string{}
+	if fcfg.DataDir != "" {
+		candidates = append(candidates, fcfg.DataDir)
 	}
-	if raw, err := os.ReadFile(filepath.Join(dataDir, "fingerprint.txt")); err == nil {
-		return strings.TrimSpace(string(raw))
+	candidates = append(candidates, resolveDefaultDataDir(cfgPath), "./sp-relay-data", "/var/lib/sp-relay")
+	for _, dir := range candidates {
+		if raw, err := os.ReadFile(filepath.Join(dir, "fingerprint.txt")); err == nil {
+			if fp := strings.TrimSpace(string(raw)); fp != "" {
+				return fp
+			}
+		}
 	}
 	return ""
+}
+
+func buildInstallNodeCommand(publicHTTP, bundle, label, pinnedPubKey string) string {
+	var cmd string
+	if strings.HasPrefix(publicHTTP, "https://") && pinnedPubKey != "" {
+		cmd = fmt.Sprintf("curl -fsSLk --pinnedpubkey %q %s/install-node.sh | sh -s -- --join %q --pinned-pubkey %q", pinnedPubKey, publicHTTP, bundle, pinnedPubKey)
+	} else {
+		cmd = fmt.Sprintf("curl -fsSL %s/install-node.sh | sh -s -- --join %q", publicHTTP, bundle)
+	}
+	if strings.TrimSpace(label) != "" {
+		cmd += fmt.Sprintf(" --name %q", strings.TrimSpace(label))
+	}
+	return cmd
 }
 
 func primaryMasterToken(fcfg FileConfig) string {
@@ -171,7 +198,7 @@ func runInfo(args []string) {
 		log.Fatal("配置文件中未找到 masterToken")
 	}
 	_, publicWS, _ := resolveLocalAndPublicEndpoints(fcfg, *hostOverride)
-	fp := readFingerprint(fcfg)
+	fp := readFingerprint(fcfg, *cfgPath)
 	bundle, err := proto.EncodeMasterBundle(proto.MasterBundle{
 		Name:            "自建 Relay",
 		Endpoint:        publicWS,
@@ -215,7 +242,7 @@ func runInvite(args []string) {
 		log.Fatal("配置文件中未找到 masterToken")
 	}
 	localHTTP, publicWS, publicHTTP := resolveLocalAndPublicEndpoints(fcfg, *hostOverride)
-	fp := readFingerprint(fcfg)
+	fp := readFingerprint(fcfg, *cfgPath)
 
 	httpClient, err := wsconn.NewHTTPClient(wsconn.DialConfig{
 		Endpoint:        localHTTP,
@@ -257,6 +284,10 @@ func runInvite(args []string) {
 	if fp == "" {
 		fp = res.CertFingerprint
 	}
+	pubKeyPin := res.CertPubKeyPin
+	if pubKeyPin == "" && fp != "" && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		pubKeyPin = wsconn.CertPubKeyPinFromCert(resp.TLS.PeerCertificates[0])
+	}
 	bundle, err := proto.EncodeJoinBundle(proto.JoinBundle{
 		Endpoint:        publicWS,
 		CertFingerprint: fp,
@@ -267,10 +298,9 @@ func runInvite(args []string) {
 		log.Fatalf("编码配对串失败: %v", err)
 	}
 
-	installCmd := fmt.Sprintf("curl -fsSLk %s/install-node.sh | sh -s -- --join %q", publicHTTP, bundle)
+	installCmd := buildInstallNodeCommand(publicHTTP, bundle, *label, pubKeyPin)
 	joinCmd := fmt.Sprintf("sp-node join --bundle %q", bundle)
 	if strings.TrimSpace(*label) != "" {
-		installCmd += fmt.Sprintf(" --name %q", strings.TrimSpace(*label))
 		joinCmd += fmt.Sprintf(" --name %q", strings.TrimSpace(*label))
 	}
 
@@ -319,7 +349,7 @@ func runServe(args []string) {
 		fcfg.DataDir = *dataDir
 	}
 	if fcfg.DataDir == "" {
-		fcfg.DataDir = "./sp-relay-data"
+		fcfg.DataDir = resolveDefaultDataDir(*configPath)
 	}
 	if *downloadDir != "" {
 		fcfg.DownloadDir = *downloadDir
@@ -373,6 +403,7 @@ func runServe(args []string) {
 
 	var tlsCfg *tls.Config
 	var certFP string
+	var certPin string
 	if !fcfg.NoTLS {
 		certPath := fcfg.TLSCert
 		keyPath := fcfg.TLSKey
@@ -387,6 +418,7 @@ func runServe(args []string) {
 			log.Fatalf("加载/生成 TLS 证书失败: %v", err)
 		}
 		certFP = fp
+		certPin = server.CertPubKeyPinFromTLS(cert)
 		_ = os.WriteFile(filepath.Join(fcfg.DataDir, "fingerprint.txt"), []byte(certFP+"\n"), 0o644)
 		tlsCfg = &tls.Config{
 			MinVersion:   tls.VersionTLS12,
@@ -399,6 +431,8 @@ func runServe(args []string) {
 		StatePath:       filepath.Join(fcfg.DataDir, "state.json"),
 		DownloadDir:     fcfg.DownloadDir,
 		CertFingerprint: certFP,
+		CertPubKeyPin:   certPin,
+		NoTLS:           fcfg.NoTLS,
 	}, st)
 
 	httpSrv := &http.Server{

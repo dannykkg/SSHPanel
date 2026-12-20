@@ -28,7 +28,7 @@ import { AgentApprovalModal } from './components/AgentApprovalModal';
 import { ConfirmActionModal, type ConfirmActionSpec } from './components/ConfirmActionModal';
 import { ConfigEditorModal } from './components/ConfigEditorModal';
 import { LogViewerModal } from './components/LogViewerModal';
-import { SudoPasswordModal, type SudoPromptState } from './components/SudoPasswordModal';
+import { isSudoRequiredError, SudoPasswordModal, type SudoPromptState } from './components/SudoPasswordModal';
 import { TransferPanel } from './components/TransferPanel';
 import {
   BindGitRepoModal,
@@ -208,6 +208,8 @@ export const App: React.FC = () => {
         setVaultState('locked');
         setTermOpen(false);
         setModal(null);
+        setConfirmSpec(null);
+        setSudoPrompt(null);
         setPaletteOpen(false);
         setPendingApprovals([]);
         setApprovedAgentHostIds([]);
@@ -264,6 +266,28 @@ export const App: React.FC = () => {
       onEvent<LocalNodeAgentStatus>('relay:node:status', (st) => {
         setLocalNode((prev) => (prev ? { ...prev, status: st } : prev));
       }),
+      onEvent<string>('relay:toast', (msg) => {
+        if (msg) showToast(msg);
+      }),
+      onEvent<{ taskId: string; database: string; bytes: number; done: boolean; localPath?: string; error?: string }>('db:backup:progress', (bp) => {
+        setTransfers((prev) => {
+          const tp: TransferProgress = {
+            taskId: bp.taskId,
+            filename: `${bp.database || 'database'}.backup`,
+            direction: 'download',
+            transferred: bp.bytes,
+            total: bp.done ? bp.bytes : 0,
+            pct: bp.done ? (bp.error ? 0 : 100) : 0,
+            done: bp.done,
+            err: bp.error,
+          };
+          const idx = prev.findIndex((x) => x.taskId === bp.taskId);
+          if (idx === -1) return [tp, ...prev].slice(0, 12);
+          const next = [...prev];
+          next[idx] = tp;
+          return next;
+        });
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [showToast]);
@@ -306,7 +330,11 @@ export const App: React.FC = () => {
         setPaletteOpen((p) => !p);
       } else if (e.ctrlKey && e.key === '`') {
         e.preventDefault();
-        setTermOpen((p) => !p);
+        if (termOpen) {
+          setTermOpen(false);
+        } else {
+          openContextualTerminal();
+        }
       } else if (e.key === 'Escape') {
         setPaletteOpen(false);
         // Only Escape-close read-only viewers; protect editing forms from accidental dismissal
@@ -315,7 +343,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [vaultState]);
+  }, [vaultState, termOpen, activeHostId, hosts]);
 
   const openContextualTerminal = (hostId?: string, cwd?: string) => {
     const targetHost = hostId || activeHostId || hosts[0]?.id;
@@ -451,18 +479,32 @@ export const App: React.FC = () => {
           ? (startLine: number, endLine: number) =>
               api.readFileLineRange(item.hostId, item.customCmds!.logPath, startLine, endLine)
           : undefined;
-      try {
-        const logText = await fetchLogs(120);
-        setModal({
-          type: 'logs',
-          title: `${item.title} 日志`,
-          content: logText,
-          onRefresh: fetchLogs,
-          onFetchRange: fetchRange,
-        });
-      } catch (err: any) {
-        showToast(`读取日志失败：${err?.message || err}`);
-      }
+      const runLogFetch = async () => {
+        try {
+          const logText = await fetchLogs(120);
+          setModal({
+            type: 'logs',
+            title: `${item.title} 日志`,
+            content: logText,
+            onRefresh: fetchLogs,
+            onFetchRange: fetchRange,
+          });
+        } catch (err: any) {
+          if (isSudoRequiredError(err)) {
+            const h = hosts.find((x) => x.id === item.hostId);
+            if (h) {
+              setSudoPrompt({
+                host: h,
+                actionDesc: `查看 ${item.title} 日志`,
+                onSuccess: () => runLogFetch(),
+              });
+              return;
+            }
+          }
+          showToast(`读取日志失败：${err?.message || err}`);
+        }
+      };
+      await runLogFetch();
       return;
     }
 
@@ -508,12 +550,27 @@ export const App: React.FC = () => {
       commandPreview: describeWorkbenchCommand(item, action),
       confirmLabel: action === 'stop' ? '确认停止' : action === 'restart' ? '确认重启' : action === 'reload' ? '确认重载' : '确认启动',
       onConfirm: async () => {
-        try {
+        const execAction = async () => {
           await api.runWorkbenchAction(item.id, action);
           showToast(`${meta.verb} ${item.title}`);
           api.refreshAllStatus().catch(() => {});
+        };
+        try {
+          await execAction();
         } catch (err: any) {
+          if (isSudoRequiredError(err)) {
+            const h = hosts.find((x) => x.id === item.hostId);
+            if (h) {
+              setSudoPrompt({
+                host: h,
+                actionDesc: `${action} ${item.title}`,
+                onSuccess: () => execAction().catch((e: any) => showToast(`操作失败：${e?.message || e}`)),
+              });
+              return;
+            }
+          }
           showToast(`操作失败：${err?.message || err}`);
+          throw err;
         }
       },
     });
@@ -827,7 +884,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {view === 'host' && activeHost && (
+          {vaultState === 'unlocked' && view === 'host' && activeHost && (
             <HostDetailView
               host={activeHost}
               metrics={metricsMap[activeHost.id]}
@@ -976,10 +1033,11 @@ export const App: React.FC = () => {
                   prefill: {
                     name: node.name,
                     alias: cleanAlias,
-                    osFamily: node.osFamily === 'windows' ? 'windows' : 'linux',
+                    osFamily: node.osFamily === 'windows' ? 'windows' : node.osFamily === 'darwin' ? 'darwin' : 'linux',
                     connMode: 'relay',
                     relayId: rp.id,
                     relayNodeId: node.nodeId,
+                    hostKeyPub: node.sshHostKeyPub || '',
                   },
                 });
               }}
@@ -1123,7 +1181,8 @@ export const App: React.FC = () => {
           onClose={() => setModal(null)}
           onSubmit={async (name) => {
             const clean = name.replace(/\//g, '');
-            const full = (modal.cwd === '/' ? '' : modal.cwd) + '/' + clean;
+            const base = modal.cwd.endsWith('/') ? modal.cwd.slice(0, -1) : modal.cwd;
+            const full = base + '/' + clean;
             await api.mkdir(activeHost.id, full);
             setModal(null);
             modal.onDone();
@@ -1145,6 +1204,15 @@ export const App: React.FC = () => {
             api.refreshAllStatus().catch(() => {});
           }}
           onToast={showToast}
+          onNeedSudo={(retry) => {
+            const targetHost = hosts.find((h) => h.id === modal.hostId);
+            if (!targetHost) return;
+            setSudoPrompt({
+              host: targetHost,
+              actionDesc: `读写配置文件 ${modal.path}`,
+              onSuccess: retry,
+            });
+          }}
         />
       )}
 
@@ -1228,16 +1296,18 @@ export const App: React.FC = () => {
       )}
 
       {/* Global Dangerous Action Confirmation Modal */}
-      {confirmSpec && (
+      {vaultState === 'unlocked' && confirmSpec && (
         <ConfirmActionModal spec={confirmSpec} onClose={() => setConfirmSpec(null)} />
       )}
 
       {/* Session-Only Sudo Password Modal */}
-      <SudoPasswordModal
-        prompt={sudoPrompt}
-        onClose={() => setSudoPrompt(null)}
-        onToast={showToast}
-      />
+      {vaultState === 'unlocked' && (
+        <SudoPasswordModal
+          prompt={sudoPrompt}
+          onClose={() => setSudoPrompt(null)}
+          onToast={showToast}
+        />
+      )}
 
       {/* Floating File Transfer Progress Panel */}
       <TransferPanel

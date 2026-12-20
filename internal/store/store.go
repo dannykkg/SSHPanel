@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -207,7 +208,25 @@ type Store struct {
 }
 
 func DefaultDataDir() (string, error) {
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
+		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+			return filepath.Join(cfgDir, "SSHPanel"), nil
+		}
+	case "darwin":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, "Library", "Application Support", "SSHPanel"), nil
+	default:
+		// Linux / BSD: prefer XDG config directory, keeping backward compatibility if legacy path already has vault.enc
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			legacy := filepath.Join(home, "Library", "Application Support", "SSHPanel")
+			if _, serr := os.Stat(filepath.Join(legacy, "vault.enc")); serr == nil {
+				return legacy, nil
+			}
+		}
 		if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
 			return filepath.Join(cfgDir, "SSHPanel"), nil
 		}
@@ -216,7 +235,28 @@ func DefaultDataDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, "Library", "Application Support", "SSHPanel"), nil
+	return filepath.Join(home, ".config", "SSHPanel"), nil
+}
+
+func remotePathDir(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if strings.HasPrefix(trimmed, "/") {
+		return path.Dir(trimmed)
+	}
+	if strings.Contains(trimmed, `\`) {
+		norm := strings.ReplaceAll(trimmed, `\`, "/")
+		return strings.ReplaceAll(path.Dir(norm), "/", `\`)
+	}
+	return path.Dir(trimmed)
+}
+
+func remotePathBase(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if strings.HasPrefix(trimmed, "/") {
+		return path.Base(trimmed)
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	return path.Base(norm)
 }
 
 func NewStore(dataDir string) (*Store, error) {
@@ -1002,7 +1042,7 @@ func (s *Store) SaveGitRepo(r GitRepoBinding) (GitRepoBinding, error) {
 		r.AuthMode = "server_local"
 	}
 	if r.Name == "" {
-		r.Name = filepath.Base(r.Path)
+		r.Name = remotePathBase(r.Path)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1216,10 +1256,10 @@ func (s *Store) SaveComposeProject(p ComposeProjectMeta) (ComposeProjectMeta, er
 		return ComposeProjectMeta{}, errors.New("主机与 Compose 配置文件路径不能为空")
 	}
 	if p.Workdir == "" {
-		p.Workdir = filepath.Dir(p.ConfigPath)
+		p.Workdir = remotePathDir(p.ConfigPath)
 	}
 	if p.Name == "" {
-		p.Name = filepath.Base(p.Workdir)
+		p.Name = remotePathBase(p.Workdir)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

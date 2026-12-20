@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 	"sshpanel/internal/vault"
@@ -353,5 +355,96 @@ func TestNormalizeTablePagination(t *testing.T) {
 					tc.page, tc.pageSize, gotLimit, gotOffset, tc.wantLimit, tc.wantOffset)
 			}
 		})
+	}
+}
+
+func TestAlterDDLUnchangedIndexesAndPGDefaults(t *testing.T) {
+	// MySQL: unchanged column & index are skipped; modified index is dropped & recreated
+	mySQLDDL, err := BuildMySQLAlterTableDDL(DDLTableSpec{
+		Database: "app",
+		Table:    "users",
+		Columns: []DDLColumnSpec{
+			{OriginalName: "id", Name: "id", Type: "BIGINT", Unchanged: true},
+			{OriginalName: "name", Name: "name", Type: "VARCHAR(255)", Nullable: false},
+		},
+		Indexes: []DDLIndexSpec{
+			{OriginalName: "idx_keep", Name: "idx_keep", Columns: []string{"id"}, Unchanged: true},
+			{OriginalName: "idx_old", Name: "idx_new", Unique: true, Columns: []string{"name"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildMySQLAlterTableDDL: %v", err)
+	}
+	if strings.Contains(mySQLDDL, "idx_keep") || strings.Contains(mySQLDDL, "`id`") {
+		t.Fatalf("unchanged column/index should be omitted:\n%s", mySQLDDL)
+	}
+	if !strings.Contains(mySQLDDL, "DROP INDEX `idx_old`") || !strings.Contains(mySQLDDL, "ADD UNIQUE INDEX `idx_new`") {
+		t.Fatalf("expected modified index drop+add:\n%s", mySQLDDL)
+	}
+
+	// Postgres: DropDefault emits DROP DEFAULT; pg_get_expr defaults are not double-quoted
+	pgDDL, err := BuildPGAlterTableDDL(DDLTableSpec{
+		Schema: "public",
+		Table:  "orders",
+		Columns: []DDLColumnSpec{
+			{OriginalName: "id", Name: "id", Type: "BIGINT", Unchanged: true},
+			{OriginalName: "status", Name: "status", Type: "VARCHAR(32)", Nullable: true, Default: strPtr("'active'::character varying")},
+			{OriginalName: "note", Name: "note", Type: "TEXT", Nullable: true, Default: nil, DropDefault: true},
+		},
+		Indexes: []DDLIndexSpec{
+			{OriginalName: "idx_keep", Name: "idx_keep", Columns: []string{"id"}, Unchanged: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("BuildPGAlterTableDDL: %v", err)
+	}
+	if strings.Contains(pgDDL, "idx_keep") {
+		t.Fatalf("unchanged PG index should be skipped:\n%s", pgDDL)
+	}
+	if !strings.Contains(pgDDL, `SET DEFAULT 'active'::character varying`) {
+		t.Fatalf("PG expression default should not be re-quoted:\n%s", pgDDL)
+	}
+	if !strings.Contains(pgDDL, `ALTER COLUMN "note" DROP DEFAULT`) {
+		t.Fatalf("PG DropDefault should emit DROP DEFAULT:\n%s", pgDDL)
+	}
+}
+
+func TestSQLDialectSplitAndMongoBigIntAndRedisGlob(t *testing.T) {
+	// PG dollar-quoted function body with semicolons stays one statement
+	pgSQL := `CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; INSERT INTO t VALUES (1) RETURNING id;`
+	pgStmts := splitSQLStatementsDialect(pgSQL, true)
+	if len(pgStmts) != 2 {
+		t.Fatalf("expected 2 PG statements, got %d: %#v", len(pgStmts), pgStmts)
+	}
+	if !looksLikeQuery(pgStmts[1]) {
+		t.Fatalf("expected INSERT ... RETURNING to look like query")
+	}
+
+	// MySQL # line comments ignore semicolons
+	myStmts := splitSQLStatementsDialect("# comment; still comment\nSELECT 1;", false)
+	if len(myStmts) != 1 {
+		t.Fatalf("expected 1 MySQL statement, got %d: %#v", len(myStmts), myStmts)
+	}
+
+	// MongoDB unsafe int64 (> 2^53-1) preserved via $numberLong and round-trips losslessly
+	doc := bson.D{{Key: "_id", Value: int64(1844674407370955161)}, {Key: "small", Value: int64(42)}}
+	rawJSON, err := marshalMongoDocSafeExtJSON(doc)
+	if err != nil {
+		t.Fatalf("marshalMongoDocSafeExtJSON: %v", err)
+	}
+	if !strings.Contains(rawJSON, `"$numberLong":"1844674407370955161"`) {
+		t.Fatalf("expected unsafe int64 encoded as $numberLong, got: %s", rawJSON)
+	}
+	var decoded bson.D
+	if err := bson.UnmarshalExtJSON([]byte(rawJSON), false, &decoded); err != nil {
+		t.Fatalf("UnmarshalExtJSON roundtrip: %v", err)
+	}
+	if len(decoded) < 1 || decoded[0].Value != int64(1844674407370955161) {
+		t.Fatalf("expected lossless int64 roundtrip, got: %#v", decoded)
+	}
+
+	// Redis glob escaping
+	if got := escapeRedisGlob("user:[1]*?"); got != `user:\[1\]\*\?` {
+		t.Fatalf("escapeRedisGlob unexpected: %q", got)
 	}
 }

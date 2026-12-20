@@ -172,11 +172,25 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 		return DeployResult{}, err
 	}
 
-	// 3. Upload sp-relay gzip payload to /tmp
+	// 3. Upload sp-relay gzip payload to /tmp (cleaned up on error)
+	var uploadedTemps []string
+	cleanupSuccess := false
+	defer func() {
+		if cleanupSuccess || len(uploadedTemps) == 0 {
+			return
+		}
+		quoted := make([]string, 0, len(uploadedTemps))
+		for _, p := range uploadedTemps {
+			quoted = append(quoted, sshpool.ShellQuote(p))
+		}
+		_, _ = pool.Exec(ctx, meta.ID, "", "rm -f "+strings.Join(quoted, " "))
+	}()
+
 	tmpRelayGz := fmt.Sprintf("/tmp/sp-relay-%d.gz", time.Now().UnixNano())
 	if err := uploadBytesSFTP(ctx, pool, meta.ID, tmpRelayGz, relayGz); err != nil {
 		return DeployResult{}, fmt.Errorf("上传 sp-relay 安装包失败: %w", err)
 	}
+	uploadedTemps = append(uploadedTemps, tmpRelayGz)
 
 	// 4. Upload available sp-node archives for self-hosted /dl/ endpoint
 	hostedArches := []string{}
@@ -186,12 +200,13 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 			tmpPath := fmt.Sprintf("/tmp/sp-node-%s-%d.gz", na, time.Now().UnixNano())
 			if uerr := uploadBytesSFTP(ctx, pool, meta.ID, tmpPath, gz); uerr == nil {
 				tmpNodeUploads[na] = tmpPath
+				uploadedTemps = append(uploadedTemps, tmpPath)
 				hostedArches = append(hostedArches, na)
 			}
 		}
 	}
 
-	// 5. Generate config & install via sudo
+	// 5. Generate config & install via sudo (config JSON is piped over stdin with umask 077, never written to world-readable /tmp)
 	masterToken := proto.RandomToken("spm_", 24)
 	cfgObj := map[string]any{
 		"listenAddr":  fmt.Sprintf(":%d", port),
@@ -202,20 +217,24 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 		"masterToken": masterToken,
 	}
 	cfgJSON, _ := json.MarshalIndent(cfgObj, "", "  ")
-	tmpCfg := fmt.Sprintf("/tmp/sp-relay-cfg-%d.json", time.Now().UnixNano())
-	if err := uploadBytesSFTP(ctx, pool, meta.ID, tmpCfg, cfgJSON); err != nil {
-		return DeployResult{}, fmt.Errorf("上传 Relay 配置文件失败: %w", err)
+
+	capLine := ""
+	if port < 1024 {
+		capLine = "AmbientCapabilities=CAP_NET_BIND_SERVICE\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE"
 	}
 
 	var installLines []string
 	installLines = append(installLines,
 		"set -e",
+		"umask 077",
 		"mkdir -p /etc/sp-relay /var/lib/sp-relay/downloads",
+		"chmod 0700 /etc/sp-relay /var/lib/sp-relay",
+		"chmod 0755 /var/lib/sp-relay/downloads",
 		"systemctl stop sp-relay 2>/dev/null || true",
 		fmt.Sprintf("gzip -dc %s > /usr/local/bin/sp-relay", sshpool.ShellQuote(tmpRelayGz)),
 		"chmod 0755 /usr/local/bin/sp-relay",
 		fmt.Sprintf("rm -f %s", sshpool.ShellQuote(tmpRelayGz)),
-		fmt.Sprintf("mv %s /etc/sp-relay/config.json", sshpool.ShellQuote(tmpCfg)),
+		"cat > /etc/sp-relay/config.json",
 		"chmod 0600 /etc/sp-relay/config.json",
 	)
 	for na, tmpPath := range tmpNodeUploads {
@@ -225,7 +244,12 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 		)
 	}
 	installLines = append(installLines,
-		`cat > /etc/systemd/system/sp-relay.service <<'EOF'
+		`SERVICE_USER_LINE=""
+if id -u sp-relay >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin sp-relay 2>/dev/null || adduser --system --no-create-home --disabled-login sp-relay 2>/dev/null; then
+  chown -R sp-relay:sp-relay /etc/sp-relay /var/lib/sp-relay 2>/dev/null || chown -R sp-relay /etc/sp-relay /var/lib/sp-relay 2>/dev/null || true
+  SERVICE_USER_LINE="User=sp-relay"
+fi`,
+		fmt.Sprintf(`cat > /etc/systemd/system/sp-relay.service <<EOF
 [Unit]
 Description=SSHPanel Relay Server
 After=network-online.target
@@ -233,21 +257,28 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+${SERVICE_USER_LINE}
 ExecStart=/usr/local/bin/sp-relay --config /etc/sp-relay/config.json
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sp-relay /etc/sp-relay
+%s
 
 [Install]
 WantedBy=multi-user.target
-EOF`,
+EOF`, capLine),
+		"chmod 0644 /etc/systemd/system/sp-relay.service",
 		"systemctl daemon-reload",
 		"systemctl enable --now sp-relay",
 	)
 
-	if out, err := pool.ExecSudo(ctx, meta.ID, "", strings.Join(installLines, "\n")); err != nil {
+	if out, err := pool.ExecSudoWithStdin(ctx, meta.ID, "", strings.Join(installLines, "\n"), cfgJSON); err != nil {
 		return DeployResult{}, fmt.Errorf("安装并启动 sp-relay 服务失败: %w (%s)", err, strings.TrimSpace(out))
 	}
+	cleanupSuccess = true
 
 	// 6. Wait for service active + TLS fingerprint file
 	var fp string
@@ -341,8 +372,16 @@ echo "FP=$(cat /var/lib/sp-relay/fingerprint.txt 2>/dev/null || true)"
 			st.CertFingerprint = strings.TrimSpace(v)
 		}
 	}
+	if st.Installed && st.CertFingerprint == "" {
+		if fpOut, ferr := pool.ExecSudo(ctx, hostID, "", "cat /var/lib/sp-relay/fingerprint.txt 2>/dev/null || true"); ferr == nil {
+			st.CertFingerprint = strings.TrimSpace(fpOut)
+		}
+	}
 	if action == "logs" {
-		logs, _ := pool.ExecSudo(ctx, hostID, "", "journalctl -u sp-relay -n 80 --no-pager 2>/dev/null || true")
+		logs, err := pool.ExecSudo(ctx, hostID, "", "journalctl -u sp-relay -n 80 --no-pager 2>/dev/null || true")
+		if err != nil {
+			return st, err
+		}
 		st.Logs = logs
 	}
 	return st, nil

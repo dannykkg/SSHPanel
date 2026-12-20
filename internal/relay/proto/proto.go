@@ -132,6 +132,7 @@ type NodeInfo struct {
 	Arch          string `json:"arch"`
 	SSHPort       int    `json:"sshPort"`
 	SSHReady      bool   `json:"sshReady"`
+	SSHHostKeyPub string `json:"sshHostKeyPub,omitempty"`
 	AppVersion    string `json:"appVersion"`
 	Mode          string `json:"mode"` // "desktop" | "cli"
 	Online        bool   `json:"online"`
@@ -154,6 +155,7 @@ type ControlMsg struct {
 	Arch          string `json:"arch,omitempty"`
 	SSHPort       int    `json:"sshPort,omitempty"`
 	SSHReady      bool   `json:"sshReady,omitempty"`
+	SSHHostKeyPub string `json:"sshHostKeyPub,omitempty"`
 	AppVersion    string `json:"appVersion,omitempty"`
 	Mode          string `json:"mode,omitempty"`
 	ServerVersion string `json:"serverVersion,omitempty"`
@@ -184,8 +186,9 @@ type RegisterNodeRequest struct {
 	Hostname   string `json:"hostname"`
 	OSFamily   string `json:"osFamily"`
 	Arch       string `json:"arch"`
-	SSHPort    int    `json:"sshPort"`
-	Mode       string `json:"mode"` // "desktop" | "cli"
+	SSHPort       int    `json:"sshPort"`
+	SSHHostKeyPub string `json:"sshHostKeyPub,omitempty"`
+	Mode          string `json:"mode"` // "desktop" | "cli"
 	AppVersion string `json:"appVersion"`
 }
 
@@ -208,6 +211,7 @@ type CreateJoinTokenResponse struct {
 	MaxUses         int    `json:"maxUses"`
 	NamespaceID     string `json:"namespaceId"`
 	CertFingerprint string `json:"certFingerprint,omitempty"`
+	CertPubKeyPin   string `json:"certPubKeyPin,omitempty"`
 }
 
 type ServerStatusResponse struct {
@@ -219,6 +223,7 @@ type ServerStatusResponse struct {
 	ActiveStreams   int    `json:"activeStreams"`
 	UptimeSeconds   int64  `json:"uptimeSeconds"`
 	CertFingerprint string `json:"certFingerprint,omitempty"`
+	CertPubKeyPin   string `json:"certPubKeyPin,omitempty"`
 }
 
 func RandomToken(prefix string, numBytes int) string {

@@ -79,8 +79,7 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 		return errors.New("Windows 主机不使用 sudo 密码")
 	}
 
-	pc, err := p.getOrConnect(ctx, hostID)
-	if err != nil {
+	if _, err := p.getOrConnect(ctx, hostID); err != nil {
 		return err
 	}
 
@@ -99,6 +98,11 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 		return fmt.Errorf("sudo 密码验证失败: %s", msg)
 	}
 
+	// Re-fetch current pooledConn after ExecWithStdin in case a transparent reconnect replaced it.
+	pc, err := p.getOrConnect(ctx, hostID)
+	if err != nil {
+		return err
+	}
 	pc.mu.Lock()
 	clear(pc.sudoPwd)
 	pc.sudoPwd = append([]byte(nil), pwd...)
@@ -240,7 +244,7 @@ func (p *Pool) ExecSudoWithStdin(ctx context.Context, hostID, workdir, cmd strin
 	} else {
 		payload.Write(stdinData)
 		wrapped = fmt.Sprintf(
-			`IFS= read -r _SP_PW; _SP_STG="$(mktemp /tmp/.sshpanel_stg_XXXXXX)"; chmod 600 "$_SP_STG"; trap 'rm -f "$_SP_STG"' EXIT; cat > "$_SP_STG"; printf '%%s\n' "$_SP_PW" | { _SP_PW=""; unset _SP_PW; sudo -S -p '' -- sh -c %s _ "$_SP_STG"; }`,
+			`IFS= read -r _SP_PW; umask 077; _SP_STG="$(mktemp /tmp/.sshpanel_stg_XXXXXX)"; chmod 600 "$_SP_STG"; trap 'rm -f "$_SP_STG"' EXIT; cat > "$_SP_STG"; printf '%%s\n' "$_SP_PW" | { _SP_PW=""; unset _SP_PW; sudo -S -p '' -- sh -c %s _ "$_SP_STG"; }`,
 			ShellQuote(`exec 0<"$1"; `+inner),
 		)
 	}

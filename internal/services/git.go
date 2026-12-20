@@ -44,8 +44,9 @@ type GitPullStep struct {
 	Status string `json:"status"` // "ok" | "error"
 }
 
-var sshRemoteRe = regexp.MustCompile(`^git@([^:]+):(.+)$`)
-var httpsRemoteRe = regexp.MustCompile(`^https?://(?:[^@/]+@)?([^/]+)/(.+)$`)
+// Strict host/authority patterns preventing shell metacharacters (quotes, $, backticks, spaces) in rewritten URLs.
+var sshRemoteRe = regexp.MustCompile(`^(?:ssh://)?git@([A-Za-z0-9._\-\[\]:]+)[:/](.+)$`)
+var httpsRemoteRe = regexp.MustCompile(`^https?://(?:[^@/\s]+@)?([A-Za-z0-9._\-\[\]:]+)/(.+)$`)
 
 func InspectGitRepo(ctx context.Context, pool *sshpool.Pool, binding store.GitRepoBinding) GitRepoStatus {
 	st := GitRepoStatus{
@@ -190,15 +191,19 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 	if isWinNative {
 		pullOut, pullErr = pullGitRepoWindowsPS(ctx, v, pool, binding, branch, strategy, authMode, originURL, push)
 	} else {
-		checkoutPrefix := fmt.Sprintf("git checkout %s 2>&1 && ", sshpool.ShellQuote(branch))
-		var coreGitAction string
-		switch strategy {
-		case "rebase":
-			coreGitAction = fmt.Sprintf("git %%s pull --rebase origin %s 2>&1", sshpool.ShellQuote(branch))
-		case "reset":
-			coreGitAction = fmt.Sprintf("git %%s fetch origin %s 2>&1 && git reset --hard origin/%s 2>&1", sshpool.ShellQuote(branch), sshpool.ShellQuote(branch))
-		default:
-			coreGitAction = fmt.Sprintf("git %%s pull --ff-only origin %s 2>&1", sshpool.ShellQuote(branch))
+		qBranch := sshpool.ShellQuote(branch)
+		// Fetch target branch first (with auth), then checkout local branch or create tracking branch from origin/<branch>.
+		buildPOSIXAction := func(authFlags string) string {
+			fetchStep := fmt.Sprintf("git %s fetch origin %s 2>&1", authFlags, qBranch)
+			checkoutStep := fmt.Sprintf("(git checkout %s 2>&1 || git checkout -b %s --track origin/%s 2>&1)", qBranch, qBranch, qBranch)
+			switch strategy {
+			case "rebase":
+				return fmt.Sprintf("%s && %s && git %s pull --rebase origin %s 2>&1", fetchStep, checkoutStep, authFlags, qBranch)
+			case "reset":
+				return fmt.Sprintf("%s && %s && git reset --hard origin/%s 2>&1", fetchStep, checkoutStep, qBranch)
+			default:
+				return fmt.Sprintf("%s && %s && git %s pull --ff-only origin %s 2>&1", fetchStep, checkoutStep, authFlags, qBranch)
+			}
 		}
 
 		execFn := func(cmd string, stdin []byte) (string, error) {
@@ -210,7 +215,7 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 
 		if authMode == "" || authMode == "server_local" {
 			push("使用服务器凭据", "沿用服务器上已配置的 Git 密钥或免密仓库", "ok")
-			cmd := checkoutPrefix + "GIT_TERMINAL_PROMPT=0 " + fmt.Sprintf(coreGitAction, "")
+			cmd := "GIT_TERMINAL_PROMPT=0 " + buildPOSIXAction("")
 			pullOut, pullErr = execFn(cmd, nil)
 		} else {
 			gitSec, gerr := v.GetGitSecretCopy(authMode)
@@ -221,24 +226,24 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 			defer gitSec.Zero()
 
 			if gitSec.Kind == "ssh_key" {
-				extraCfg := alignURLForSSH(originURL)
+				extraCfg := alignURLForSSHPOSIX(originURL)
 				push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落服务器磁盘", "ok")
-				gitEnv := `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" GIT_TERMINAL_PROMPT=0 `
-				cmd := checkoutPrefix + gitEnv + fmt.Sprintf(coreGitAction, extraCfg)
+				gitEnv := `export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" GIT_TERMINAL_PROMPT=0; `
+				cmd := gitEnv + buildPOSIXAction(extraCfg)
 				if isWinWSL {
 					pullOut, pullErr = pool.ExecWSLWithGitAgent(ctx, binding.HostID, binding.WSLDistro, binding.Path, cmd, gitSec.PrivateKeyPEM, gitSec.Passphrase)
 				} else {
 					pullOut, pullErr = pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, cmd, gitSec.PrivateKeyPEM, gitSec.Passphrase)
 				}
 			} else {
-				extraCfg := alignURLForHTTPS(originURL)
+				extraCfg := alignURLForHTTPSPOSIX(originURL)
 				user := gitSec.Username
 				if user == "" {
 					user = "x-access-token"
 				}
 				push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进 ps 命令行", "ok")
 				helperFlag := fmt.Sprintf(`%s -c credential.helper='!f() { printf "%%s\n" "username=%s" "password=$_SP_TOK"; }; f'`, extraCfg, sanitizeHelperUser(user))
-				cmd := fmt.Sprintf(`IFS= read -r _SP_TOK && export _SP_TOK && %sGIT_TERMINAL_PROMPT=0 %s`, checkoutPrefix, fmt.Sprintf(coreGitAction, helperFlag))
+				cmd := fmt.Sprintf(`IFS= read -r _SP_TOK && export _SP_TOK GIT_TERMINAL_PROMPT=0 && %s`, buildPOSIXAction(helperFlag))
 				stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
 				defer clear(stdinBytes)
 				pullOut, pullErr = execFn(cmd, stdinBytes)
@@ -283,20 +288,29 @@ func pullGitRepoWindowsPS(
 	push func(title, detail, status string),
 ) (string, error) {
 	qBranch := sshpool.PSQuote(branch)
-	buildAction := func(extraArgs string) string {
+	buildAction := func(extraArgsSlice []string) string {
 		var b strings.Builder
 		b.WriteString("$env:GIT_TERMINAL_PROMPT = '0'\n")
-		fmt.Fprintf(&b, "git checkout %s 2>&1\n", qBranch)
+		b.WriteString("$_gitExtra = @(")
+		for i, a := range extraArgsSlice {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			b.WriteString(sshpool.PSQuote(a))
+		}
+		b.WriteString(")\n")
+		fmt.Fprintf(&b, "& git @_gitExtra fetch origin %s 2>&1\n", qBranch)
+		b.WriteString("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n")
+		fmt.Fprintf(&b, "& git checkout %s 2>&1\n", qBranch)
+		fmt.Fprintf(&b, "if ($LASTEXITCODE -ne 0) { & git checkout -b %s --track ('origin/' + %s) 2>&1 }\n", qBranch, qBranch)
 		b.WriteString("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n")
 		switch strategy {
 		case "rebase":
-			fmt.Fprintf(&b, "git %s pull --rebase origin %s 2>&1\n", extraArgs, qBranch)
+			fmt.Fprintf(&b, "& git @_gitExtra pull --rebase origin %s 2>&1\n", qBranch)
 		case "reset":
-			fmt.Fprintf(&b, "git %s fetch origin %s 2>&1\n", extraArgs, qBranch)
-			b.WriteString("if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n")
-			fmt.Fprintf(&b, "git reset --hard origin/%s 2>&1\n", qBranch)
+			fmt.Fprintf(&b, "& git reset --hard ('origin/' + %s) 2>&1\n", qBranch)
 		default:
-			fmt.Fprintf(&b, "git %s pull --ff-only origin %s 2>&1\n", extraArgs, qBranch)
+			fmt.Fprintf(&b, "& git @_gitExtra pull --ff-only origin %s 2>&1\n", qBranch)
 		}
 		b.WriteString("exit $LASTEXITCODE\n")
 		return b.String()
@@ -304,7 +318,7 @@ func pullGitRepoWindowsPS(
 
 	if authMode == "" || authMode == "server_local" {
 		push("使用服务器凭据", "沿用 Windows 主机上已配置的 Git 凭据管理器或本地密钥", "ok")
-		return pool.Exec(ctx, binding.HostID, binding.Path, buildAction(""))
+		return pool.Exec(ctx, binding.HostID, binding.Path, buildAction(nil))
 	}
 
 	gitSec, gerr := v.GetGitSecretCopy(authMode)
@@ -315,43 +329,81 @@ func pullGitRepoWindowsPS(
 	defer gitSec.Zero()
 
 	if gitSec.Kind == "ssh_key" {
-		extraCfg := alignURLForSSH(originURL)
+		extraArgs := alignURLForSSHArgs(originURL)
 		push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落 Windows 磁盘", "ok")
-		ps := "$env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'\n" + buildAction(extraCfg)
+		ps := "$env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'\n" + buildAction(extraArgs)
 		return pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, ps, gitSec.PrivateKeyPEM, gitSec.Passphrase)
 	}
 
-	extraCfg := alignURLForHTTPS(originURL)
+	extraArgs := alignURLForHTTPSArgs(originURL)
 	user := gitSec.Username
 	if user == "" {
 		user = "x-access-token"
 	}
 	push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进命令行", "ok")
-	helper := fmt.Sprintf(`%s -c "credential.helper=!f() { printf '%%s\n' 'username=%s' \"password=\$_SP_TOK\"; }; f"`, extraCfg, sanitizeHelperUser(user))
-	ps := "$env:_SP_TOK = [Console]::In.ReadLine()\n" + buildAction(helper)
+	helperVal := fmt.Sprintf(`credential.helper=!f() { printf '%%s\n' 'username=%s' "password=$_SP_TOK"; }; f`, sanitizeHelperUser(user))
+	extraArgs = append(extraArgs, "-c", helperVal)
+	ps := "$env:_SP_TOK = [Console]::In.ReadLine()\n" + buildAction(extraArgs)
 	stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
 	defer clear(stdinBytes)
 	return pool.ExecWithStdin(ctx, binding.HostID, binding.Path, ps, stdinBytes)
 }
 
-// alignURLForSSH rewrites https://host/org/repo -> git@host:org/repo for a single git invocation.
-func alignURLForSSH(originURL string) string {
-	m := httpsRemoteRe.FindStringSubmatch(originURL)
+func alignURLForSSHArgs(originURL string) []string {
+	m := httpsRemoteRe.FindStringSubmatch(strings.TrimSpace(originURL))
 	if len(m) != 3 {
-		return ""
+		return nil
 	}
 	host := m[1]
-	return fmt.Sprintf(`-c url."git@%s:".insteadOf="https://%s/" -c url."git@%s:".insteadOf="http://%s/"`, host, host, host, host)
+	// Custom ports (e.g. git.example.com:3000) require ssh://git@host:port/ syntax instead of SCP-style git@host:port:.
+	sshTarget := fmt.Sprintf("git@%s:", host)
+	if strings.Contains(host, ":") {
+		sshTarget = fmt.Sprintf("ssh://git@%s/", host)
+	}
+	return []string{
+		"-c", fmt.Sprintf("url.%s.insteadOf=https://%s/", sshTarget, host),
+		"-c", fmt.Sprintf("url.%s.insteadOf=http://%s/", sshTarget, host),
+	}
 }
 
-// alignURLForHTTPS rewrites git@host:org/repo -> https://host/org/repo for a single git invocation.
-func alignURLForHTTPS(originURL string) string {
-	m := sshRemoteRe.FindStringSubmatch(originURL)
+func alignURLForHTTPSArgs(originURL string) []string {
+	m := sshRemoteRe.FindStringSubmatch(strings.TrimSpace(originURL))
 	if len(m) != 3 {
-		return ""
+		return nil
 	}
 	host := m[1]
-	return fmt.Sprintf(`-c url."https://%s/".insteadOf="git@%s:"`, host, host)
+	if strings.HasPrefix(strings.TrimSpace(originURL), "ssh://") {
+		return []string{
+			"-c", fmt.Sprintf("url.https://%s/.insteadOf=ssh://git@%s/", host, host),
+		}
+	}
+	return []string{
+		"-c", fmt.Sprintf("url.https://%s/.insteadOf=git@%s:", host, host),
+	}
+}
+
+func alignURLForSSHPOSIX(originURL string) string {
+	args := alignURLForSSHArgs(originURL)
+	if len(args) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = sshpool.ShellQuote(a)
+	}
+	return strings.Join(quoted, " ")
+}
+
+func alignURLForHTTPSPOSIX(originURL string) string {
+	args := alignURLForHTTPSArgs(originURL)
+	if len(args) == 0 {
+		return ""
+	}
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = sshpool.ShellQuote(a)
+	}
+	return strings.Join(quoted, " ")
 }
 
 func sanitizeHelperUser(u string) string {

@@ -19,6 +19,10 @@ func (p *Pool) collectLocalMetrics(ctx context.Context, hostID string) HostMetri
 		OSName:    runtime.GOOS,
 	}
 
+	if runtime.GOOS == "windows" {
+		return p.collectWindowsMetrics(ctx, hostID, res)
+	}
+
 	p.localMu.Lock()
 	hasPrev := p.localLastCPU != nil
 	p.localMu.Unlock()

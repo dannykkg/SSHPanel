@@ -44,6 +44,7 @@ type ConfigApplyResult struct {
 	OK             bool   `json:"ok"`
 	Conflict       bool   `json:"conflict,omitempty"`
 	Written        bool   `json:"written"`
+	NewHash        string `json:"newHash,omitempty"`
 	Restarted      bool   `json:"restarted"`
 	RestartAttempt bool   `json:"restartAttempt"`
 	BackupPath     string `json:"backupPath,omitempty"`
@@ -146,32 +147,87 @@ func BuildAtomicWritePreview(remotePath string) string {
 	)
 }
 
-// BuildAtomicWriteCommand builds a POSIX-compatible atomic backup + write-via-stdin + replace script.
+// BuildAtomicWriteCommand builds a cross-platform POSIX atomic backup + write-via-stdin + replace script.
+// Preserves symlinks (writes to resolved target), creates backups under umask 077, and preserves original
+// file mode & owner across GNU Linux, BusyBox/Alpine, and macOS/BSD.
 func BuildAtomicWriteCommand(remotePath, bakPath, randHex string) string {
-	dir := path.Dir(remotePath)
-	tmpPath := path.Join(dir, ".sshpanel_tmp_"+randHex)
 	qTarget := sshpool.ShellQuote(remotePath)
 	qBak := sshpool.ShellQuote(bakPath)
-	qTmp := sshpool.ShellQuote(tmpPath)
+	qSuffix := sshpool.ShellQuote(".sshpanel_tmp_" + randHex)
 
+	return fmt.Sprintf(
+		`set -e
+umask 077
+_T=%s
+_B=%s
+_REAL="$_T"
+if [ -L "$_T" ]; then
+  _R="$(readlink -f "$_T" 2>/dev/null || python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$_T" 2>/dev/null || true)"
+  [ -n "$_R" ] && _REAL="$_R"
+fi
+_DIR="$(dirname "$_REAL")"
+_TMP="$_DIR/"%s
+if [ -f "$_REAL" ]; then cp -p "$_REAL" "$_B"; chmod 600 "$_B" 2>/dev/null || true; fi
+if ! cat > "$_TMP"; then rm -f "$_TMP"; exit 1; fi
+if [ -f "$_REAL" ]; then
+  _MODE="$(stat -c '%%a' "$_REAL" 2>/dev/null || stat -f '%%Lp' "$_REAL" 2>/dev/null || true)"
+  if [ -n "$_MODE" ]; then chmod "$_MODE" "$_TMP" 2>/dev/null || true; else chmod --reference="$_REAL" "$_TMP" 2>/dev/null || true; fi
+  _OWN="$(stat -c '%%u:%%g' "$_REAL" 2>/dev/null || stat -f '%%u:%%g' "$_REAL" 2>/dev/null || true)"
+  if [ -n "$_OWN" ]; then chown "$_OWN" "$_TMP" 2>/dev/null || true; else chown --reference="$_REAL" "$_TMP" 2>/dev/null || true; fi
+else
+  chmod 0644 "$_TMP" 2>/dev/null || true
+fi
+mv -f "$_TMP" "$_REAL"`,
+		qTarget, qBak, qSuffix,
+	)
+}
+
+func buildRollbackCommand(remotePath, bakPath string) string {
 	return fmt.Sprintf(
 		`set -e
 _T=%s
 _B=%s
-_TMP=%s
-if [ -f "$_T" ]; then cp -p "$_T" "$_B"; fi
-if ! cat > "$_TMP"; then rm -f "$_TMP"; exit 1; fi
-if [ -f "$_T" ]; then
-  chmod --reference="$_T" "$_TMP" 2>/dev/null || true
-  chown --reference="$_T" "$_TMP" 2>/dev/null || true
+[ -f "$_B" ]
+_REAL="$_T"
+if [ -L "$_T" ]; then
+  _R="$(readlink -f "$_T" 2>/dev/null || python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$_T" 2>/dev/null || true)"
+  [ -n "$_R" ] && _REAL="$_R"
 fi
-mv -f "$_TMP" "$_T"`,
-		qTarget, qBak, qTmp,
+if [ -f "$_REAL" ]; then
+  _MODE="$(stat -c '%%a' "$_REAL" 2>/dev/null || stat -f '%%Lp' "$_REAL" 2>/dev/null || true)"
+  [ -n "$_MODE" ] && chmod "$_MODE" "$_B" 2>/dev/null || true
+  _OWN="$(stat -c '%%u:%%g' "$_REAL" 2>/dev/null || stat -f '%%u:%%g' "$_REAL" 2>/dev/null || true)"
+  [ -n "$_OWN" ] && chown "$_OWN" "$_B" 2>/dev/null || true
+fi
+mv -f "$_B" "$_REAL"`,
+		sshpool.ShellQuote(remotePath),
+		sshpool.ShellQuote(bakPath),
 	)
 }
 
-func InspectConfigFile(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID, filePath, itemID string) (ConfigInspectResult, error) {
+func isConfigPermErr(out string, err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(out + " " + err.Error())
+	return strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "operation not permitted") ||
+		strings.Contains(low, "access denied")
+}
+
+func readConfigFileWithSudoFallback(ctx context.Context, pool *sshpool.Pool, hostID, filePath string) (string, error) {
 	raw, err := pool.ReadTextFile(ctx, hostID, filePath)
+	if err == nil {
+		return raw, nil
+	}
+	if isConfigPermErr("", err) {
+		return pool.ExecSudo(ctx, hostID, "", "cat -- "+sshpool.ShellQuote(filePath))
+	}
+	return "", err
+}
+
+func InspectConfigFile(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID, filePath, itemID string) (ConfigInspectResult, error) {
+	raw, err := readConfigFileWithSudoFallback(ctx, pool, hostID, filePath)
 	if err != nil {
 		return ConfigInspectResult{}, err
 	}
@@ -196,7 +252,10 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 
 	// Optimistic lock check against concurrent remote edits
 	if !req.Force && req.ExpectedHash != "" {
-		curRaw, err := pool.ReadTextFile(ctx, req.HostID, req.FilePath)
+		curRaw, err := readConfigFileWithSudoFallback(ctx, pool, req.HostID, req.FilePath)
+		if err != nil && strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
+			return ConfigApplyResult{}, err
+		}
 		if err == nil && HashText(curRaw) != req.ExpectedHash {
 			return ConfigApplyResult{
 				OK:           false,
@@ -207,14 +266,23 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 		}
 	}
 
-	rnd := make([]byte, 4)
+	rnd := make([]byte, 6)
 	_, _ = rand.Read(rnd)
 	randHex := hex.EncodeToString(rnd)
 	sum := sha1.Sum([]byte(req.FilePath))
-	bakPath := fmt.Sprintf("/tmp/.sshpanel_cfg_%s_%d.bak", hex.EncodeToString(sum[:6]), time.Now().Unix())
+	bakPath := fmt.Sprintf("/tmp/.sshpanel_cfg_%s_%s_%d.bak", hex.EncodeToString(sum[:6]), randHex, time.Now().Unix())
 
 	writeCmd := BuildAtomicWriteCommand(req.FilePath, bakPath, randHex)
-	if out, err := pool.ExecWithStdin(ctx, req.HostID, "", writeCmd, []byte(req.NewContent)); err != nil {
+	usedSudo := false
+	out, err := pool.ExecWithStdin(ctx, req.HostID, "", writeCmd+" 2>&1", []byte(req.NewContent))
+	if err != nil && isConfigPermErr(out, err) {
+		usedSudo = true
+		out, err = pool.ExecSudoWithStdin(ctx, req.HostID, "", writeCmd+" 2>&1", []byte(req.NewContent))
+		if err != nil && strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
+			return ConfigApplyResult{}, err
+		}
+	}
+	if err != nil {
 		errMsg := strings.TrimSpace(out)
 		if errMsg == "" {
 			errMsg = err.Error()
@@ -230,6 +298,7 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 	res := ConfigApplyResult{
 		OK:           true,
 		Written:      true,
+		NewHash:      HashText(req.NewContent),
 		BackupPath:   bakPath,
 		WriteCommand: previewCmd,
 	}
@@ -257,8 +326,10 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 	case "pm2":
 		rOut, rErr = ControlPm2(ctx, pool, req.HostID, matched.Target, "reload")
 	case "nginx":
-		ok, testOut := TestNginx(ctx, pool, req.HostID)
-		if !ok {
+		ok, testOut, tErr := testNginxInternal(ctx, pool, req.HostID)
+		if tErr != nil {
+			rErr = tErr
+		} else if !ok {
 			rOut = testOut
 			rErr = errors.New("nginx -t 语法校验失败")
 		} else {
@@ -272,6 +343,9 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 
 	res.RestartOutput = strings.TrimSpace(rOut)
 	if rErr != nil {
+		if strings.Contains(rErr.Error(), "SUDO_PASSWORD_REQUIRED") {
+			return res, rErr
+		}
 		res.OK = false
 		res.Restarted = false
 		res.Error = fmt.Sprintf("配置已写入，但重启服务失败：%s（可点击回滚恢复原配置）", rErr.Error())
@@ -280,24 +354,29 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 
 	res.Restarted = true
 	// Cleanup backup after clean write + restart
-	_, _ = pool.Exec(ctx, req.HostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
+	if usedSudo {
+		_, _ = pool.ExecSudo(ctx, req.HostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
+	} else {
+		_, _ = pool.Exec(ctx, req.HostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
+	}
 	res.BackupPath = ""
 	return res, nil
 }
 
 // RollbackConfigBackup restores a remote config file from its temporary backup path.
 func RollbackConfigBackup(ctx context.Context, pool *sshpool.Pool, hostID, remotePath, bakPath string) error {
-	if !strings.HasPrefix(bakPath, "/tmp/.sshpanel_cfg_") {
+	if !strings.HasPrefix(bakPath, "/tmp/.sshpanel_cfg_") || strings.Contains(bakPath, "..") {
 		return errors.New("非法的备份文件路径")
 	}
-	cmd := fmt.Sprintf(
-		"set -e; [ -f %s ] && mv -f %s %s",
-		sshpool.ShellQuote(bakPath),
-		sshpool.ShellQuote(bakPath),
-		sshpool.ShellQuote(remotePath),
-	)
+	cmd := buildRollbackCommand(remotePath, bakPath)
 	out, err := pool.Exec(ctx, hostID, "", cmd+" 2>&1")
+	if err != nil && isConfigPermErr(out, err) {
+		out, err = pool.ExecSudo(ctx, hostID, "", cmd+" 2>&1")
+	}
 	if err != nil {
+		if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
+			return err
+		}
 		if strings.TrimSpace(out) != "" {
 			return errors.New(strings.TrimSpace(out))
 		}

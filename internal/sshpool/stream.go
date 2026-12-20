@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 
@@ -53,8 +54,21 @@ func (p *Pool) StartStream(
 	p.vault.TouchActivity()
 
 	isWindows := p.IsWindowsHost(hostID)
+	if p.IsLocalHost(hostID) && runtime.GOOS == "windows" {
+		isWindows = true
+	}
 	var sudoPwd []byte
 	finalCmd := cmd
+	// Wrap a POSIX streaming command so:
+	// 1. The background stdin-EOF watcher redirects stdout/stderr to /dev/null (never holds pipes open on self-exit).
+	// 2. When the main command finishes naturally, the watcher is immediately killed so wait returns cleanly.
+	// 3. In sudo mode, the watcher runs inside sudo so it has permission to kill root child processes.
+	wrapPOSIXStream := func(c string) string {
+		return fmt.Sprintf(
+			`(%s) & _P=$!; (cat >/dev/null 2>&1; pkill -P $_P 2>/dev/null; kill $_P 2>/dev/null) >/dev/null 2>&1 & _W=$!; wait $_P; _EC=$?; kill $_W 2>/dev/null; exit $_EC`,
+			c,
+		)
+	}
 	if useSudo && !isWindows {
 		mode, pwd, err := p.resolveSudoMode(ctx, hostID)
 		if err != nil {
@@ -62,9 +76,9 @@ func (p *Pool) StartStream(
 		}
 		switch mode {
 		case sudoRoot:
-			finalCmd = cmd
+			finalCmd = wrapPOSIXStream(cmd)
 		case sudoNoPasswd:
-			finalCmd = "sudo -n -- sh -c " + ShellQuote(cmd)
+			finalCmd = "sudo -n -- sh -c " + ShellQuote(wrapPOSIXStream(cmd))
 		case sudoNeedsPasswd:
 			if len(pwd) == 0 {
 				return "", ErrSudoPasswordRequired
@@ -72,18 +86,12 @@ func (p *Pool) StartStream(
 			sudoPwd = pwd
 			defer clear(sudoPwd)
 			finalCmd = fmt.Sprintf(
-				`IFS= read -r _SP_PW; (printf '%%s\n' "$_SP_PW" | sudo -S -p '' -- sh -c %s) & _P=$!; (cat >/dev/null; pkill -P $_P 2>/dev/null; kill $_P 2>/dev/null) & wait $_P`,
-				ShellQuote("exec "+cmd),
+				`IFS= read -r _SP_PW; { printf '%%s\n' "$_SP_PW"; _SP_PW=""; unset _SP_PW; cat; } | sudo -S -p '' -- sh -c %s`,
+				ShellQuote(wrapPOSIXStream(cmd)),
 			)
 		}
-	}
-
-	if len(sudoPwd) == 0 && !isWindows {
-		// Wrap with stdin-EOF watcher so closing stdin cleanly kills streaming child processes.
-		finalCmd = fmt.Sprintf(
-			`(%s) & _P=$!; (cat >/dev/null; pkill -P $_P 2>/dev/null; kill $_P 2>/dev/null) & wait $_P`,
-			finalCmd,
-		)
+	} else if !isWindows {
+		finalCmd = wrapPOSIXStream(cmd)
 	}
 
 	var (
@@ -96,7 +104,12 @@ func (p *Pool) StartStream(
 	)
 
 	if p.IsLocalHost(hostID) {
-		c := exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", finalCmd))
+		var c *exec.Cmd
+		if runtime.GOOS == "windows" {
+			c = buildLocalWindowsPowerShellCmd("", finalCmd)
+		} else {
+			c = exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", finalCmd))
+		}
 		setProcessGroup(c)
 		c.Env = os.Environ()
 		var err error

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,6 +14,8 @@ import (
 )
 
 const cronDisabledMarker = "# [sshpanel-disabled] "
+
+var safeEnvKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type CronJob struct {
 	ID       string   `json:"id"`
@@ -25,14 +28,62 @@ type CronJob struct {
 }
 
 type CronTabDoc struct {
-	Scope     string    `json:"scope"` // "user" | "root"
-	EnvLines  []string  `json:"envLines"`
-	Jobs      []CronJob `json:"jobs"`
-	Raw       string    `json:"raw"`
-	OtherLines []string `json:"-"`
+	Scope      string    `json:"scope"` // "user" | "root"
+	EnvLines   []string  `json:"envLines"`
+	Jobs       []CronJob `json:"jobs"`
+	Raw        string    `json:"raw"`
+	OtherLines []string  `json:"otherLines,omitempty"`
+	UseRaw     bool      `json:"useRaw,omitempty"`
 }
 
 var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
+
+// normalizeCronSunday7 maps standard Linux/Vixie cron Sunday=7 in field 5 (DOW) to 0 for robfig/cron.
+func normalizeCronSunday7(expr string) string {
+	fields := strings.Fields(expr)
+	if len(fields) != 5 {
+		return expr
+	}
+	dow := fields[4]
+	if !strings.Contains(dow, "7") {
+		return expr
+	}
+	parts := strings.Split(dow, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		step := ""
+		base := p
+		if idx := strings.IndexByte(p, '/'); idx >= 0 {
+			base = p[:idx]
+			step = p[idx:]
+		}
+		if base == "7" {
+			out = append(out, "0"+step)
+			continue
+		}
+		if dash := strings.IndexByte(base, '-'); dash >= 0 {
+			a, b := base[:dash], base[dash+1:]
+			if b == "7" {
+				if a == "0" || a == "1" {
+					// e.g. 1-7 or 0-7 covers every day of week
+					out = append(out, "0-6"+step)
+				} else if a == "7" {
+					out = append(out, "0"+step)
+				} else {
+					out = append(out, a+"-6"+step, "0"+step)
+				}
+				continue
+			}
+			if a == "7" {
+				out = append(out, "0-"+b+step)
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	fields[4] = strings.Join(out, ",")
+	return strings.Join(fields, " ")
+}
 
 func ComputeCronNextRuns(expr string, count int) ([]string, error) {
 	expr = strings.TrimSpace(expr)
@@ -42,7 +93,7 @@ func ComputeCronNextRuns(expr string, count int) ([]string, error) {
 	if strings.EqualFold(expr, "@reboot") {
 		return []string{"系统重启时执行 (@reboot)"}, nil
 	}
-	sched, err := cronParser.Parse(expr)
+	sched, err := cronParser.Parse(normalizeCronSunday7(expr))
 	if err != nil {
 		return nil, fmt.Errorf("Cron 表达式无效: %w", err)
 	}
@@ -61,19 +112,27 @@ func ComputeCronNextRuns(expr string, count int) ([]string, error) {
 
 func ParseCrontab(raw, scope string) CronTabDoc {
 	doc := CronTabDoc{
-		Scope:    scope,
-		EnvLines: []string{},
-		Jobs:     []CronJob{},
-		Raw:      raw,
+		Scope:      scope,
+		EnvLines:   []string{},
+		Jobs:       []CronJob{},
+		Raw:        raw,
+		OtherLines: []string{},
 	}
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	var pendingComment string
+	var pendingComments []string
 	jobIdx := 0
+
+	flushPendingAsOther := func() {
+		for _, c := range pendingComments {
+			doc.OtherLines = append(doc.OtherLines, "# "+c)
+		}
+		pendingComments = nil
+	}
 
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
-			pendingComment = ""
+			flushPendingAsOther()
 			continue
 		}
 		if strings.HasPrefix(trimmed, cronDisabledMarker) {
@@ -85,30 +144,26 @@ func ParseCrontab(raw, scope string) CronTabDoc {
 					ID:       fmt.Sprintf("cron-%d", jobIdx),
 					Schedule: sched,
 					Command:  cmd,
-					Comment:  pendingComment,
+					Comment:  strings.Join(pendingComments, " | "),
 					Enabled:  false,
 					NextRuns: nexts,
 					LineNo:   i + 1,
 				})
-				pendingComment = ""
+				pendingComments = nil
 				continue
 			}
 		}
 		if strings.HasPrefix(trimmed, "#") {
 			c := strings.TrimSpace(strings.TrimPrefix(trimmed, "#"))
 			if c != "" {
-				if pendingComment != "" {
-					pendingComment += " | " + c
-				} else {
-					pendingComment = c
-				}
+				pendingComments = append(pendingComments, c)
 			}
 			continue
 		}
 		// Environment variable line like PATH=/usr/bin:/bin or SHELL=/bin/bash
 		if eq := strings.IndexByte(trimmed, '='); eq > 0 && !strings.ContainsAny(trimmed[:eq], " \t@*") {
+			flushPendingAsOther()
 			doc.EnvLines = append(doc.EnvLines, trimmed)
-			pendingComment = ""
 			continue
 		}
 		if sched, cmd, ok := splitCronLine(trimmed); ok {
@@ -118,14 +173,15 @@ func ParseCrontab(raw, scope string) CronTabDoc {
 				ID:       fmt.Sprintf("cron-%d", jobIdx),
 				Schedule: sched,
 				Command:  cmd,
-				Comment:  pendingComment,
+				Comment:  strings.Join(pendingComments, " | "),
 				Enabled:  true,
 				NextRuns: nexts,
 				LineNo:   i + 1,
 			})
-			pendingComment = ""
+			pendingComments = nil
 		}
 	}
+	flushPendingAsOther()
 	return doc
 }
 
@@ -169,6 +225,15 @@ func splitCronLine(line string) (schedule, command string, ok bool) {
 
 func CompileCrontab(doc CronTabDoc) (string, error) {
 	var b strings.Builder
+	for _, other := range doc.OtherLines {
+		if o := strings.TrimSpace(other); o != "" {
+			b.WriteString(o)
+			b.WriteByte('\n')
+		}
+	}
+	if len(doc.OtherLines) > 0 && (len(doc.EnvLines) > 0 || len(doc.Jobs) > 0) {
+		b.WriteByte('\n')
+	}
 	for _, env := range doc.EnvLines {
 		if e := strings.TrimSpace(env); e != "" {
 			b.WriteString(e)
@@ -224,18 +289,39 @@ func ListCrontab(ctx context.Context, pool *sshpool.Pool, hostID, scope string) 
 }
 
 func SaveCrontab(ctx context.Context, pool *sshpool.Pool, hostID string, doc CronTabDoc, rawOverride string) error {
-	content := rawOverride
-	if strings.TrimSpace(content) == "" {
+	var content string
+	if doc.UseRaw || rawOverride != "" {
+		content = rawOverride
+	} else {
 		compiled, err := CompileCrontab(doc)
 		if err != nil {
 			return err
 		}
 		content = compiled
 	}
+	if strings.TrimSpace(content) == "" {
+		// Clearing all crontab entries cleanly
+		clearCmd := `crontab -r 2>&1 || true`
+		var out string
+		var err error
+		if doc.Scope == "root" {
+			out, err = pool.ExecSudo(ctx, hostID, "", clearCmd)
+		} else {
+			out, err = pool.Exec(ctx, hostID, "", clearCmd)
+		}
+		if err != nil {
+			if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
+				return err
+			}
+			return fmt.Errorf("清空 Crontab 失败: %s", firstNonEmpty(strings.TrimSpace(out), err.Error()))
+		}
+		return nil
+	}
 	if !strings.HasSuffix(content, "\n") {
 		content += "\n"
 	}
-	cmd := `crontab -l > /tmp/.sshpanel_crontab.bak 2>/dev/null || true; crontab - 2>&1`
+	// Create a private backup under umask 077 with mktemp and remove it once installation succeeds
+	cmd := `umask 077; _BAK="$(mktemp /tmp/.sshpanel_crontab_XXXXXX.bak)"; crontab -l > "$_BAK" 2>/dev/null || rm -f "$_BAK"; if crontab - 2>&1; then rm -f "$_BAK"; else _RC=$?; exit $_RC; fi`
 	var out string
 	var err error
 	if doc.Scope == "root" {
@@ -262,7 +348,11 @@ func RunCronJobNow(ctx context.Context, pool *sshpool.Pool, hostID, scope string
 		e = strings.TrimSpace(e)
 		if e != "" && strings.Contains(e, "=") {
 			k, v, _ := strings.Cut(e, "=")
-			prefix.WriteString(fmt.Sprintf("export %s=%s; ", k, sshpool.ShellQuote(strings.Trim(v, `"'`))))
+			k = strings.TrimSpace(k)
+			if !safeEnvKeyRe.MatchString(k) {
+				return "", fmt.Errorf("非法的环境变量名: %q", k)
+			}
+			prefix.WriteString(fmt.Sprintf("export %s=%s; ", k, sshpool.ShellQuote(strings.Trim(strings.TrimSpace(v), `"'`))))
 		}
 	}
 	fullCmd := prefix.String() + cmd + " 2>&1"

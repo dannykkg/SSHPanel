@@ -112,6 +112,10 @@ func (a *App) CompileCaddyPreview(blocks []services.CaddySiteBlock) string {
 	return services.CompileCaddyBlocks(blocks)
 }
 
+func (a *App) ParseCaddySource(cfgPath, content string) services.CaddyDoc {
+	return services.ParseCaddyfile(cfgPath, content)
+}
+
 func (a *App) ValidateCaddyfile(hostID, cfgPath, content string) (services.NginxSaveResult, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 	defer cancel()

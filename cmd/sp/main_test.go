@@ -55,3 +55,39 @@ func TestFormatGuide(t *testing.T) {
 		t.Fatalf("guide error output missing reason:\n%s", errOut)
 	}
 }
+
+func TestCombinedShortFlagsAndHelpers(t *testing.T) {
+	// Combined short flags like -tl root or -4p 2222 (B-08)
+	idx, alias, err := ParseSSHArgs([]string{"-tl", "root", "aliyun-main", "uptime"})
+	if err != nil || idx != 2 || alias != "aliyun-main" {
+		t.Fatalf("-tl root failed: idx=%d alias=%q err=%v", idx, alias, err)
+	}
+	idx2, alias2, err2 := ParseSSHArgs([]string{"-4p", "2222", "hk-edge"})
+	if err2 != nil || idx2 != 2 || alias2 != "hk-edge" {
+		t.Fatalf("-4p 2222 failed: idx=%d alias=%q err=%v", idx2, alias2, err2)
+	}
+	// Combined flag with attached argument (-lroot)
+	idx3, alias3, err3 := ParseSSHArgs([]string{"-tlroot", "tokyo-lab"})
+	if err3 != nil || idx3 != 1 || alias3 != "tokyo-lab" {
+		t.Fatalf("-tlroot failed: idx=%d alias=%q err=%v", idx3, alias3, err3)
+	}
+
+	// stripLoginFlag removes -l user, -luser, and splits -tl user -> -t
+	stripped := stripLoginFlag([]string{"-tl", "other", "-v", "uptime"})
+	if strings.Join(stripped, " ") != "-t -v uptime" {
+		t.Fatalf("stripLoginFlag unexpected: %v", stripped)
+	}
+
+	// quoteOpenSSHPath quotes paths with spaces
+	if got := quoteOpenSSHPath("/Users/my user/bin/sp"); got != `"/Users/my user/bin/sp"` {
+		t.Fatalf("quoteOpenSSHPath unexpected: %q", got)
+	}
+
+	// formatSCPHost brackets IPv6
+	if got := formatSCPHost("2001:db8::1"); got != "[2001:db8::1]" {
+		t.Fatalf("formatSCPHost IPv6 unexpected: %q", got)
+	}
+	if got := formatSCPHost("10.0.0.1"); got != "10.0.0.1" {
+		t.Fatalf("formatSCPHost IPv4 unexpected: %q", got)
+	}
+}

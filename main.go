@@ -17,6 +17,7 @@ var assets embed.FS
 var appIcon []byte
 
 func main() {
+	disableCoreDumps()
 	initMacPlatform()
 	app := NewApp()
 

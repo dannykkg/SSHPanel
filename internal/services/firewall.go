@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"regexp"
 	"sort"
 	"strconv"
@@ -403,30 +404,99 @@ type FirewallRuleInput struct {
 	Comment string `json:"comment"`
 }
 
+var fwServiceNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`)
+
+func validateFirewallPort(port string) error {
+	if p, err := strconv.Atoi(port); err == nil {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("端口号 %d 超出有效范围 (1-65535)", p)
+		}
+		return nil
+	}
+	sep := ""
+	if strings.Contains(port, ":") {
+		sep = ":"
+	} else if strings.Contains(port, "-") {
+		sep = "-"
+	}
+	if sep != "" {
+		parts := strings.Split(port, sep)
+		if len(parts) == 2 {
+			p1, e1 := strconv.Atoi(parts[0])
+			p2, e2 := strconv.Atoi(parts[1])
+			if e1 == nil && e2 == nil && p1 >= 1 && p1 <= 65535 && p2 >= 1 && p2 <= 65535 && p1 <= p2 {
+				return nil
+			}
+		}
+		return fmt.Errorf("非法的端口范围: %q", port)
+	}
+	if fwServiceNameRe.MatchString(port) {
+		return nil
+	}
+	return fmt.Errorf("非法的端口或服务名: %q", port)
+}
+
+func validateFirewallSource(from string) (family string, err error) {
+	if ip := net.ParseIP(from); ip != nil {
+		if ip.To4() != nil {
+			return "ipv4", nil
+		}
+		return "ipv6", nil
+	}
+	if ip, _, cerr := net.ParseCIDR(from); cerr == nil && ip != nil {
+		if ip.To4() != nil {
+			return "ipv4", nil
+		}
+		return "ipv6", nil
+	}
+	return "", fmt.Errorf("非法的来源 IP 或 CIDR: %q", from)
+}
+
 func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in FirewallRuleInput) (string, error) {
 	port := strings.TrimSpace(in.Port)
 	if port == "" {
 		return "", errors.New("端口不能为空")
 	}
+	if err := validateFirewallPort(port); err != nil {
+		return "", err
+	}
 	proto := strings.ToLower(strings.TrimSpace(in.Proto))
 	if proto == "" {
 		proto = "tcp"
 	}
+	switch proto {
+	case "tcp", "udp", "any":
+	default:
+		return "", fmt.Errorf("不支持的协议类型: %q（仅支持 tcp / udp / any）", in.Proto)
+	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
-	if action != "deny" && action != "reject" {
+	switch action {
+	case "", "allow":
 		action = "allow"
+	case "deny", "reject":
+	default:
+		return "", fmt.Errorf("不支持的防火墙动作: %q", in.Action)
 	}
 	from := strings.TrimSpace(in.From)
+	fromFamily := ""
+	hasFrom := from != "" && !strings.EqualFold(from, "anywhere")
+	if hasFrom {
+		fam, err := validateFirewallSource(from)
+		if err != nil {
+			return "", err
+		}
+		fromFamily = fam
+	}
 
 	var cmd string
 	switch in.Backend {
 	case "ufw":
 		var parts []string
 		parts = append(parts, "ufw", action)
-		if from != "" && !strings.EqualFold(from, "anywhere") {
+		if hasFrom {
 			parts = append(parts, "from", sshpool.ShellQuote(from), "to", "any", "port", sshpool.ShellQuote(port))
 			if proto == "tcp" || proto == "udp" {
-				parts = append(parts, "proto", proto)
+				parts = append(parts, "proto", sshpool.ShellQuote(proto))
 			}
 		} else {
 			spec := port
@@ -441,22 +511,40 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 		cmd = strings.Join(parts, " ") + " 2>&1"
 	case "firewalld":
 		p := strings.ReplaceAll(port, ":", "-")
+		protos := []string{proto}
 		if proto == "any" {
-			proto = "tcp"
+			protos = []string{"tcp", "udp"}
 		}
-		if from != "" && !strings.EqualFold(from, "anywhere") {
+		var cmds []string
+		if hasFrom {
 			rAct := "accept"
 			if action == "deny" {
 				rAct = "drop"
+			} else if action == "reject" {
+				rAct = "reject"
 			}
-			rich := fmt.Sprintf(`rule family="ipv4" source address="%s" port port="%s" protocol="%s" %s`, from, p, proto, rAct)
-			cmd = fmt.Sprintf("firewall-cmd --permanent --add-rich-rule=%s && firewall-cmd --reload 2>&1", sshpool.ShellQuote(rich))
-		} else if action == "deny" {
-			rich := fmt.Sprintf(`rule family="ipv4" port port="%s" protocol="%s" drop`, p, proto)
-			cmd = fmt.Sprintf("firewall-cmd --permanent --add-rich-rule=%s && firewall-cmd --reload 2>&1", sshpool.ShellQuote(rich))
+			for _, pr := range protos {
+				rich := fmt.Sprintf(`rule family="%s" source address="%s" port port="%s" protocol="%s" %s`, fromFamily, from, p, pr, rAct)
+				cmds = append(cmds, "firewall-cmd --permanent --add-rich-rule="+sshpool.ShellQuote(rich))
+			}
+		} else if action == "deny" || action == "reject" {
+			rAct := "drop"
+			if action == "reject" {
+				rAct = "reject"
+			}
+			for _, fam := range []string{"ipv4", "ipv6"} {
+				for _, pr := range protos {
+					rich := fmt.Sprintf(`rule family="%s" port port="%s" protocol="%s" %s`, fam, p, pr, rAct)
+					cmds = append(cmds, "firewall-cmd --permanent --add-rich-rule="+sshpool.ShellQuote(rich))
+				}
+			}
 		} else {
-			cmd = fmt.Sprintf("firewall-cmd --permanent --add-port=%s && firewall-cmd --reload 2>&1", sshpool.ShellQuote(p+"/"+proto))
+			for _, pr := range protos {
+				cmds = append(cmds, "firewall-cmd --permanent --add-port="+sshpool.ShellQuote(p+"/"+pr))
+			}
 		}
+		cmds = append(cmds, "firewall-cmd --reload 2>&1")
+		cmd = strings.Join(cmds, " && ")
 	default:
 		return "", errors.New("未检测到受支持的防火墙 (ufw / firewalld)")
 	}

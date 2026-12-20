@@ -79,7 +79,15 @@ func parseWSLDistros(raw string) []WSLDistro {
 			continue
 		}
 		ver := fields[len(fields)-1]
+		if ver != "1" && ver != "2" {
+			continue
+		}
 		state := fields[len(fields)-2]
+		switch strings.ToLower(state) {
+		case "running", "stopped", "installing", "uninstalling", "converting":
+		default:
+			continue
+		}
 		name := strings.Join(fields[:len(fields)-2], " ")
 		if name == "" {
 			continue

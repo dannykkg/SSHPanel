@@ -38,6 +38,7 @@ type Collector struct {
 	mu           sync.Mutex
 	lastAt       time.Time
 	lastCores    []rawCoreTicks
+	lastCPU      CPUSnapshot
 	lastNet      map[string]rawNetCounters
 	lastDisk     *rawDiskIO
 	lastPage     *rawPageIO

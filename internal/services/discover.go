@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os/exec"
 	"path"
 	"strings"
 	"sync"
@@ -81,15 +82,17 @@ func DiscoverHostServices(ctx context.Context, st *store.Store, pool *sshpool.Po
 	meta, _ := st.GetHost(hostID)
 	isWin := pool.IsWindowsHost(hostID)
 
-	if procs, err := ListPm2(ctx, pool, hostID); err == nil {
-		for _, p := range procs {
-			items = append(items, DiscoveredItem{
-				Kind:    "pm2",
-				Label:   p.Name,
-				Sub:     p.Cwd,
-				Target:  p.Name,
-				Workdir: p.Cwd,
-			})
+	if !isWin {
+		if procs, err := ListPm2(ctx, pool, hostID); err == nil {
+			for _, p := range procs {
+				items = append(items, DiscoveredItem{
+					Kind:    "pm2",
+					Label:   p.Name,
+					Sub:     p.Cwd,
+					Target:  p.Name,
+					Workdir: p.Cwd,
+				})
+			}
 		}
 	}
 
@@ -1036,8 +1039,9 @@ func classifySystemdStatus(out string, err error) (string, string) {
 		return "stopped", "已停止 (" + state + ")"
 	}
 	if err != nil {
-		var exitErr *ssh.ExitError
-		if !errors.As(err, &exitErr) {
+		var sshExit *ssh.ExitError
+		var execExit *exec.ExitError
+		if !errors.As(err, &sshExit) && !errors.As(err, &execExit) {
 			return "attention", "状态检测超时或连接异常"
 		}
 	}
@@ -1056,8 +1060,9 @@ func classifyCustomStatus(err error) (string, string) {
 	if err == nil {
 		return "running", "进程检测正常"
 	}
-	var exitErr *ssh.ExitError
-	if errors.As(err, &exitErr) {
+	var sshExit *ssh.ExitError
+	var execExit *exec.ExitError
+	if errors.As(err, &sshExit) || errors.As(err, &execExit) {
 		return "stopped", "未运行"
 	}
 	return "attention", "状态检测超时或连接异常"

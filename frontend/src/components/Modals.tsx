@@ -59,11 +59,12 @@ export const ModalShell: React.FC<{
 export interface HostModalPrefill {
   name?: string;
   alias?: string;
-  osFamily?: 'linux' | 'windows';
+  osFamily?: 'linux' | 'windows' | 'darwin';
   connMode?: 'direct' | 'relay' | 'jump';
   relayId?: string;
   relayNodeId?: string;
   username?: string;
+  hostKeyPub?: string;
 }
 
 export const HostModal: React.FC<{
@@ -104,14 +105,16 @@ export const HostModal: React.FC<{
   const [allowAgent, setAllowAgent] = useState(editHost ? editHost.allowAgent : false);
   const [hue, setHue] = useState(editHost?.hue || HOST_HUES[0]);
   const [nginxDir, setNginxDir] = useState(editHost?.nginxDir || '/etc/nginx/conf.d');
-  const [hostKeyPub, setHostKeyPub] = useState(editHost?.hostKeyPub || '');
+  const [hostKeyPub, setHostKeyPub] = useState(editHost?.hostKeyPub || prefill?.hostKeyPub || '');
   const [osName, setOsName] = useState(editHost?.osName || '');
-  const [osFamily, setOsFamily] = useState<'linux' | 'windows'>(
+  const [osFamily, setOsFamily] = useState<'linux' | 'windows' | 'darwin'>(
     editHost?.osFamily === 'windows' ||
       (!editHost && prefill?.osFamily === 'windows') ||
       (!editHost?.osFamily && (editHost?.osName || '').toLowerCase().includes('windows'))
       ? 'windows'
-      : 'linux',
+      : editHost?.osFamily === 'darwin' || (!editHost && prefill?.osFamily === 'darwin')
+        ? 'darwin'
+        : 'linux',
   );
   const [shellType, setShellType] = useState(editHost?.shellType || '');
   const [defaultWslDistro, setDefaultWslDistro] = useState(editHost?.defaultWslDistro || '');
@@ -150,7 +153,7 @@ export const HostModal: React.FC<{
     jumpHostId: connMode === 'jump' ? jumpHostId : '',
   });
 
-  const handleSelectOSFamily = (next: 'linux' | 'windows') => {
+  const handleSelectOSFamily = (next: 'linux' | 'windows' | 'darwin') => {
     setOsFamily(next);
     if (!editHost) {
       if (next === 'windows' && username === 'root') {
@@ -178,10 +181,8 @@ export const HostModal: React.FC<{
       });
       setHostKeyPub(res.hostKeyPub);
       setOsName(res.osName);
-      if (res.osFamily === 'windows') {
-        setOsFamily('windows');
-      } else if (res.osFamily === 'linux' || res.osFamily === 'darwin') {
-        setOsFamily('linux');
+      if (res.osFamily === 'windows' || res.osFamily === 'linux' || res.osFamily === 'darwin') {
+        setOsFamily(res.osFamily);
       }
       if (res.shellType) {
         setShellType(res.shellType);
@@ -366,10 +367,14 @@ export const HostModal: React.FC<{
                       const nid = e.target.value;
                       setRelayNodeId(nid);
                       const found = selectedRelayNodes.find((n) => n.nodeId === nid);
-                      if (found && !editHost) {
-                        if (!name) setName(found.name);
-                        if (!alias) setAlias(found.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || nid);
-                        if (found.osFamily === 'windows') handleSelectOSFamily('windows');
+                      if (found) {
+                        if (found.sshHostKeyPub) setHostKeyPub(found.sshHostKeyPub);
+                        if (!editHost) {
+                          if (!name) setName(found.name);
+                          if (!alias) setAlias(found.name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || nid);
+                          if (found.osFamily === 'windows') handleSelectOSFamily('windows');
+                          else if (found.osFamily === 'darwin') handleSelectOSFamily('darwin');
+                        }
                       }
                     }}
                   >
@@ -1407,23 +1412,33 @@ export const BindGitRepoModal: React.FC<{
   const [postPullCmd, setPostPullCmd] = useState('');
   const [wslDistro, setWslDistro] = useState('');
   const [browseOpen, setBrowseOpen] = useState(false);
+  const [submitErr, setSubmitErr] = useState('');
+  const [busy, setBusy] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const saved = await api.bindGitRepo({
-      id: '',
-      hostId,
-      name: name.trim() || path.split('/').filter(Boolean).pop() || 'repo',
-      path: path.trim(),
-      remote: '',
-      branch: 'main',
-      authMode,
-      pullStrategy: 'ff-only',
-      linkedService: linkedService.trim(),
-      postPullCmd: postPullCmd.trim(),
-      wslDistro: wslDistro.trim() || undefined,
-    });
-    onSaved(saved);
+    setSubmitErr('');
+    setBusy(true);
+    try {
+      const saved = await api.bindGitRepo({
+        id: '',
+        hostId,
+        name: name.trim() || path.split('/').filter(Boolean).pop() || 'repo',
+        path: path.trim(),
+        remote: '',
+        branch: 'main',
+        authMode,
+        pullStrategy: 'ff-only',
+        linkedService: linkedService.trim(),
+        postPullCmd: postPullCmd.trim(),
+        wslDistro: wslDistro.trim() || undefined,
+      });
+      onSaved(saved);
+    } catch (err: any) {
+      setSubmitErr(String(err?.message || err || '绑定失败'));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -1438,8 +1453,8 @@ export const BindGitRepoModal: React.FC<{
             <button type="button" onClick={onClose} className="btn btn-ghost">
               取消
             </button>
-            <button type="submit" className="btn btn-primary">
-              绑定
+            <button type="submit" disabled={busy} className="btn btn-primary">
+              {busy ? '绑定中…' : '绑定'}
             </button>
           </>
         }
@@ -1518,6 +1533,9 @@ export const BindGitRepoModal: React.FC<{
             placeholder="留空则在宿主机直接执行；例如 Ubuntu-24.04"
           />
         </div>
+        {submitErr && (
+          <div className="px-3.5 py-2.5 rounded-xl bn-err text-[12.5px]">{submitErr}</div>
+        )}
         {browseOpen && (
           <RemoteFilePickerModal
             hostId={hostId}
@@ -1571,13 +1589,17 @@ export const PromptInputModal: React.FC<{
 }> = ({ title, sub, label, placeholder, mono, submitLabel = '创建', onClose, onSubmit }) => {
   const [val, setVal] = useState('');
   const [busy, setBusy] = useState(false);
+  const [submitErr, setSubmitErr] = useState('');
 
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!val.trim()) return;
     setBusy(true);
+    setSubmitErr('');
     try {
       await onSubmit(val.trim());
+    } catch (err: any) {
+      setSubmitErr(String(err?.message || err || '操作失败'));
     } finally {
       setBusy(false);
     }
@@ -1612,6 +1634,9 @@ export const PromptInputModal: React.FC<{
             required
           />
         </div>
+        {submitErr && (
+          <div className="px-3.5 py-2.5 rounded-xl bn-err text-[12.5px]">{submitErr}</div>
+        )}
       </ModalShell>
     </form>
   );

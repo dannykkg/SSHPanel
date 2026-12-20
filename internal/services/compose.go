@@ -29,7 +29,13 @@ type ComposeProject struct {
 }
 
 func detectComposeCmd(ctx context.Context, pool *sshpool.Pool, hostID string) (string, bool, error) {
-	out, needsSudo, err := runDockerCmd(ctx, pool, hostID, "docker compose version")
+	// docker compose version does not connect to the daemon; check DockerNeedsSudo separately
+	// so live log streaming knows whether root/sudo is required to talk to dockerd.
+	needsSudo, sudoErr := DockerNeedsSudo(ctx, pool, hostID)
+	if sudoErr != nil && strings.Contains(sudoErr.Error(), "SUDO_PASSWORD_REQUIRED") {
+		return "", true, sudoErr
+	}
+	out, _, err := runDockerCmd(ctx, pool, hostID, "docker compose version")
 	if err == nil && strings.Contains(strings.ToLower(out), "compose") {
 		return "docker compose", needsSudo, nil
 	}
@@ -207,6 +213,39 @@ func ValidateComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDi
 	return true, "Compose 语法校验通过", nil
 }
 
+type ComposeFileReadResult struct {
+	Content string `json:"content"`
+	Exists  bool   `json:"exists"`
+}
+
+// ReadComposeFile reads a docker-compose.yml or .env file while clearly distinguishing
+// missing files (Exists=false) from permission errors (escalates to ExecSudo rather than returning blank!).
+func ReadComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, filePath string) (ComposeFileReadResult, error) {
+	if strings.TrimSpace(filePath) == "" {
+		return ComposeFileReadResult{}, errors.New("文件路径不能为空")
+	}
+	content, err := pool.ReadTextFile(ctx, hostID, filePath)
+	if err == nil {
+		return ComposeFileReadResult{Content: content, Exists: true}, nil
+	}
+	low := strings.ToLower(err.Error())
+	if strings.Contains(low, "no such file") || strings.Contains(low, "not exist") {
+		return ComposeFileReadResult{Content: "", Exists: false}, nil
+	}
+	if strings.Contains(low, "permission denied") || strings.Contains(low, "access denied") {
+		q := sshpool.ShellQuote(filePath)
+		checkOut, serr := pool.ExecSudo(ctx, hostID, "", fmt.Sprintf(`if [ ! -e %s ]; then printf '__SP_ENOENT__'; else cat -- %s; fi`, q, q))
+		if serr != nil {
+			return ComposeFileReadResult{}, serr
+		}
+		if checkOut == "__SP_ENOENT__" {
+			return ComposeFileReadResult{Content: "", Exists: false}, nil
+		}
+		return ComposeFileReadResult{Content: checkOut, Exists: true}, nil
+	}
+	return ComposeFileReadResult{}, err
+}
+
 func SaveComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDir, filePath, content string, isEnv bool) (string, error) {
 	if strings.TrimSpace(filePath) == "" {
 		return "", errors.New("文件路径不能为空")
@@ -220,9 +259,9 @@ func SaveComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDir, f
 			return msg, errors.New("Compose 配置校验失败: " + msg)
 		}
 	}
-	// Backup old file if it exists, then write atomically (fallback to ExecSudoWithStdin if permission denied).
+	// Backup old file if it exists, preserve mode/owner, and write atomically via mktemp.
 	writeCmd := fmt.Sprintf(
-		`set -e; target=%s; if [ -f "$target" ]; then cp -a "$target" "$target.sshpanel.bak"; fi; tmp="$target.sshpanel.tmp.$$"; cat > "$tmp"; mv "$tmp" "$target"`,
+		`set -e; target=%s; dir="$(dirname "$target")"; if [ -f "$target" ]; then cp -p "$target" "$target.sshpanel.bak" 2>/dev/null || cp "$target" "$target.sshpanel.bak"; fi; tmp="$(mktemp "$dir/.sshpanel_compose_XXXXXX")"; trap 'rm -f "$tmp"' EXIT; cat > "$tmp"; if [ -f "$target" ]; then chmod --reference="$target" "$tmp" 2>/dev/null || chmod "$(stat -f '%%Lp' "$target" 2>/dev/null || stat -c '%%a' "$target" 2>/dev/null || echo 644)" "$tmp" 2>/dev/null || true; chown --reference="$target" "$tmp" 2>/dev/null || true; fi; mv -f "$tmp" "$target"`,
 		sshpool.ShellQuote(filePath),
 	)
 	out, err := pool.ExecWithStdin(ctx, hostID, "", writeCmd+" 2>&1", []byte(content))
@@ -239,7 +278,7 @@ func SaveComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDir, f
 	return "保存成功（已自动备份）", nil
 }
 
-func buildComposeBaseCmd(composeCmd, workDir, configFile string) string {
+func buildComposeBaseCmd(composeCmd, workDir, configFile, projectName string) string {
 	var parts []string
 	parts = append(parts, composeCmd)
 	if workDir != "" {
@@ -247,16 +286,22 @@ func buildComposeBaseCmd(composeCmd, workDir, configFile string) string {
 	}
 	if configFile != "" {
 		parts = append(parts, "-f", sshpool.ShellQuote(configFile))
+	} else if workDir == "" && strings.TrimSpace(projectName) != "" {
+		parts = append(parts, "-p", sshpool.ShellQuote(strings.TrimSpace(projectName)))
 	}
 	return strings.Join(parts, " ")
 }
 
 func RunComposeAction(ctx context.Context, pool *sshpool.Pool, hostID, workDir, configFile, action string) (string, error) {
+	return RunComposeActionWithProject(ctx, pool, hostID, workDir, configFile, "", action)
+}
+
+func RunComposeActionWithProject(ctx context.Context, pool *sshpool.Pool, hostID, workDir, configFile, projectName, action string) (string, error) {
 	composeCmd, _, err := detectComposeCmd(ctx, pool, hostID)
 	if err != nil {
 		return "", err
 	}
-	base := buildComposeBaseCmd(composeCmd, workDir, configFile)
+	base := buildComposeBaseCmd(composeCmd, workDir, configFile, projectName)
 	var cmd string
 	switch action {
 	case "up":
@@ -287,7 +332,7 @@ func ComposeLogStreamCmd(ctx context.Context, pool *sshpool.Pool, hostID, workDi
 	if tail <= 0 || tail > 5000 {
 		tail = 200
 	}
-	base := buildComposeBaseCmd(composeCmd, workDir, configFile)
+	base := buildComposeBaseCmd(composeCmd, workDir, configFile, "")
 	cmd := fmt.Sprintf("%s logs -f --tail %d", base, tail)
 	if strings.TrimSpace(service) != "" {
 		cmd += " " + sshpool.ShellQuote(service)

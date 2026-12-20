@@ -32,12 +32,13 @@ func runSupervisorCmd(ctx context.Context, pool *sshpool.Pool, hostID, cmd strin
 	if strings.Contains(low, "command not found") {
 		return out, false, errors.New("未检测到 supervisorctl（该主机未安装 Supervisor）")
 	}
-	if err != nil && (strings.Contains(low, "permission denied") || strings.Contains(low, "refused") || strings.Contains(low, "no such file") || strings.Contains(low, "error")) {
-		// supervisorctl returns non-zero exit code when any program is STOPPED/FATAL, so only escalate on permission error.
-		if strings.Contains(low, "permission denied") || strings.Contains(low, "http://localhost") {
-			sout, serr := pool.ExecSudo(ctx, hostID, "", cmd+" 2>&1")
-			return sout, true, serr
-		}
+	if err != nil && (strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "http://localhost") ||
+		strings.Contains(low, "no config file found") ||
+		strings.Contains(low, "could not find config file") ||
+		strings.Contains(low, "error: <class 'permissionerror'>")) {
+		sout, serr := pool.ExecSudo(ctx, hostID, "", cmd+" 2>&1")
+		return sout, true, serr
 	}
 	return out, false, err
 }

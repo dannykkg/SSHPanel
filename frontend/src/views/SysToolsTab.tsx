@@ -79,6 +79,7 @@ export const SysToolsTab: React.FC<Props> = ({
   const [caddyMode, setCaddyMode] = useState<'blocks' | 'raw'>('blocks');
   const [caddyRaw, setCaddyRaw] = useState('');
   const [caddyBlocks, setCaddyBlocks] = useState<CaddySiteBlock[]>([]);
+  const [caddyTextDrafts, setCaddyTextDrafts] = useState<Record<string, { addr?: string; upstreams?: string }>>({});
   const [caddyMsg, setCaddyMsg] = useState('');
 
   const handleErr = (err: any, desc: string, retry: () => void | Promise<void>) => {
@@ -147,6 +148,7 @@ export const SysToolsTab: React.FC<Props> = ({
       setCaddy(doc);
       setCaddyRaw(doc.raw);
       setCaddyBlocks(doc.blocks);
+      setCaddyTextDrafts({});
       setCaddyMode(doc.canStruct && doc.blocks.length > 0 ? 'blocks' : 'raw');
     } catch (e: any) {
       if (!handleErr(e, '读取 Caddy 配置', loadCaddy)) {
@@ -331,13 +333,18 @@ export const SysToolsTab: React.FC<Props> = ({
                         type="button"
                         className="btn btn-sm"
                         onClick={async () => {
-                          try {
-                            onToast('正在立即执行任务…');
-                            const out = await api.runCronJobNow(host.id, cronScope, cronDoc.envLines, job.command);
-                            onOpenLogText(`定时任务输出 · ${job.comment || job.schedule}`, out || '（命令执行成功，无输出）');
-                          } catch (e: any) {
-                            onToast(`执行失败：${e?.message || e}`);
-                          }
+                          const exec = async () => {
+                            try {
+                              onToast('正在立即执行任务…');
+                              const out = await api.runCronJobNow(host.id, cronScope, cronDoc.envLines, job.command);
+                              onOpenLogText(`定时任务输出 · ${job.comment || job.schedule}`, out || '（命令执行成功，无输出）');
+                            } catch (e: any) {
+                              if (!handleErr(e, '立即执行定时任务', exec)) {
+                                onToast(`执行失败：${e?.message || e}`);
+                              }
+                            }
+                          };
+                          await exec();
                         }}
                       >
                         立即执行
@@ -379,15 +386,20 @@ export const SysToolsTab: React.FC<Props> = ({
                   className="btn btn-primary btn-sm"
                   onClick={async () => {
                     if (!cronDoc) return;
-                    try {
-                      await api.saveCrontab(host.id, cronDoc, cronRawEdit);
-                      onToast('Crontab 源码已保存');
-                      loadCrontab(cronScope);
-                    } catch (e: any) {
-                      if (!handleErr(e, '保存 Crontab', () => {})) {
-                        onToast(`保存失败：${e?.message || e}`);
+                    const docPayload: CronTabDoc = { ...cronDoc, useRaw: true };
+                    const rawPayload = cronRawEdit;
+                    const exec = async () => {
+                      try {
+                        await api.saveCrontab(host.id, docPayload, rawPayload);
+                        onToast('Crontab 源码已保存');
+                        loadCrontab(cronScope);
+                      } catch (e: any) {
+                        if (!handleErr(e, '保存 Crontab', exec)) {
+                          onToast(`保存失败：${e?.message || e}`);
+                        }
                       }
-                    }
+                    };
+                    await exec();
                   }}
                 >
                   保存 Crontab
@@ -437,9 +449,19 @@ export const SysToolsTab: React.FC<Props> = ({
                           confirmLabel: fw.enabled ? '确认关闭' : '确认开启',
                           risk: fw.enabled ? 'danger' : 'warning',
                           onConfirm: async () => {
-                            await api.toggleFirewall(host.id, fw.backend, !fw.enabled);
-                            onToast(fw.enabled ? '防火墙已关闭' : '防火墙已开启');
-                            loadFirewall();
+                            const nextEnable = !fw.enabled;
+                            const exec = async () => {
+                              try {
+                                await api.toggleFirewall(host.id, fw.backend, nextEnable);
+                                onToast(nextEnable ? '防火墙已开启' : '防火墙已关闭');
+                                loadFirewall();
+                              } catch (e: any) {
+                                if (!handleErr(e, nextEnable ? '开启防火墙' : '关闭防火墙', exec)) {
+                                  throw e;
+                                }
+                              }
+                            };
+                            await exec();
                           },
                         })
                       }
@@ -491,9 +513,18 @@ export const SysToolsTab: React.FC<Props> = ({
                             confirmLabel: '删除',
                             risk: 'danger',
                             onConfirm: async () => {
-                              await api.deleteFirewallRule(host.id, fw.backend, r.id);
-                              onToast('已删除规则');
-                              loadFirewall();
+                              const exec = async () => {
+                                try {
+                                  await api.deleteFirewallRule(host.id, fw.backend, r.id);
+                                  onToast('已删除规则');
+                                  loadFirewall();
+                                } catch (e: any) {
+                                  if (!handleErr(e, '删除防火墙规则', exec)) {
+                                    throw e;
+                                  }
+                                }
+                              };
+                              await exec();
                             },
                           })
                         }
@@ -527,20 +558,26 @@ export const SysToolsTab: React.FC<Props> = ({
                       type="button"
                       className="btn btn-sm ml-auto"
                       onClick={async () => {
-                        try {
-                          await api.addFirewallRule(host.id, {
-                            backend: fw.backend,
-                            port: String(lp.port),
-                            proto: lp.proto.startsWith('udp') ? 'udp' : 'tcp',
-                            action: 'allow',
-                            from: '',
-                            comment: lp.process || 'sshpanel',
-                          });
-                          onToast(`已放行端口 ${lp.port}`);
-                          loadFirewall();
-                        } catch (e: any) {
-                          onToast(`放行失败：${e?.message || e}`);
-                        }
+                        const rule: FirewallRuleInput = {
+                          backend: fw.backend,
+                          port: String(lp.port),
+                          proto: lp.proto.startsWith('udp') ? 'udp' : 'tcp',
+                          action: 'allow',
+                          from: '',
+                          comment: lp.process || 'sshpanel',
+                        };
+                        const exec = async () => {
+                          try {
+                            await api.addFirewallRule(host.id, rule);
+                            onToast(`已放行端口 ${lp.port}`);
+                            loadFirewall();
+                          } catch (e: any) {
+                            if (!handleErr(e, `放行端口 ${lp.port}`, exec)) {
+                              onToast(`放行失败：${e?.message || e}`);
+                            }
+                          }
+                        };
+                        await exec();
                       }}
                     >
                       一键放行
@@ -566,15 +603,18 @@ export const SysToolsTab: React.FC<Props> = ({
                   type="button"
                   className="btn btn-sm"
                   onClick={async () => {
-                    try {
-                      const out = await api.supervisorRereadUpdate(host.id);
-                      onToast(out || '已执行 reread && update');
-                      loadSupervisor();
-                    } catch (e: any) {
-                      if (!handleErr(e, '重载 Supervisor 配置', () => {})) {
-                        onToast(`重载失败：${e?.message || e}`);
+                    const exec = async () => {
+                      try {
+                        const out = await api.supervisorRereadUpdate(host.id);
+                        onToast(out || '已执行 reread && update');
+                        loadSupervisor();
+                      } catch (e: any) {
+                        if (!handleErr(e, '重载 Supervisor 配置', exec)) {
+                          onToast(`重载失败：${e?.message || e}`);
+                        }
                       }
-                    }
+                    };
+                    await exec();
                   }}
                 >
                   <Icon name="refresh" className="w-3.5 h-3.5" />
@@ -613,9 +653,18 @@ export const SysToolsTab: React.FC<Props> = ({
                               type="button"
                               className="btn btn-sm"
                               onClick={async () => {
-                                await api.controlSupervisorProc(host.id, p.name, 'restart');
-                                onToast(`已重启 ${p.name}`);
-                                loadSupervisor();
+                                const exec = async () => {
+                                  try {
+                                    await api.controlSupervisorProc(host.id, p.name, 'restart');
+                                    onToast(`已重启 ${p.name}`);
+                                    loadSupervisor();
+                                  } catch (e: any) {
+                                    if (!handleErr(e, `重启 Supervisor 进程 ${p.name}`, exec)) {
+                                      onToast(`重启失败：${e?.message || e}`);
+                                    }
+                                  }
+                                };
+                                await exec();
                               }}
                             >
                               重启
@@ -624,9 +673,18 @@ export const SysToolsTab: React.FC<Props> = ({
                               type="button"
                               className="btn btn-sm"
                               onClick={async () => {
-                                await api.controlSupervisorProc(host.id, p.name, 'stop');
-                                onToast(`已停止 ${p.name}`);
-                                loadSupervisor();
+                                const exec = async () => {
+                                  try {
+                                    await api.controlSupervisorProc(host.id, p.name, 'stop');
+                                    onToast(`已停止 ${p.name}`);
+                                    loadSupervisor();
+                                  } catch (e: any) {
+                                    if (!handleErr(e, `停止 Supervisor 进程 ${p.name}`, exec)) {
+                                      onToast(`停止失败：${e?.message || e}`);
+                                    }
+                                  }
+                                };
+                                await exec();
                               }}
                             >
                               停止
@@ -637,9 +695,18 @@ export const SysToolsTab: React.FC<Props> = ({
                             type="button"
                             className="btn btn-primary btn-sm"
                             onClick={async () => {
-                              await api.controlSupervisorProc(host.id, p.name, 'start');
-                              onToast(`已启动 ${p.name}`);
-                              loadSupervisor();
+                              const exec = async () => {
+                                try {
+                                  await api.controlSupervisorProc(host.id, p.name, 'start');
+                                  onToast(`已启动 ${p.name}`);
+                                  loadSupervisor();
+                                } catch (e: any) {
+                                  if (!handleErr(e, `启动 Supervisor 进程 ${p.name}`, exec)) {
+                                    onToast(`启动失败：${e?.message || e}`);
+                                  }
+                                }
+                              };
+                              await exec();
                             }}
                           >
                             启动
@@ -649,12 +716,17 @@ export const SysToolsTab: React.FC<Props> = ({
                           type="button"
                           className="btn btn-sm"
                           onClick={async () => {
-                            try {
-                              const sid = await api.startSupervisorLogStream(host.id, p.name, false);
-                              onOpenStreamLog(`Supervisor 日志 · ${p.name}`, sid);
-                            } catch (e: any) {
-                              onToast(`打开日志失败：${e?.message || e}`);
-                            }
+                            const exec = async () => {
+                              try {
+                                const sid = await api.startSupervisorLogStream(host.id, p.name, false);
+                                onOpenStreamLog(`Supervisor 日志 · ${p.name}`, sid);
+                              } catch (e: any) {
+                                if (!handleErr(e, `查看 Supervisor ${p.name} 日志`, exec)) {
+                                  onToast(`打开日志失败：${e?.message || e}`);
+                                }
+                              }
+                            };
+                            await exec();
                           }}
                         >
                           实时日志
@@ -731,8 +803,27 @@ export const SysToolsTab: React.FC<Props> = ({
                     <button
                       type="button"
                       className={caddyMode === 'blocks' ? 'on' : ''}
-                      disabled={!caddy.canStruct}
-                      onClick={() => setCaddyMode('blocks')}
+                      onClick={async () => {
+                        if (caddyMode === 'blocks') return;
+                        try {
+                          const parsed = await api.parseCaddySource(caddy.path, caddyRaw);
+                          if (!parsed.canStruct) {
+                            onToast(
+                              parsed.reason ||
+                                '当前 Caddyfile 包含无法结构化的高级语法或括号错误，请继续在源码模式下编辑保存',
+                            );
+                            return;
+                          }
+                          setCaddy((prev) =>
+                            prev ? { ...prev, canStruct: parsed.canStruct, reason: parsed.reason, blocks: parsed.blocks } : prev,
+                          );
+                          setCaddyBlocks(parsed.blocks || []);
+                          setCaddyTextDrafts({});
+                          setCaddyMode('blocks');
+                        } catch (e: any) {
+                          onToast(`解析 Caddyfile 失败：${e?.message || e}`);
+                        }
+                      }}
                     >
                       站点块 ({caddyBlocks.length})
                     </button>
@@ -754,9 +845,18 @@ export const SysToolsTab: React.FC<Props> = ({
                     type="button"
                     className="btn btn-sm"
                     onClick={async () => {
-                      const content = await getCaddyContentToSave();
-                      const res = await api.validateCaddyfile(host.id, caddy.path, content);
-                      setCaddyMsg(res.ok ? '✓ ' + res.output : '✗ ' + res.output);
+                      const exec = async () => {
+                        try {
+                          const content = await getCaddyContentToSave();
+                          const res = await api.validateCaddyfile(host.id, caddy.path, content);
+                          setCaddyMsg(res.ok ? '✓ ' + res.output : '✗ ' + res.output);
+                        } catch (e: any) {
+                          if (!handleErr(e, '校验 Caddyfile', exec)) {
+                            setCaddyMsg('✗ ' + (e?.message || e));
+                          }
+                        }
+                      };
+                      await exec();
                     }}
                   >
                     校验语法
@@ -805,26 +905,38 @@ export const SysToolsTab: React.FC<Props> = ({
 
               {caddyMode === 'blocks' ? (
                 <div className="space-y-3">
-                  {caddyBlocks.map((blk, idx) => (
-                    <div key={blk.id || idx} className="panel p-4 space-y-2.5">
+                  {caddyBlocks.map((blk, idx) => {
+                    const draftKey = blk.id || String(idx);
+                    const draft = caddyTextDrafts[draftKey];
+                    return (
+                    <div key={draftKey} className="panel p-4 space-y-2.5">
                       <div className="flex items-center gap-2">
                         <input
                           className="field mono flex-1"
-                          value={blk.addresses.join(', ')}
-                          onChange={(e) =>
+                          value={draft?.addr ?? blk.addresses.join(', ')}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setCaddyTextDrafts((d) => ({ ...d, [draftKey]: { ...d[draftKey], addr: raw } }));
                             setCaddyBlocks((p) =>
                               p.map((b, i) =>
                                 i === idx
                                   ? {
                                       ...b,
-                                      addresses: e.target.value
+                                      addresses: raw
                                         .split(',')
                                         .map((s) => s.trim())
                                         .filter(Boolean),
                                     }
                                   : b,
                               ),
-                            )
+                            );
+                          }}
+                          onBlur={() =>
+                            setCaddyTextDrafts((d) => {
+                              const cur = d[draftKey];
+                              if (!cur) return d;
+                              return { ...d, [draftKey]: { ...cur, addr: undefined } };
+                            })
                           }
                           placeholder="域名，如 api.example.com"
                         />
@@ -841,21 +953,30 @@ export const SysToolsTab: React.FC<Props> = ({
                           <label className="block text-[11.5px] text-[var(--mut)] mb-1">反向代理 (reverse_proxy)</label>
                           <input
                             className="field mono"
-                            value={(blk.upstreams || []).join(', ')}
-                            onChange={(e) =>
+                            value={draft?.upstreams ?? (blk.upstreams || []).join(', ')}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setCaddyTextDrafts((d) => ({ ...d, [draftKey]: { ...d[draftKey], upstreams: raw } }));
                               setCaddyBlocks((p) =>
                                 p.map((b, i) =>
                                   i === idx
                                     ? {
                                         ...b,
-                                        upstreams: e.target.value
+                                        upstreams: raw
                                           .split(',')
                                           .map((s) => s.trim())
                                           .filter(Boolean),
                                       }
                                     : b,
                                 ),
-                              )
+                              );
+                            }}
+                            onBlur={() =>
+                              setCaddyTextDrafts((d) => {
+                                const cur = d[draftKey];
+                                if (!cur) return d;
+                                return { ...d, [draftKey]: { ...cur, upstreams: undefined } };
+                              })
                             }
                             placeholder="127.0.0.1:8080"
                           />
@@ -899,7 +1020,8 @@ export const SysToolsTab: React.FC<Props> = ({
                         </label>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -1093,15 +1215,21 @@ export const SysToolsTab: React.FC<Props> = ({
                 className="btn btn-primary btn-sm"
                 disabled={!fwDraft.port.trim()}
                 onClick={async () => {
-                  try {
-                    await api.addFirewallRule(host.id, { ...fwDraft, backend: fw.backend });
-                    setFwAddOpen(false);
-                    setFwDraft({ ...fwDraft, port: '', comment: '' });
-                    onToast('已添加防火墙规则');
-                    loadFirewall();
-                  } catch (e: any) {
-                    onToast(`添加失败：${e?.message || e}`);
-                  }
+                  const rulePayload: FirewallRuleInput = { ...fwDraft, backend: fw.backend };
+                  const exec = async () => {
+                    try {
+                      await api.addFirewallRule(host.id, rulePayload);
+                      setFwAddOpen(false);
+                      setFwDraft({ ...fwDraft, port: '', comment: '' });
+                      onToast('已添加防火墙规则');
+                      loadFirewall();
+                    } catch (e: any) {
+                      if (!handleErr(e, '添加防火墙规则', exec)) {
+                        onToast(`添加失败：${e?.message || e}`);
+                      }
+                    }
+                  };
+                  await exec();
                 }}
               >
                 添加规则

@@ -141,3 +141,70 @@ redis-ser  3003 danny    7u  IPv6 0x3333333333333333      0t0  TCP [::1]:6379 (L
 		t.Fatalf("port[2] unexpected: %+v", ports[2])
 	}
 }
+
+func TestFirewallValidationAndCrontabHardening(t *testing.T) {
+	// Firewall port & source validation (R-03)
+	if err := validateFirewallPort("8080"); err != nil {
+		t.Fatalf("valid port rejected: %v", err)
+	}
+	if err := validateFirewallPort("8000:8010"); err != nil {
+		t.Fatalf("valid port range rejected: %v", err)
+	}
+	for _, bad := range []string{"80;id", "99999", "8010:8000", "$(whoami)", "http;rm"} {
+		if err := validateFirewallPort(bad); err == nil {
+			t.Errorf("expected bad port %q to be rejected", bad)
+		}
+	}
+	if fam, err := validateFirewallSource("192.168.1.0/24"); err != nil || fam != "ipv4" {
+		t.Fatalf("expected ipv4 CIDR valid, got fam=%q err=%v", fam, err)
+	}
+	if fam, err := validateFirewallSource("2001:db8::/32"); err != nil || fam != "ipv6" {
+		t.Fatalf("expected ipv6 CIDR valid, got fam=%q err=%v", fam, err)
+	}
+	if _, err := validateFirewallSource("1.2.3.4;id"); err == nil {
+		t.Fatalf("expected injected source IP to be rejected")
+	}
+
+	// Crontab Sunday 7 normalization, standalone comments preservation, UseRaw empty clear (B-09)
+	runs, err := ComputeCronNextRuns("0 2 * * 7", 5)
+	if err != nil || len(runs) != 5 {
+		t.Fatalf("expected Sunday 7 cron expression to succeed with 5 runs, got %v (err=%v)", runs, err)
+	}
+	doc := ParseCrontab("# header comment\n\n# task comment\n0 3 * * 7 /bin/true\n# trailing note\n", "user")
+	compiled, err := CompileCrontab(doc)
+	if err != nil {
+		t.Fatalf("CompileCrontab failed: %v", err)
+	}
+	if !strings.Contains(compiled, "# header comment") || !strings.Contains(compiled, "# trailing note") {
+		t.Fatalf("standalone comments were dropped:\n%s", compiled)
+	}
+
+	// Git URL regex hardening (R-03)
+	if httpsRemoteRe.MatchString("https://github.com;id/org/repo") {
+		t.Fatalf("expected shell injection in HTTPS host to be rejected")
+	}
+	if sshRemoteRe.MatchString("git@host$(id):org/repo.git") {
+		t.Fatalf("expected command substitution in SSH host to be rejected")
+	}
+}
+
+func TestCaddyMultiRootAndFileServerArgsPreserved(t *testing.T) {
+	raw := `files.example.com {
+	root /api/* /srv/api
+	root * /srv/web
+	encode zstd gzip
+	file_server browse
+}
+`
+	doc := ParseCaddyfile("/etc/caddy/Caddyfile", raw)
+	if !doc.CanStruct || len(doc.Blocks) != 1 {
+		t.Fatalf("unexpected caddy doc: %+v", doc)
+	}
+	out := CompileCaddyBlocks(doc.Blocks)
+	if !strings.Contains(out, "root /api/* /srv/api") || !strings.Contains(out, "root * /srv/web") {
+		t.Fatalf("expected multiple root directives preserved:\n%s", out)
+	}
+	if !strings.Contains(out, "file_server browse") {
+		t.Fatalf("expected file_server args preserved:\n%s", out)
+	}
+}

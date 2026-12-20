@@ -299,11 +299,14 @@ func buildAuthMethods(authType string, sec *vault.HostSecret) ([]ssh.AuthMethod,
 		return []ssh.AuthMethod{
 			ssh.Password(pwd),
 			ssh.KeyboardInteractive(func(user, instruction string, questions []string, echos []bool) ([]string, error) {
-				ans := make([]string, len(questions))
-				for i := range questions {
-					ans[i] = pwd
+				if len(questions) == 0 {
+					return []string{}, nil
 				}
-				return ans, nil
+				// Only respond to a single masked password prompt (not arbitrary echoed or multi-step challenges).
+				if len(questions) != 1 || len(echos) != 1 || echos[0] {
+					return nil, errors.New("unsupported keyboard-interactive prompt")
+				}
+				return []string{pwd}, nil
 			}),
 		}, nil
 	}
@@ -316,6 +319,38 @@ func buildAuthMethods(authType string, sec *vault.HostSecret) ([]ssh.AuthMethod,
 
 func formatPubKey(k ssh.PublicKey) string {
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
+}
+
+// handshakeSSH enforces both ctx cancellation and an upper-bound deadline on ssh.NewClientConn,
+// preventing permanent hangs when dialing non-SSH ports or stalled half-open sockets.
+func handshakeSSH(ctx context.Context, rawConn net.Conn, addrStr string, cfg *ssh.ClientConfig) (ssh.Conn, <-chan ssh.NewChannel, <-chan *ssh.Request, error) {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = rawConn.SetDeadline(deadline)
+
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = rawConn.SetDeadline(time.Now())
+			_ = rawConn.Close()
+		case <-stopWatch:
+		}
+	}()
+
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, addrStr, cfg)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+	return c, chans, reqs, nil
 }
 
 // TestAndFetchHostKey verifies credentials and retrieves the server's public key & OS name.
@@ -347,7 +382,7 @@ func (p *Pool) TestAndFetchHostKey(ctx context.Context, meta store.HostMeta, sec
 	if err != nil {
 		return TestConnectResult{}, err
 	}
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addrStr, cfg)
+	c, chans, reqs, err := handshakeSSH(ctx, rawConn, addrStr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return TestConnectResult{}, fmt.Errorf("SSH 认证失败: %w", err)
@@ -580,7 +615,7 @@ func (p *Pool) getOrConnect(ctx context.Context, hostID string) (*pooledConn, er
 	if err != nil {
 		return nil, err
 	}
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addrStr, cfg)
+	c, chans, reqs, err := handshakeSSH(ctx, rawConn, addrStr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
 		return nil, fmt.Errorf("连接 %s 认证失败: %w", meta.Name, err)
@@ -893,17 +928,22 @@ func runSessionWithContext(ctx context.Context, sess *ssh.Session, cmd string, s
 	sess.Stdout = &buf
 	sess.Stderr = &buf
 
+	var stdinPipe io.WriteCloser
 	if len(stdinData) > 0 {
-		stdin, err := sess.StdinPipe()
+		var err error
+		stdinPipe, err = sess.StdinPipe()
 		if err != nil {
 			return "", err
 		}
 		if err := sess.Start(cmd); err != nil {
-			_ = stdin.Close()
+			_ = stdinPipe.Close()
 			return "", err
 		}
-		_, _ = io.Copy(stdin, bytes.NewReader(stdinData))
-		_ = stdin.Close()
+		dataCopy := stdinData
+		go func() {
+			_, _ = io.Copy(stdinPipe, bytes.NewReader(dataCopy))
+			_ = stdinPipe.Close()
+		}()
 	} else {
 		if err := sess.Start(cmd); err != nil {
 			return "", err
@@ -917,6 +957,9 @@ func runSessionWithContext(ctx context.Context, sess *ssh.Session, cmd string, s
 
 	select {
 	case <-ctx.Done():
+		if stdinPipe != nil {
+			_ = stdinPipe.Close()
+		}
 		_ = sess.Signal(ssh.SIGKILL)
 		_ = sess.Close()
 		return buf.String(), ctx.Err()

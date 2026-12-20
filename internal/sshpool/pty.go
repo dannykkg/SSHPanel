@@ -14,6 +14,8 @@ import (
 )
 
 type ptySession struct {
+	mu          sync.Mutex
+	closed      bool
 	id          string
 	hostID      string
 	session     *ssh.Session
@@ -25,13 +27,17 @@ type ptySession struct {
 
 func (s *ptySession) close() {
 	s.once.Do(func() {
-		if s.localMaster != nil {
-			_ = s.localMaster.Close()
+		s.mu.Lock()
+		s.closed = true
+		lm := s.localMaster
+		if lm != nil {
+			_ = lm.Close()
 		}
+		s.mu.Unlock()
 		if s.localCmd != nil {
 			killProcessGroup(s.localCmd)
 		}
-		if s.stdin != nil && s.localMaster == nil {
+		if s.stdin != nil && lm == nil {
 			_ = s.stdin.Close()
 		}
 		if s.session != nil {
@@ -178,6 +184,11 @@ func (p *Pool) ResizeTerminal(sessionID string, cols, rows int) error {
 		return nil
 	}
 	if ps.localMaster != nil {
+		ps.mu.Lock()
+		defer ps.mu.Unlock()
+		if ps.closed {
+			return nil
+		}
 		return resizeLocalPTY(ps.localMaster, cols, rows)
 	}
 	return ps.session.WindowChange(rows, cols)

@@ -82,6 +82,9 @@ func BuildMySQLAlterTableDDL(spec DDLTableSpec) (string, error) {
 	}
 	var ops []string
 	for _, c := range spec.Columns {
+		if c.Unchanged && !c.Drop {
+			continue
+		}
 		orig := strings.TrimSpace(c.OriginalName)
 		name := strings.TrimSpace(c.Name)
 		if c.Drop {
@@ -106,15 +109,26 @@ func BuildMySQLAlterTableDDL(spec DDLTableSpec) (string, error) {
 		}
 	}
 	for _, idx := range spec.Indexes {
+		if idx.Unchanged && !idx.Drop {
+			continue
+		}
 		idxName := strings.TrimSpace(idx.Name)
+		origIdx := strings.TrimSpace(idx.OriginalName)
 		if idx.Drop {
-			if idxName != "" {
-				ops = append(ops, fmt.Sprintf("  DROP INDEX %s", quoteMySQLIdent(idxName)))
+			targetIdx := origIdx
+			if targetIdx == "" {
+				targetIdx = idxName
+			}
+			if targetIdx != "" {
+				ops = append(ops, fmt.Sprintf("  DROP INDEX %s", quoteMySQLIdent(targetIdx)))
 			}
 			continue
 		}
 		if len(idx.Columns) == 0 {
 			continue
+		}
+		if origIdx != "" {
+			ops = append(ops, fmt.Sprintf("  DROP INDEX %s", quoteMySQLIdent(origIdx)))
 		}
 		var qCols []string
 		for _, cn := range idx.Columns {

@@ -104,3 +104,35 @@ func TestVaultLifecycleAndZeroing(t *testing.T) {
 		t.Fatalf("new password unlock failed: %v", err)
 	}
 }
+
+func TestVaultCorruptedFileNoPanicAndBackoff(t *testing.T) {
+	// 1. Malformed Argon2 parameters (Time=0, Memory=0, Threads=0) must return error without panicking
+	dir := t.TempDir()
+	badJSON := `{"version":1,"argon2":{"time":0,"memory":0,"threads":0,"keyLen":32},"salt":"AAAA","nonce":"AAAA","ciphertext":"AAAA"}`
+	if err := os.WriteFile(filepath.Join(dir, "vault.enc"), []byte(badJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	v := NewVault(dir, 15)
+	defer v.Close()
+	if err := v.Unlock([]byte("anything")); err == nil {
+		t.Fatalf("expected error on malformed vault.enc, got nil")
+	}
+
+	// 2. Repeated wrong passwords trigger backoff after 4 attempts
+	dir2 := t.TempDir()
+	v2 := NewVault(dir2, 15)
+	defer v2.Close()
+	if err := v2.Init([]byte("correct-pass")); err != nil {
+		t.Fatal(err)
+	}
+	v2.Lock("test")
+	for i := 0; i < 4; i++ {
+		if err := v2.Unlock([]byte("wrong")); err != ErrWrongPassword {
+			t.Fatalf("attempt %d: expected ErrWrongPassword, got %v", i+1, err)
+		}
+	}
+	// 5th immediate attempt should be rejected with backoff error
+	if err := v2.Unlock([]byte("correct-pass")); err == nil || err == ErrWrongPassword {
+		t.Fatalf("expected rate-limit backoff error after 4 failed attempts, got %v", err)
+	}
+}

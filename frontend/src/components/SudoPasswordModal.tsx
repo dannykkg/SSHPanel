@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { api } from '../api/backend';
 import type { HostMeta } from '../types';
 import { Icon, Tile } from './Icons';
@@ -25,7 +25,20 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
 
+  // Always clear password buffer when prompt changes, closes, or switches host.
+  useEffect(() => {
+    setPwd('');
+    setErr('');
+    setBusy(false);
+  }, [prompt?.host.id, prompt]);
+
   if (!prompt) return null;
+
+  const handleClose = () => {
+    setPwd('');
+    setErr('');
+    onClose();
+  };
 
   const submit = async (useHostSSH: boolean) => {
     setBusy(true);
@@ -48,7 +61,7 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
     <div
       className="fixed inset-0 z-50 overlay flex items-center justify-center p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget && !busy) onClose();
+        if (e.target === e.currentTarget && !busy) handleClose();
       }}
     >
       <div className="sheet pop-in w-full max-w-[440px] p-6 space-y-4">
@@ -62,7 +75,7 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
               {prompt.actionDesc ? `执行「${prompt.actionDesc}」` : '执行当前管理操作'}需要提权。密码仅缓存在内存中，断开主机或锁定保险库后自动清零。
             </p>
           </div>
-          <button type="button" onClick={onClose} className="btn btn-ghost btn-sm btn-icon" disabled={busy}>
+          <button type="button" onClick={handleClose} className="btn btn-ghost btn-sm btn-icon" disabled={busy}>
             <Icon name="x" className="w-3.5 h-3.5" />
           </button>
         </div>

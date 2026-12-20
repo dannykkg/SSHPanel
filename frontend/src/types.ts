@@ -65,6 +65,7 @@ export interface RelayNodeInfo {
   arch: string;
   sshPort: number;
   sshReady: boolean;
+  sshHostKeyPub?: string;
   appVersion: string;
   mode: 'desktop' | 'cli' | string;
   online: boolean;
@@ -553,6 +554,7 @@ export interface ConfigApplyResult {
   ok: boolean;
   conflict?: boolean;
   written: boolean;
+  newHash?: string;
   restarted: boolean;
   restartAttempt: boolean;
   backupPath?: string;
@@ -700,15 +702,19 @@ export interface DDLColumnSpec {
   primaryKey: boolean;
   autoIncrement: boolean;
   default: string | null;
+  dropDefault?: boolean;
   comment: string;
   drop?: boolean;
+  unchanged?: boolean;
 }
 
 export interface DDLIndexSpec {
+  originalName?: string;
   name: string;
   unique: boolean;
   columns: string[];
   drop?: boolean;
+  unchanged?: boolean;
 }
 
 export interface DDLTableSpec {
@@ -815,7 +821,7 @@ export interface RedisKeyValue {
 export interface RedisCollectionOp {
   key: string;
   type: 'hash' | 'list' | 'set' | 'zset';
-  action: 'set' | 'add' | 'remove' | 'set_index';
+  action: 'set' | 'add' | 'remove' | 'set_index' | 'remove_index';
   field?: string;
   value?: string;
   index?: number;
@@ -973,11 +979,18 @@ export interface CronJob {
   lineNo: number;
 }
 
+export interface ComposeFileReadResult {
+  content: string;
+  exists: boolean;
+}
+
 export interface CronTabDoc {
   scope: 'user' | 'root';
   envLines: string[];
   jobs: CronJob[];
   raw: string;
+  otherLines?: string[];
+  useRaw?: boolean;
 }
 
 export interface FirewallRule {

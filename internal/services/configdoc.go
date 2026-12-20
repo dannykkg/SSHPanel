@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -416,14 +417,16 @@ func applyJSONPatches(origRaw string, patches []ConfigPatch) (string, error) {
 	return buf.String(), nil
 }
 
+var rfc8259NumberRe = regexp.MustCompile(`^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$`)
+
 func makeJSONValue(vtype, val string) (*jsonValue, error) {
 	switch vtype {
 	case "string", "":
 		return &jsonValue{kind: "string", strVal: val}, nil
 	case "number":
 		t := strings.TrimSpace(val)
-		if _, err := strconv.ParseFloat(t, 64); err != nil {
-			return nil, fmt.Errorf("非法数字 %q", val)
+		if !rfc8259NumberRe.MatchString(t) {
+			return nil, fmt.Errorf("非法 JSON 数字 %q", val)
 		}
 		return &jsonValue{kind: "number", numVal: t}, nil
 	case "bool":
@@ -963,6 +966,7 @@ func parseINIConfig(raw string) ([]ConfigNode, error) {
 	curSec := iniGlobalSection
 	kvTotal := 0
 	pendingComment := ""
+	keyOcc := make(map[string]map[string]int)
 
 	for _, line := range strings.Split(raw, "\n") {
 		trim := strings.TrimSpace(line)
@@ -998,9 +1002,19 @@ func parseINIConfig(raw string) ([]ConfigNode, error) {
 		cmt := strings.TrimSpace(strings.TrimSpace(pendingComment + " " + inlineCmt))
 		pendingComment = ""
 
+		if keyOcc[curSec] == nil {
+			keyOcc[curSec] = make(map[string]int)
+		}
+		occ := keyOcc[curSec][key]
+		keyOcc[curSec][key] = occ + 1
+		nodePath := []string{curSec, key}
+		if occ > 0 {
+			nodePath = []string{curSec, key, strconv.Itoa(occ)}
+		}
+
 		sec := getOrCreate(curSec)
 		sec.items = append(sec.items, ConfigNode{
-			Path:      []string{curSec, key},
+			Path:      nodePath,
 			Key:       key,
 			ValueType: inferScalarType(val),
 			Value:     val,
@@ -1039,13 +1053,22 @@ func applyINIPatches(origRaw string, patches []ConfigPatch) (string, error) {
 			lines = append(lines, "", secHeader)
 			continue
 		}
-		if len(patch.Path) != 2 {
+		if len(patch.Path) != 2 && len(patch.Path) != 3 {
 			return "", fmt.Errorf("INI 修改路径格式非法: %v", patch.Path)
 		}
 		targetSec, targetKey := patch.Path[0], patch.Path[1]
+		targetOcc := 0
+		if len(patch.Path) == 3 {
+			occ, err := strconv.Atoi(patch.Path[2])
+			if err != nil || occ < 0 {
+				return "", fmt.Errorf("INI 重复键序号非法: %v", patch.Path)
+			}
+			targetOcc = occ
+		}
 
 		curSec := iniGlobalSection
 		foundIdx := -1
+		seenOcc := 0
 		secStartIdx := -1
 		secLastContentIdx := -1
 
@@ -1070,8 +1093,11 @@ func applyINIPatches(origRaw string, patches []ConfigPatch) (string, error) {
 			}
 			if eq := strings.IndexByte(line, '='); eq > 0 {
 				k := strings.TrimSpace(line[:eq])
-				if k == targetKey && foundIdx == -1 {
-					foundIdx = i
+				if k == targetKey {
+					if seenOcc == targetOcc && foundIdx == -1 {
+						foundIdx = i
+					}
+					seenOcc++
 				}
 			}
 		}
@@ -1175,6 +1201,11 @@ func parseEnvValue(raw string) (string, string) {
 			}
 			if raw[i] == q {
 				val := raw[1:i]
+				if q == '"' {
+					if unq, err := strconv.Unquote(raw[:i+1]); err == nil {
+						val = unq
+					}
+				}
 				rest := strings.TrimSpace(raw[i+1:])
 				if strings.HasPrefix(rest, "#") {
 					return val, rest

@@ -191,6 +191,7 @@ export const api = {
   listNginxConfs: (hostId: string, dir: string) => appMethod<NginxConfSummary[]>('ListNginxConfs', hostId, dir),
   detectNginxDirs: (hostId: string) => appMethod<string[]>('DetectNginxDirs', hostId),
   parseNginxConf: (hostId: string, path: string) => appMethod<NginxDoc>('ParseNginxConf', hostId, path),
+  parseNginxSource: (filePath: string, content: string) => appMethod<NginxDoc>('ParseNginxSource', filePath, content),
   compileNginxPreview: (doc: NginxDoc) => appMethod<string>('CompileNginxPreview', doc),
   testNginx: (hostId: string) => appMethod<NginxSaveResult>('TestNginx', hostId),
   saveAndReloadNginx: (hostId: string, doc: NginxDoc, doReload: boolean) => appMethod<NginxSaveResult>('SaveAndReloadNginx', hostId, doc, doReload),
@@ -210,6 +211,7 @@ export const api = {
   openTerminalWithCmd: (hostId: string, cwd: string, initCmd: string, cols: number, rows: number) =>
     appMethod<string>('OpenTerminalWithCmd', hostId, cwd, initCmd, cols, rows),
   writeTerminal: (sessionId: string, dataBase64: string) => appMethod<void>('WriteTerminal', sessionId, dataBase64),
+  attachTerminal: (sessionId: string) => appMethod<{ chunks: string[]; exited: boolean }>('AttachTerminal', sessionId),
   resizeTerminal: (sessionId: string, cols: number, rows: number) => appMethod<void>('ResizeTerminal', sessionId, cols, rows),
   closeTerminal: (sessionId: string) => appMethod<void>('CloseTerminal', sessionId),
 
@@ -220,12 +222,14 @@ export const api = {
     appMethod<TunnelInfo>('StartLocalForward', hostId, label, remoteAddr, localPort),
   stopLocalForward: (tunnelId: string) => appMethod<void>('StopLocalForward', tunnelId),
   listLocalForwards: (hostId: string) => appMethod<TunnelInfo[]>('ListLocalForwards', hostId),
+  attachStream: (streamId: string) => appMethod<{ lines: string[]; done: boolean; errMsg?: string }>('AttachStream', streamId),
   stopStream: (streamId: string) => appMethod<void>('StopStream', streamId),
 
   // Databases
   discoverHostDBs: (hostId: string) => appMethod<DiscoveredDB[]>('DiscoverHostDBs', hostId),
   listDBConns: (hostId: string) => appMethod<DBConnMeta[]>('ListDBConns', hostId),
   saveDBConn: (meta: DBConnMeta, password: string) => appMethod<DBConnMeta>('SaveDBConn', meta, password),
+  clearDBConnPassword: (id: string) => appMethod<void>('ClearDBConnPassword', id),
   deleteDBConn: (id: string) => appMethod<void>('DeleteDBConn', id),
   testDBConn: (meta: DBConnMeta, password: string) => appMethod<string>('TestDBConn', meta, password),
   closeDBConn: (id: string) => appMethod<void>('CloseDBConn', id),
@@ -336,6 +340,8 @@ export const api = {
   deleteComposeProjectMeta: (id: string) => appMethod<void>('DeleteComposeProjectMeta', id),
   validateComposeFile: (hostId: string, workDir: string, content: string) =>
     appMethod<NginxSaveResult>('ValidateComposeFile', hostId, workDir, content),
+  readComposeFile: (hostId: string, filePath: string) =>
+    appMethod<{ content: string; exists: boolean }>('ReadComposeFile', hostId, filePath),
   saveComposeFile: (hostId: string, workDir: string, filePath: string, content: string, isEnv: boolean) =>
     appMethod<string>('SaveComposeFile', hostId, workDir, filePath, content, isEnv),
   runComposeAction: (hostId: string, workDir: string, configFile: string, action: string) =>
@@ -369,6 +375,7 @@ export const api = {
 
   detectCaddy: (hostId: string) => appMethod<CaddyDoc>('DetectCaddy', hostId),
   compileCaddyPreview: (blocks: CaddySiteBlock[]) => appMethod<string>('CompileCaddyPreview', blocks),
+  parseCaddySource: (cfgPath: string, content: string) => appMethod<CaddyDoc>('ParseCaddySource', cfgPath, content),
   validateCaddyfile: (hostId: string, cfgPath: string, content: string) =>
     appMethod<NginxSaveResult>('ValidateCaddyfile', hostId, cfgPath, content),
   saveAndReloadCaddy: (hostId: string, cfgPath: string, content: string, doReload: boolean) =>
@@ -406,6 +413,8 @@ export const api = {
   listRelayRuntimeStates: () => appMethod<RelayRuntimeState[]>('ListRelayRuntimeStates'),
   testRelayConnection: (endpoint: string, certFingerprint: string, masterToken: string, bypassTun: boolean) =>
     appMethod<RelayServerStatusResponse>('TestRelayConnection', endpoint, certFingerprint, masterToken, bypassTun),
+  testRelayConnectionByID: (relayId: string, endpoint: string, certFingerprint: string, masterToken: string, bypassTun: boolean) =>
+    appMethod<RelayServerStatusResponse>('TestRelayConnectionByID', relayId, endpoint, certFingerprint, masterToken, bypassTun),
   saveRelayProfile: (input: RelayProfileInput) => appMethod<RelayProfile>('SaveRelayProfile', input),
   deleteRelayProfile: (id: string) => appMethod<void>('DeleteRelayProfile', id),
   refreshRelayNodes: (relayId: string) => appMethod<RelayNodeInfo[]>('RefreshRelayNodes', relayId),

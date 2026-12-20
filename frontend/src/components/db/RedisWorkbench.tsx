@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/backend';
 import type { DBConnMeta, RedisKeyMeta, RedisKeyValue, RedisOverview } from '../../types';
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
@@ -62,28 +62,35 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
   const [cmdInput, setCmdInput] = useState('INFO server');
   const [cmdLogs, setCmdLogs] = useState<Array<{ cmd: string; out: string; ms: number }>>([]);
   const [runningCmd, setRunningCmd] = useState(false);
+  const connEpochRef = useRef(0);
 
   const loadOverviewAndScan = async (db = dbIndex, pat = pattern) => {
+    const epoch = connEpochRef.current;
     setScanning(true);
     try {
       const [ov, scan] = await Promise.all([
         api.redisOverview(conn.id, db),
         api.redisScanKeys(conn.id, db, pat || '*', 0, 120),
       ]);
+      if (connEpochRef.current !== epoch) return;
       setOverview(ov);
       setKeys(scan.keys);
       setCursor(scan.cursor);
       setScanDone(scan.done);
     } catch (e: any) {
-      onToast(`Redis 连接失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch) onToast(`Redis 连接失败：${e?.message || e}`);
     } finally {
-      setScanning(false);
+      if (connEpochRef.current === epoch) setScanning(false);
     }
   };
 
   useEffect(() => {
+    connEpochRef.current += 1;
     const idx = Number.parseInt(conn.defaultDb || '0', 10) || 0;
     setDbIndex(idx);
+    setPattern('*');
+    setOverview(null);
+    setKeys([]);
     setSelectedKey('');
     setKeyVal(null);
     loadOverviewAndScan(idx, '*');
@@ -517,16 +524,20 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                           className="btn btn-primary btn-sm"
                           onClick={async () => {
                             if (!addField) return;
-                            await api.redisMutateCollection(conn.id, dbIndex, {
-                              key: keyVal.key,
-                              type: 'hash',
-                              action: 'set',
-                              field: addField,
-                              value: addVal,
-                            });
-                            setAddField('');
-                            setAddVal('');
-                            inspectKey(keyVal.key);
+                            try {
+                              await api.redisMutateCollection(conn.id, dbIndex, {
+                                key: keyVal.key,
+                                type: 'hash',
+                                action: 'set',
+                                field: addField,
+                                value: addVal,
+                              });
+                              setAddField('');
+                              setAddVal('');
+                              inspectKey(keyVal.key);
+                            } catch (e: any) {
+                              onToast(`写入失败：${e?.message || e}`);
+                            }
                           }}
                         >
                           写入
@@ -543,13 +554,17 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               type="button"
                               className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
                               onClick={async () => {
-                                await api.redisMutateCollection(conn.id, dbIndex, {
-                                  key: keyVal.key,
-                                  type: 'hash',
-                                  action: 'remove',
-                                  field: f,
-                                });
-                                inspectKey(keyVal.key);
+                                try {
+                                  await api.redisMutateCollection(conn.id, dbIndex, {
+                                    key: keyVal.key,
+                                    type: 'hash',
+                                    action: 'remove',
+                                    field: f,
+                                  });
+                                  inspectKey(keyVal.key);
+                                } catch (e: any) {
+                                  onToast(`删除失败：${e?.message || e}`);
+                                }
                               }}
                             >
                               <Icon name="trash" className="w-3.5 h-3.5" />
@@ -576,14 +591,18 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                           className="btn btn-primary btn-sm"
                           onClick={async () => {
                             if (!addVal) return;
-                            await api.redisMutateCollection(conn.id, dbIndex, {
-                              key: keyVal.key,
-                              type: keyVal.type as 'list' | 'set',
-                              action: 'add',
-                              value: addVal,
-                            });
-                            setAddVal('');
-                            inspectKey(keyVal.key);
+                            try {
+                              await api.redisMutateCollection(conn.id, dbIndex, {
+                                key: keyVal.key,
+                                type: keyVal.type as 'list' | 'set',
+                                action: 'add',
+                                value: addVal,
+                              });
+                              setAddVal('');
+                              inspectKey(keyVal.key);
+                            } catch (e: any) {
+                              onToast(`追加失败：${e?.message || e}`);
+                            }
                           }}
                         >
                           追加
@@ -598,13 +617,18 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               type="button"
                               className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
                               onClick={async () => {
-                                await api.redisMutateCollection(conn.id, dbIndex, {
-                                  key: keyVal.key,
-                                  type: keyVal.type as 'list' | 'set',
-                                  action: 'remove',
-                                  value: item,
-                                });
-                                inspectKey(keyVal.key);
+                                try {
+                                  await api.redisMutateCollection(conn.id, dbIndex, {
+                                    key: keyVal.key,
+                                    type: keyVal.type as 'list' | 'set',
+                                    action: keyVal.type === 'list' ? 'remove_index' : 'remove',
+                                    index: keyVal.type === 'list' ? idx : undefined,
+                                    value: item,
+                                  });
+                                  inspectKey(keyVal.key);
+                                } catch (e: any) {
+                                  onToast(`删除失败：${e?.message || e}`);
+                                }
                               }}
                             >
                               <Icon name="trash" className="w-3.5 h-3.5" />
@@ -638,15 +662,19 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                           className="btn btn-primary btn-sm"
                           onClick={async () => {
                             if (!addVal) return;
-                            await api.redisMutateCollection(conn.id, dbIndex, {
-                              key: keyVal.key,
-                              type: 'zset',
-                              action: 'add',
-                              value: addVal,
-                              score: Number.parseFloat(addScore) || 0,
-                            });
-                            setAddVal('');
-                            inspectKey(keyVal.key);
+                            try {
+                              await api.redisMutateCollection(conn.id, dbIndex, {
+                                key: keyVal.key,
+                                type: 'zset',
+                                action: 'add',
+                                value: addVal,
+                                score: Number.parseFloat(addScore) || 0,
+                              });
+                              setAddVal('');
+                              inspectKey(keyVal.key);
+                            } catch (e: any) {
+                              onToast(`写入失败：${e?.message || e}`);
+                            }
                           }}
                         >
                           写入
@@ -661,13 +689,17 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               type="button"
                               className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
                               onClick={async () => {
-                                await api.redisMutateCollection(conn.id, dbIndex, {
-                                  key: keyVal.key,
-                                  type: 'zset',
-                                  action: 'remove',
-                                  value: z.member,
-                                });
-                                inspectKey(keyVal.key);
+                                try {
+                                  await api.redisMutateCollection(conn.id, dbIndex, {
+                                    key: keyVal.key,
+                                    type: 'zset',
+                                    action: 'remove',
+                                    value: z.member,
+                                  });
+                                  inspectKey(keyVal.key);
+                                } catch (e: any) {
+                                  onToast(`删除失败：${e?.message || e}`);
+                                }
                               }}
                             >
                               <Icon name="trash" className="w-3.5 h-3.5" />

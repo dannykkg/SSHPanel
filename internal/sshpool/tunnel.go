@@ -33,12 +33,45 @@ type localTunnel struct {
 	ln         net.Listener
 	active     atomic.Int64
 	once       sync.Once
+	connMu     sync.Mutex
+	conns      map[net.Conn]struct{}
+	closed     bool
+}
+
+func (t *localTunnel) trackConn(c net.Conn) bool {
+	t.connMu.Lock()
+	defer t.connMu.Unlock()
+	if t.closed {
+		return false
+	}
+	if t.conns == nil {
+		t.conns = make(map[net.Conn]struct{})
+	}
+	t.conns[c] = struct{}{}
+	return true
+}
+
+func (t *localTunnel) untrackConn(c net.Conn) {
+	t.connMu.Lock()
+	delete(t.conns, c)
+	t.connMu.Unlock()
 }
 
 func (t *localTunnel) close() {
 	t.once.Do(func() {
 		if t.ln != nil {
 			_ = t.ln.Close()
+		}
+		t.connMu.Lock()
+		t.closed = true
+		active := make([]net.Conn, 0, len(t.conns))
+		for c := range t.conns {
+			active = append(active, c)
+		}
+		t.conns = nil
+		t.connMu.Unlock()
+		for _, c := range active {
+			_ = c.Close()
 		}
 	})
 }
@@ -156,13 +189,15 @@ func isSSHTransportClosed(pc *pooledConn) bool {
 }
 
 // StartLocalForward binds 127.0.0.1:<localPort> (0 for random free port) and forwards connections
-// to remoteAddr through the SSH connection of hostID.
+// to remoteAddr through the SSH connection of hostID (or direct loopback/network on local host).
 func (p *Pool) StartLocalForward(ctx context.Context, hostID, label, remoteAddr string, localPort int) (TunnelInfo, error) {
 	if err := p.vault.RequireUnlocked(); err != nil {
 		return TunnelInfo{}, err
 	}
-	if _, err := p.getOrConnect(ctx, hostID); err != nil {
-		return TunnelInfo{}, err
+	if !p.IsLocalHost(hostID) {
+		if _, err := p.getOrConnect(ctx, hostID); err != nil {
+			return TunnelInfo{}, err
+		}
 	}
 
 	bindAddr := fmt.Sprintf("127.0.0.1:%d", localPort)
@@ -180,6 +215,7 @@ func (p *Pool) StartLocalForward(ctx context.Context, hostID, label, remoteAddr 
 		localAddr:  tcpAddr.String(),
 		localPort:  tcpAddr.Port,
 		ln:         ln,
+		conns:      make(map[net.Conn]struct{}),
 	}
 
 	p.tunMu.Lock()
@@ -206,8 +242,13 @@ func (p *Pool) serveLocalForward(t *localTunnel) {
 			return
 		}
 		go func(lc net.Conn) {
+			if !t.trackConn(lc) {
+				_ = lc.Close()
+				return
+			}
 			t.active.Add(1)
 			defer func() {
+				t.untrackConn(lc)
 				t.active.Add(-1)
 				_ = lc.Close()
 			}()
@@ -215,7 +256,14 @@ func (p *Pool) serveLocalForward(t *localTunnel) {
 			if err != nil {
 				return
 			}
-			defer rc.Close()
+			if !t.trackConn(rc) {
+				_ = rc.Close()
+				return
+			}
+			defer func() {
+				t.untrackConn(rc)
+				_ = rc.Close()
+			}()
 
 			var wg sync.WaitGroup
 			wg.Add(2)

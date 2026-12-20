@@ -17,7 +17,12 @@ export const ConfirmActionModal: React.FC<{
   onClose: () => void;
 }> = ({ spec, onClose }) => {
   const [busy, setBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    setErrMsg('');
+  }, [spec]);
 
   // Focus cancel button by default so accidental Enter never triggers destructive ops
   useEffect(() => {
@@ -31,12 +36,12 @@ export const ConfirmActionModal: React.FC<{
 
   const handleConfirm = async () => {
     setBusy(true);
+    setErrMsg('');
     try {
       await spec.onConfirm();
       onClose();
-    } catch {
-      // Caller handles error toast; keep modal dismissible
-      onClose();
+    } catch (e: any) {
+      setErrMsg(String(e?.message || e || '操作执行失败'));
     } finally {
       setBusy(false);
     }
@@ -92,6 +97,12 @@ export const ConfirmActionModal: React.FC<{
               <pre className="code px-3.5 py-2.5 m-0 text-[12px] whitespace-pre-wrap break-all selectable">
                 {spec.commandPreview}
               </pre>
+            </div>
+          )}
+
+          {errMsg && (
+            <div className="px-3.5 py-2.5 rounded-xl bn-err text-[12.5px] break-words">
+              {errMsg}
             </div>
           )}
         </div>

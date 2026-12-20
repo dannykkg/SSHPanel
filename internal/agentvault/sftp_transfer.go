@@ -32,7 +32,7 @@ func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
 	if pool == nil {
 		return RPCResponse{OK: false, Error: "SSH 连接池未初始化"}
 	}
-	if len(req.LocalPaths) == 0 || strings.TrimSpace(req.RemotePath) == "" {
+	if len(req.LocalPaths) == 0 {
 		return RPCResponse{OK: false, Error: "缺少传输路径参数"}
 	}
 
@@ -48,7 +48,7 @@ func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
 
 	switch req.Direction {
 	case "upload":
-		if err := sftpUploadAll(sc, req.LocalPaths, req.RemotePath, req.Recursive); err != nil {
+		if err := SFTPUploadAll(sc, req.LocalPaths, req.RemotePath, req.Recursive); err != nil {
 			return RPCResponse{OK: false, Error: err.Error()}
 		}
 		return RPCResponse{OK: true}
@@ -56,13 +56,29 @@ func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
 		if len(req.LocalPaths) != 1 {
 			return RPCResponse{OK: false, Error: "下载目标必须是单个本地路径"}
 		}
-		if err := sftpDownload(sc, req.RemotePath, req.LocalPaths[0], req.Recursive); err != nil {
+		remotePaths := req.RemotePaths
+		if len(remotePaths) == 0 {
+			remotePaths = []string{req.RemotePath}
+		}
+		if err := SFTPDownloadAll(sc, remotePaths, req.LocalPaths[0], req.LocalIsDir, req.Recursive); err != nil {
 			return RPCResponse{OK: false, Error: err.Error()}
 		}
 		return RPCResponse{OK: true}
 	default:
 		return RPCResponse{OK: false, Error: "不支持的传输方向"}
 	}
+}
+
+func safeLocalChild(parent, name string) (string, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("非法的远端文件名: %q", name)
+	}
+	joined := filepath.Join(parent, name)
+	rel, err := filepath.Rel(parent, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("非法的目标路径: %q", name)
+	}
+	return joined, nil
 }
 
 func resolveRemotePath(sc *sftp.Client, p string) string {
@@ -83,6 +99,37 @@ func resolveRemotePath(sc *sftp.Client, p string) string {
 		}
 	}
 	return p
+}
+
+func SFTPUploadAll(sc *sftp.Client, localPaths []string, remoteDst string, recursive bool) error {
+	return sftpUploadAll(sc, localPaths, remoteDst, recursive)
+}
+
+func SFTPDownloadAll(sc *sftp.Client, remoteSrcs []string, localDst string, localIsDirHint, recursive bool) error {
+	if len(remoteSrcs) == 0 {
+		return errors.New("缺少远端源路径")
+	}
+	lInfo, lErr := os.Stat(localDst)
+	localIsDir := localIsDirHint || (lErr == nil && lInfo.IsDir()) || strings.HasSuffix(localDst, string(os.PathSeparator)) || strings.HasSuffix(localDst, "/")
+	if len(remoteSrcs) > 1 {
+		if lErr == nil && !lInfo.IsDir() {
+			return fmt.Errorf("下载多个文件时目标 %s 必须是目录", localDst)
+		}
+		if err := os.MkdirAll(localDst, 0o755); err != nil {
+			return err
+		}
+		localIsDir = true
+	} else if localIsDir {
+		if err := os.MkdirAll(localDst, 0o755); err != nil {
+			return err
+		}
+	}
+	for _, rSrc := range remoteSrcs {
+		if err := sftpDownloadOne(sc, rSrc, localDst, localIsDir, recursive); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sftpUploadAll(sc *sftp.Client, localPaths []string, remoteDst string, recursive bool) error {
@@ -172,14 +219,13 @@ func sftpUploadFile(sc *sftp.Client, localFile, remoteFile string, mode os.FileM
 	return nil
 }
 
-func sftpDownload(sc *sftp.Client, remoteSrc, localDst string, recursive bool) error {
+func sftpDownloadOne(sc *sftp.Client, remoteSrc, localDst string, localIsDir, recursive bool) error {
 	remoteSrc = resolveRemotePath(sc, remoteSrc)
 	rInfo, err := sc.Stat(remoteSrc)
 	if err != nil {
 		return fmt.Errorf("读取远端路径 %s 失败: %w", remoteSrc, err)
 	}
-	lInfo, lErr := os.Stat(localDst)
-	localIsDir := (lErr == nil && lInfo.IsDir()) || strings.HasSuffix(localDst, string(os.PathSeparator))
+	base := path.Base(strings.TrimSuffix(remoteSrc, "/"))
 
 	if rInfo.IsDir() {
 		if !recursive {
@@ -187,14 +233,22 @@ func sftpDownload(sc *sftp.Client, remoteSrc, localDst string, recursive bool) e
 		}
 		targetDir := localDst
 		if localIsDir {
-			targetDir = filepath.Join(localDst, path.Base(remoteSrc))
+			child, err := safeLocalChild(localDst, base)
+			if err != nil {
+				return err
+			}
+			targetDir = child
 		}
 		return sftpDownloadDir(sc, remoteSrc, targetDir)
 	}
 
 	targetFile := localDst
 	if localIsDir {
-		targetFile = filepath.Join(localDst, path.Base(remoteSrc))
+		child, err := safeLocalChild(localDst, base)
+		if err != nil {
+			return err
+		}
+		targetFile = child
 	}
 	return sftpDownloadFile(sc, remoteSrc, targetFile, rInfo.Mode())
 }
@@ -208,8 +262,11 @@ func sftpDownloadDir(sc *sftp.Client, remoteDir, localDir string) error {
 		return err
 	}
 	for _, e := range entries {
+		lChild, err := safeLocalChild(localDir, e.Name())
+		if err != nil {
+			return err
+		}
 		rChild := path.Join(remoteDir, e.Name())
-		lChild := filepath.Join(localDir, e.Name())
 		if e.IsDir() {
 			if err := sftpDownloadDir(sc, rChild, lChild); err != nil {
 				return err

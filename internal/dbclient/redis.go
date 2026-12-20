@@ -288,6 +288,14 @@ func (m *Manager) RedisMutateCollection(ctx context.Context, connID string, dbIn
 			return c.RPush(ctx, op.Key, op.Value).Err()
 		case "set_index":
 			return c.LSet(ctx, op.Key, op.Index, op.Value).Err()
+		case "remove_index":
+			// Atomically replace element at exact index with a unique sentinel and remove it,
+			// avoiding deleting the wrong element when the list contains duplicate values.
+			lua := `local t = redis.call("TIME")
+local sentinel = "__SP_DEL_" .. t[1] .. "_" .. t[2] .. "_" .. ARGV[1] .. "__"
+redis.call("LSET", KEYS[1], tonumber(ARGV[1]), sentinel)
+return redis.call("LREM", KEYS[1], 1, sentinel)`
+			return c.Eval(ctx, lua, []string{op.Key}, op.Index).Err()
 		case "remove":
 			return c.LRem(ctx, op.Key, 1, op.Value).Err()
 		}
@@ -331,19 +339,30 @@ func (m *Manager) RedisDeleteKeys(ctx context.Context, connID string, dbIndex in
 	return n, nil
 }
 
+func escapeRedisGlob(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' || c == '*' || c == '?' || c == '[' || c == ']' {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
 func (m *Manager) RedisDeletePrefix(ctx context.Context, connID string, dbIndex int, prefix string) (int64, error) {
 	prefix = strings.TrimSpace(prefix)
-	if prefix == "" || prefix == "*" {
+	trimmedWildcard := strings.TrimRight(prefix, "*")
+	if trimmedWildcard == "" || trimmedWildcard == "?" {
 		return 0, errors.New("请指定具体的前缀，清空整库请使用 FLUSHDB")
 	}
 	c, _, err := m.getRedisClient(ctx, connID, dbIndex)
 	if err != nil {
 		return 0, err
 	}
-	pattern := prefix
-	if !strings.Contains(pattern, "*") {
-		pattern += "*"
-	}
+	pattern := escapeRedisGlob(trimmedWildcard) + "*"
 	var total int64
 	var cur uint64
 	for {

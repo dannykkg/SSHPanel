@@ -79,6 +79,11 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
               style={{ height: 42, fontSize: 15 }}
             />
           )}
+          {isInit && pwd.length > 0 && pwd.length < 8 && (
+            <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-400 text-[11.5px] text-center">
+              当前密码较短（少于 8 位），建议使用更长的主密码以提升离线抗破解强度
+            </div>
+          )}
           {err && (
             <div className="px-3 py-2 rounded-xl bn-err text-[12.5px] text-center">{err}</div>
           )}

@@ -48,6 +48,14 @@ func (a *App) SaveDBConn(meta store.DBConnMeta, password string) (store.DBConnMe
 	return saved, nil
 }
 
+func (a *App) ClearDBConnPassword(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	a.dbMgr.CloseConn(id)
+	return a.vault.DeleteDBSecret(id)
+}
+
 func (a *App) DeleteDBConn(id string) error {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return err

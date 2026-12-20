@@ -32,6 +32,7 @@ type NodeRecord struct {
 	OSFamily      string `json:"osFamily"`
 	Arch          string `json:"arch"`
 	SSHPort       int    `json:"sshPort"`
+	SSHHostKeyPub string `json:"sshHostKeyPub,omitempty"`
 	Mode          string `json:"mode"`
 	AppVersion    string `json:"appVersion"`
 	TokenHash     string `json:"tokenHash"`
@@ -281,6 +282,7 @@ func (s *StateStore) ConsumeJoinAndRegister(req proto.RegisterNodeRequest) (Node
 		OSFamily:      req.OSFamily,
 		Arch:          req.Arch,
 		SSHPort:       sshPort,
+		SSHHostKeyPub: req.SSHHostKeyPub,
 		Mode:          mode,
 		AppVersion:    req.AppVersion,
 		TokenHash:     hashToken(nodeTok),
@@ -295,7 +297,7 @@ func (s *StateStore) ConsumeJoinAndRegister(req proto.RegisterNodeRequest) (Node
 	return rec, nodeTok, nil
 }
 
-func (s *StateStore) UpdateNodeMeta(nodeID, name, hostname, osFamily, arch, mode, appVersion string, sshPort int) {
+func (s *StateStore) UpdateNodeMeta(nodeID, name, hostname, osFamily, arch, mode, appVersion string, sshPort int, sshHostKeyPub string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.state.Nodes {
@@ -320,6 +322,9 @@ func (s *StateStore) UpdateNodeMeta(nodeID, name, hostname, osFamily, arch, mode
 			}
 			if sshPort > 0 {
 				s.state.Nodes[i].SSHPort = sshPort
+			}
+			if sshHostKeyPub != "" {
+				s.state.Nodes[i].SSHHostKeyPub = sshHostKeyPub
 			}
 			s.state.Nodes[i].LastSeenUnix = time.Now().Unix()
 			_ = s.saveLocked()

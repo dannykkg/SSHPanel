@@ -439,6 +439,9 @@ func BuildPGAlterTableDDL(spec DDLTableSpec) (string, error) {
 			}
 			continue
 		}
+		if col.Unchanged && !col.Drop {
+			continue
+		}
 		name := strings.TrimSpace(col.Name)
 		typ := strings.TrimSpace(col.Type)
 		if name == "" || typ == "" {
@@ -467,16 +470,31 @@ func BuildPGAlterTableDDL(spec DDLTableSpec) (string, error) {
 			} else {
 				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET NOT NULL;", fullTable, quotePGIdent(curName)))
 			}
-			if col.Default != nil && *col.Default != "" {
+			if col.DropDefault {
+				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s DROP DEFAULT;", fullTable, quotePGIdent(curName)))
+			} else if col.Default != nil && *col.Default != "" {
 				stmts = append(stmts, fmt.Sprintf("ALTER TABLE %s ALTER COLUMN %s SET DEFAULT %s;", fullTable, quotePGIdent(curName), formatPGDefault(*col.Default)))
 			}
 		}
 	}
 	for _, idx := range spec.Indexes {
+		if idx.Unchanged && !idx.Drop {
+			continue
+		}
 		idxName := strings.TrimSpace(idx.Name)
-		if idx.Drop && idxName != "" {
-			stmts = append(stmts, fmt.Sprintf("DROP INDEX IF EXISTS %s.%s;", quotePGIdent(schema), quotePGIdent(idxName)))
-		} else if !idx.Drop && len(idx.Columns) > 0 {
+		origIdx := strings.TrimSpace(idx.OriginalName)
+		if idx.Drop {
+			targetIdx := origIdx
+			if targetIdx == "" {
+				targetIdx = idxName
+			}
+			if targetIdx != "" {
+				stmts = append(stmts, fmt.Sprintf("DROP INDEX IF EXISTS %s.%s;", quotePGIdent(schema), quotePGIdent(targetIdx)))
+			}
+		} else if len(idx.Columns) > 0 {
+			if origIdx != "" {
+				stmts = append(stmts, fmt.Sprintf("DROP INDEX IF EXISTS %s.%s;", quotePGIdent(schema), quotePGIdent(origIdx)))
+			}
 			if idxName == "" {
 				idxName = "idx_" + table + "_" + strings.Join(idx.Columns, "_")
 			}
@@ -622,7 +640,8 @@ func (m *Manager) PgMutateRow(ctx context.Context, connID, dbName, schema, table
 				args = append(args, *mut.Keys[k])
 			}
 		}
-		q := fmt.Sprintf("UPDATE %s SET %s WHERE %s", fullTable, strings.Join(sets, ", "), strings.Join(wheres, " AND "))
+		// Restrict mutation to a single physical row via ctid so tables without primary keys never mass-update duplicates.
+		q := fmt.Sprintf("UPDATE %s SET %s WHERE ctid = (SELECT ctid FROM %s WHERE %s LIMIT 1)", fullTable, strings.Join(sets, ", "), fullTable, strings.Join(wheres, " AND "))
 		r, err := db.ExecContext(ctx, q, args...)
 		if err != nil {
 			return 0, err
@@ -646,7 +665,7 @@ func (m *Manager) PgMutateRow(ctx context.Context, connID, dbName, schema, table
 				args = append(args, *mut.Keys[k])
 			}
 		}
-		q := fmt.Sprintf("DELETE FROM %s WHERE %s", fullTable, strings.Join(wheres, " AND "))
+		q := fmt.Sprintf("DELETE FROM %s WHERE ctid = (SELECT ctid FROM %s WHERE %s LIMIT 1)", fullTable, fullTable, strings.Join(wheres, " AND "))
 		r, err := db.ExecContext(ctx, q, args...)
 		if err != nil {
 			return 0, err
@@ -671,10 +690,23 @@ func (m *Manager) PgExecSQL(ctx context.Context, connID, dbName, sqlText string,
 	if err != nil {
 		return QueryResult{}, err
 	}
-	stmts := splitSQLStatements(sqlText)
+	stmts := splitSQLStatementsDialect(sqlText, true)
 	if len(stmts) == 0 {
 		return QueryResult{}, errors.New("未识别到可执行 SQL")
 	}
+
+	// Pin all statements in a single session connection so BEGIN/COMMIT, SET, and temp tables stay consistent.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return QueryResult{}, err
+	}
+	defer func() {
+		// Ensure no dangling uncommitted transaction is ever returned to the connection pool.
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_, _ = conn.ExecContext(rbCtx, "ROLLBACK")
+		rbCancel()
+		_ = conn.Close()
+	}()
 
 	t0 := time.Now()
 	var lastRes QueryResult
@@ -682,7 +714,7 @@ func (m *Manager) PgExecSQL(ctx context.Context, connID, dbName, sqlText string,
 
 	for _, stmt := range stmts {
 		if looksLikeQuery(stmt) {
-			rows, err := db.QueryContext(ctx, stmt)
+			rows, err := conn.QueryContext(ctx, stmt)
 			if err != nil {
 				return QueryResult{}, err
 			}
@@ -693,7 +725,7 @@ func (m *Manager) PgExecSQL(ctx context.Context, connID, dbName, sqlText string,
 			}
 			lastRes = res
 		} else {
-			r, err := db.ExecContext(ctx, stmt)
+			r, err := conn.ExecContext(ctx, stmt)
 			if err != nil {
 				return QueryResult{}, err
 			}
@@ -829,9 +861,33 @@ func quotePGString(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
+func isPGDefaultExpression(dv string) bool {
+	if isRawSQLDefaultExpr(dv) || strings.EqualFold(dv, "true") || strings.EqualFold(dv, "false") || strings.EqualFold(dv, "null") {
+		return true
+	}
+	// Already a PG type-cast expression from pg_get_expr (e.g. 'active'::character varying, '{}'::jsonb, 0::bigint)
+	if strings.Contains(dv, "::") {
+		return true
+	}
+	// Already a single-quoted SQL string literal (e.g. 'active')
+	if len(dv) >= 2 && dv[0] == '\'' && dv[len(dv)-1] == '\'' {
+		return true
+	}
+	// PG function call expression (e.g. nextval(...), gen_random_uuid(), now(), timezone(...))
+	low := strings.ToLower(dv)
+	if strings.HasSuffix(dv, ")") && strings.Contains(dv, "(") {
+		for _, fn := range []string{"nextval(", "gen_random_uuid(", "uuid_generate_", "now(", "clock_timestamp(", "statement_timestamp(", "transaction_timestamp(", "timezone(", "array[", "coalesce("} {
+			if strings.HasPrefix(low, fn) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func formatPGDefault(v string) string {
 	dv := strings.TrimSpace(v)
-	if isRawSQLDefaultExpr(dv) || strings.EqualFold(dv, "true") || strings.EqualFold(dv, "false") {
+	if isPGDefaultExpression(dv) {
 		return dv
 	}
 	if _, err := strconv.ParseFloat(dv, 64); err == nil {

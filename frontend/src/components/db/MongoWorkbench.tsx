@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/backend';
 import type {
   DBConnMeta,
@@ -34,25 +34,36 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
 
   const [editorModal, setEditorModal] = useState<{ isNew: boolean; text: string } | null>(null);
   const [backingUp, setBackingUp] = useState(false);
+  const connEpochRef = useRef(0);
+  const queryReqRef = useRef(0);
 
-  const loadOverview = async () => {
+  const loadOverview = async (currentDBOverride?: string) => {
+    const epoch = connEpochRef.current;
+    const targetDB = currentDBOverride !== undefined ? currentDBOverride : selectedDB;
     try {
       const ov = await api.mongoOverview(conn.id);
+      if (connEpochRef.current !== epoch) return;
       setOverview(ov);
-      if (!selectedDB && ov.databases.length > 0) {
+      if (!targetDB && ov.databases.length > 0) {
         const pref = ov.databases.find((d) => !['admin', 'local', 'config'].includes(d.name)) || ov.databases[0];
         setSelectedDB(pref.name);
       }
     } catch (e: any) {
-      onToast(`连接 MongoDB 失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch) onToast(`连接 MongoDB 失败：${e?.message || e}`);
     }
   };
 
   useEffect(() => {
-    setSelectedDB(conn.defaultDb || '');
+    connEpochRef.current += 1;
+    queryReqRef.current += 1;
+    const initDB = conn.defaultDb || '';
+    setOverview(null);
+    setSelectedDB(initDB);
+    setCollections([]);
     setSelectedColl('');
     setResult(null);
-    loadOverview();
+    setIndexes([]);
+    loadOverview(initDB);
   }, [conn.id]);
 
   useEffect(() => {
@@ -81,18 +92,25 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
 
   const queryDocs = async (coll = selectedColl, p = page, f = filterJSON, s = sortJSON) => {
     if (!selectedDB || !coll) return;
+    const epoch = connEpochRef.current;
+    const reqId = ++queryReqRef.current;
     setLoading(true);
     try {
       const [qr, ix] = await Promise.all([
         api.mongoQueryDocs(conn.id, selectedDB, coll, f, s, p, pageSize),
         api.mongoListIndexes(conn.id, selectedDB, coll),
       ]);
+      if (connEpochRef.current !== epoch || queryReqRef.current !== reqId) return;
       setResult(qr);
       setIndexes(ix);
     } catch (e: any) {
-      onToast(`查询文档失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch && queryReqRef.current === reqId) {
+        onToast(`查询文档失败：${e?.message || e}`);
+      }
     } finally {
-      setLoading(false);
+      if (connEpochRef.current === epoch && queryReqRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -184,7 +202,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
             <Icon name="download" className="w-3.5 h-3.5" />
             {backingUp ? '备份中…' : '导出备份'}
           </button>
-          <button type="button" className="btn btn-sm btn-icon" onClick={loadOverview}>
+          <button type="button" className="btn btn-sm btn-icon" onClick={() => loadOverview()}>
             <Icon name="refresh" className="w-3.5 h-3.5" />
           </button>
         </div>

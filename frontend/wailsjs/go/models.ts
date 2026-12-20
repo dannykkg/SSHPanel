@@ -174,8 +174,10 @@ export namespace dbclient {
 	    primaryKey: boolean;
 	    autoIncrement: boolean;
 	    default?: string;
+	    dropDefault?: boolean;
 	    comment: string;
 	    drop?: boolean;
+	    unchanged?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new DDLColumnSpec(source);
@@ -190,15 +192,19 @@ export namespace dbclient {
 	        this.primaryKey = source["primaryKey"];
 	        this.autoIncrement = source["autoIncrement"];
 	        this.default = source["default"];
+	        this.dropDefault = source["dropDefault"];
 	        this.comment = source["comment"];
 	        this.drop = source["drop"];
+	        this.unchanged = source["unchanged"];
 	    }
 	}
 	export class DDLIndexSpec {
+	    originalName?: string;
 	    name: string;
 	    unique: boolean;
 	    columns: string[];
 	    drop?: boolean;
+	    unchanged?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new DDLIndexSpec(source);
@@ -206,10 +212,12 @@ export namespace dbclient {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.originalName = source["originalName"];
 	        this.name = source["name"];
 	        this.unique = source["unique"];
 	        this.columns = source["columns"];
 	        this.drop = source["drop"];
+	        this.unchanged = source["unchanged"];
 	    }
 	}
 	export class DDLTableSpec {
@@ -1451,6 +1459,36 @@ export namespace main {
 	        this.masterToken = source["masterToken"];
 	    }
 	}
+	export class StreamBufferSnapshot {
+	    lines: string[];
+	    done: boolean;
+	    errMsg?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new StreamBufferSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.lines = source["lines"];
+	        this.done = source["done"];
+	        this.errMsg = source["errMsg"];
+	    }
+	}
+	export class TerminalBufferSnapshot {
+	    chunks: string[];
+	    exited: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new TerminalBufferSnapshot(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.chunks = source["chunks"];
+	        this.exited = source["exited"];
+	    }
+	}
 
 }
 
@@ -1571,6 +1609,7 @@ export namespace proto {
 	    arch: string;
 	    sshPort: number;
 	    sshReady: boolean;
+	    sshHostKeyPub?: string;
 	    appVersion: string;
 	    mode: string;
 	    online: boolean;
@@ -1593,6 +1632,7 @@ export namespace proto {
 	        this.arch = source["arch"];
 	        this.sshPort = source["sshPort"];
 	        this.sshReady = source["sshReady"];
+	        this.sshHostKeyPub = source["sshHostKeyPub"];
 	        this.appVersion = source["appVersion"];
 	        this.mode = source["mode"];
 	        this.online = source["online"];
@@ -1611,6 +1651,7 @@ export namespace proto {
 	    activeStreams: number;
 	    uptimeSeconds: number;
 	    certFingerprint?: string;
+	    certPubKeyPin?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerStatusResponse(source);
@@ -1626,6 +1667,7 @@ export namespace proto {
 	        this.activeStreams = source["activeStreams"];
 	        this.uptimeSeconds = source["uptimeSeconds"];
 	        this.certFingerprint = source["certFingerprint"];
+	        this.certPubKeyPin = source["certPubKeyPin"];
 	    }
 	}
 
@@ -1716,6 +1758,20 @@ export namespace services {
 	        this.tag = source["tag"];
 	    }
 	}
+	export class ComposeFileReadResult {
+	    content: string;
+	    exists: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ComposeFileReadResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.content = source["content"];
+	        this.exists = source["exists"];
+	    }
+	}
 	export class ComposeProject {
 	    id: string;
 	    name: string;
@@ -1774,6 +1830,7 @@ export namespace services {
 	    ok: boolean;
 	    conflict?: boolean;
 	    written: boolean;
+	    newHash?: string;
 	    restarted: boolean;
 	    restartAttempt: boolean;
 	    backupPath?: string;
@@ -1792,6 +1849,7 @@ export namespace services {
 	        this.ok = source["ok"];
 	        this.conflict = source["conflict"];
 	        this.written = source["written"];
+	        this.newHash = source["newHash"];
 	        this.restarted = source["restarted"];
 	        this.restartAttempt = source["restartAttempt"];
 	        this.backupPath = source["backupPath"];
@@ -2006,6 +2064,8 @@ export namespace services {
 	    envLines: string[];
 	    jobs: CronJob[];
 	    raw: string;
+	    otherLines?: string[];
+	    useRaw?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new CronTabDoc(source);
@@ -2017,6 +2077,8 @@ export namespace services {
 	        this.envLines = source["envLines"];
 	        this.jobs = this.convertValues(source["jobs"], CronJob);
 	        this.raw = source["raw"];
+	        this.otherLines = source["otherLines"];
+	        this.useRaw = source["useRaw"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -2576,6 +2638,7 @@ export namespace services {
 	    key?: string;
 	    args?: string;
 	    value?: string;
+	    rawBody?: string;
 	    title?: string;
 	    enabled: boolean;
 	    trailingComment?: string;
@@ -2592,6 +2655,7 @@ export namespace services {
 	        this.key = source["key"];
 	        this.args = source["args"];
 	        this.value = source["value"];
+	        this.rawBody = source["rawBody"];
 	        this.title = source["title"];
 	        this.enabled = source["enabled"];
 	        this.trailingComment = source["trailingComment"];

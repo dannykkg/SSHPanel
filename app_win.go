@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,27 +93,58 @@ func (a *App) OpenExternalRDP(hostID string) (string, error) {
 		safeAlias = "windows"
 	}
 
+	sanitizeRDPValue := func(s string) string {
+		return strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' || r == 0 {
+				return -1
+			}
+			return r
+		}, strings.TrimSpace(s))
+	}
+
+	rdpTarget := ""
+	if meta.ConnMode == "relay" {
+		// Automatically forward local ephemeral port over SSH/Relay to remote 127.0.0.1:3389
+		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+		defer cancel()
+		tun, err := a.pool.StartLocalForward(ctx, hostID, "RDP · "+meta.Name, "127.0.0.1:3389", 0)
+		if err != nil {
+			return "", fmt.Errorf("为 Relay 主机建立 RDP 本地转发失败: %w", err)
+		}
+		rdpTarget = tun.LocalAddr
+	} else {
+		cleanHost := sanitizeRDPValue(meta.Host)
+		if cleanHost == "" {
+			return "", errors.New("主机地址为空")
+		}
+		rdpTarget = net.JoinHostPort(cleanHost, "3389")
+	}
+	cleanUser := sanitizeRDPValue(meta.Username)
+
 	rdpDir := filepath.Join(a.store.DataDir(), "rdp")
 	if err := os.MkdirAll(rdpDir, 0o700); err != nil {
 		return "", fmt.Errorf("创建 RDP 配置目录失败: %w", err)
 	}
 	rdpPath := filepath.Join(rdpDir, safeAlias+".rdp")
 	content := fmt.Sprintf(
-		"full address:s:%s:3389\r\nusername:s:%s\r\nprompt for credentials:i:1\r\nsmart sizing:i:1\r\nscreen mode id:i:1\r\ndesktopwidth:i:1440\r\ndesktopheight:i:900\r\n",
-		meta.Host, meta.Username,
+		"full address:s:%s\r\nusername:s:%s\r\nprompt for credentials:i:1\r\nsmart sizing:i:1\r\nscreen mode id:i:1\r\ndesktopwidth:i:1440\r\ndesktopheight:i:900\r\n",
+		rdpTarget, cleanUser,
 	)
 	if err := os.WriteFile(rdpPath, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("生成 .rdp 文件失败: %w", err)
 	}
 
 	var cmd *exec.Cmd
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		cmd = exec.Command("open", rdpPath)
-	} else {
+	case "windows":
+		cmd = exec.Command("mstsc.exe", rdpPath)
+	default:
 		cmd = exec.Command("xdg-open", rdpPath)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return rdpPath, fmt.Errorf("已生成 %s，但自动拉起外部 RDP 客户端失败（请确认已安装 Windows App）: %s", rdpPath, strings.TrimSpace(string(out)))
+		return rdpPath, fmt.Errorf("已生成 %s，但自动拉起外部 RDP 客户端失败（请确认已安装 Windows App / RDP 客户端）: %s", rdpPath, strings.TrimSpace(string(out)))
 	}
 	return rdpPath, nil
 }

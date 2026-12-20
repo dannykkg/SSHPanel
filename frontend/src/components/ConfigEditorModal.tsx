@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/backend';
+import { isSudoRequiredError } from './SudoPasswordModal';
 import type {
   ConfigApplyResult,
   ConfigInspectResult,
@@ -20,6 +21,7 @@ interface Props {
   onClose: () => void;
   onApplied?: () => void;
   onToast: (msg: string) => void;
+  onNeedSudo?: (retry: () => void) => void;
 }
 
 const SENSITIVE_KEY_RE = /(pass|passwd|password|secret|token|apikey|api_key|private|credential|auth_key)/i;
@@ -171,6 +173,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
   onClose,
   onApplied,
   onToast,
+  onNeedSudo,
 }) => {
   const [loading, setLoading] = useState(!readOnly || initialRawReadOnly === undefined);
   const [loadError, setLoadError] = useState('');
@@ -196,10 +199,12 @@ export const ConfigEditorModal: React.FC<Props> = ({
   const [applying, setApplying] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [applyResult, setApplyResult] = useState<ConfigApplyResult | null>(null);
+  const originalBackupRef = useRef<string>('');
 
   const loadConfig = async () => {
     setLoading(true);
     setLoadError('');
+    originalBackupRef.current = '';
     try {
       const res = await api.inspectConfigFile(hostId, filePath, itemId);
       setInspect(res);
@@ -209,6 +214,12 @@ export const ConfigEditorModal: React.FC<Props> = ({
       setRawEdited(false);
       setMode(res.doc.supported && !readOnly ? 'visual' : 'raw');
     } catch (err: any) {
+      if (isSudoRequiredError(err) && onNeedSudo) {
+        onNeedSudo(() => {
+          loadConfig();
+        });
+        return;
+      }
       setLoadError(String(err?.message || err));
     } finally {
       setLoading(false);
@@ -363,6 +374,23 @@ export const ConfigEditorModal: React.FC<Props> = ({
         force: opts.force,
         doRestart: opts.doRestart,
       });
+      if (res.written) {
+        if (!originalBackupRef.current && res.backupPath) {
+          originalBackupRef.current = res.backupPath;
+        }
+        setInspect((prev) =>
+          prev
+            ? {
+                ...prev,
+                doc: {
+                  ...prev.doc,
+                  hash: res.newHash || prev.doc.hash,
+                  raw: pendingNewText,
+                },
+              }
+            : prev,
+        );
+      }
       if (res.ok) {
         if (res.restarted) {
           onToast(`已保存 ${inspect.doc.name} 并重启「${inspect.reloadCapability.serviceName}」`);
@@ -375,9 +403,24 @@ export const ConfigEditorModal: React.FC<Props> = ({
         onApplied?.();
         onClose();
       } else {
-        setApplyResult(res);
+        if (isSudoRequiredError(res.error) && onNeedSudo) {
+          onNeedSudo(() => {
+            handleConfirmApply(opts);
+          });
+          return;
+        }
+        setApplyResult({
+          ...res,
+          backupPath: originalBackupRef.current || res.backupPath,
+        });
       }
     } catch (err: any) {
+      if (isSudoRequiredError(err) && onNeedSudo) {
+        onNeedSudo(() => {
+          handleConfirmApply(opts);
+        });
+        return;
+      }
       setApplyResult({
         ok: false,
         written: false,
@@ -399,6 +442,12 @@ export const ConfigEditorModal: React.FC<Props> = ({
       setDiffOpen(false);
       await loadConfig();
     } catch (err: any) {
+      if (isSudoRequiredError(err) && onNeedSudo) {
+        onNeedSudo(() => {
+          handleRollback(backupPath);
+        });
+        return;
+      }
       onToast(`回滚失败：${err?.message || err}`);
     } finally {
       setRollingBack(false);
@@ -698,6 +747,13 @@ export const ConfigEditorModal: React.FC<Props> = ({
 
   const hasPendingChanges = rawEdited ? rawText !== (inspect?.doc.raw ?? '') : patches.length > 0;
   const isAddingRoot = addingAt === '__root__';
+  const isRootArray = useMemo(
+    () =>
+      (inspect?.doc.format === 'json' || inspect?.doc.format === 'yaml') &&
+      nodes.length > 0 &&
+      nodes.every((n) => n.path.length === 1 && /^\d+$/.test(n.path[0])),
+    [inspect?.doc.format, nodes],
+  );
 
   return (
     <>
@@ -826,15 +882,17 @@ export const ConfigEditorModal: React.FC<Props> = ({
                 <div className="flex-1 min-h-0 overflow-y-auto scroll space-y-2.5 pr-1">
                   {isAddingRoot && (
                     <div className="rounded-[12px] border border-[var(--acc)]/50 bg-[var(--s2)] p-3 flex flex-wrap items-center gap-2">
-                      <input
-                        className="field mono flex-1 min-w-[140px]"
-                        style={{ height: 32, fontSize: 12.5 }}
-                        value={addKey}
-                        onChange={(e) => setAddKey(e.target.value)}
-                        placeholder={
-                          inspect.doc.format === 'ini' ? '配置段名称，如 [cache]' : '顶层键名'
-                        }
-                      />
+                      {!isRootArray && (
+                        <input
+                          className="field mono flex-1 min-w-[140px]"
+                          style={{ height: 32, fontSize: 12.5 }}
+                          value={addKey}
+                          onChange={(e) => setAddKey(e.target.value)}
+                          placeholder={
+                            inspect.doc.format === 'ini' ? '配置段名称，如 [cache]' : '顶层键名'
+                          }
+                        />
+                      )}
                       {inspect.doc.format !== 'ini' && (
                         <>
                           {inspect.doc.format !== 'env' && (
@@ -842,35 +900,61 @@ export const ConfigEditorModal: React.FC<Props> = ({
                               className="field"
                               style={{ height: 32, width: 92, fontSize: 12.5 }}
                               value={addType}
-                              onChange={(e) => setAddType(e.target.value as ConfigValueType)}
+                              onChange={(e) => {
+                                const nextType = e.target.value as ConfigValueType;
+                                setAddType(nextType);
+                                if (nextType === 'bool' && addVal !== 'true' && addVal !== 'false') {
+                                  setAddVal('false');
+                                }
+                              }}
                             >
                               <option value="string">文本</option>
                               <option value="number">数字</option>
                               <option value="bool">布尔</option>
                             </select>
                           )}
-                          <input
-                            className="field mono flex-1 min-w-[140px]"
-                            style={{ height: 32, fontSize: 12.5 }}
-                            value={addVal}
-                            onChange={(e) => setAddVal(e.target.value)}
-                            placeholder="值"
-                          />
+                          {addType === 'bool' && inspect.doc.format !== 'env' ? (
+                            <select
+                              className="field mono flex-1 min-w-[140px]"
+                              style={{ height: 32, fontSize: 12.5 }}
+                              value={addVal === 'true' ? 'true' : 'false'}
+                              onChange={(e) => setAddVal(e.target.value)}
+                            >
+                              <option value="true">true</option>
+                              <option value="false">false</option>
+                            </select>
+                          ) : (
+                            <input
+                              className="field mono flex-1 min-w-[140px]"
+                              style={{ height: 32, fontSize: 12.5 }}
+                              value={addVal}
+                              onChange={(e) => setAddVal(e.target.value)}
+                              placeholder={isRootArray ? '数组元素值' : '值'}
+                            />
+                          )}
                         </>
                       )}
                       <button
                         type="button"
                         onClick={() => {
-                          if (!addKey.trim()) return;
-                          const k =
-                            inspect.doc.format === 'ini' && !addKey.trim().startsWith('[')
+                          if (!isRootArray && !addKey.trim()) return;
+                          const k = isRootArray
+                            ? '-'
+                            : inspect.doc.format === 'ini' && !addKey.trim().startsWith('[')
                               ? `[${addKey.trim()}]`
                               : addKey.trim();
                           recordPatch({
                             op: 'add',
                             path: [k],
                             valueType: inspect.doc.format === 'ini' ? 'object' : addType,
-                            value: inspect.doc.format === 'ini' ? '' : addVal,
+                            value:
+                              inspect.doc.format === 'ini'
+                                ? ''
+                                : addType === 'bool' && inspect.doc.format !== 'env'
+                                  ? addVal === 'true'
+                                    ? 'true'
+                                    : 'false'
+                                  : addVal,
                           });
                           setAddingAt(null);
                           setAddKey('');

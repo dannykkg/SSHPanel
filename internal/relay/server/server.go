@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,12 +22,19 @@ import (
 	"sshpanel/internal/relay/proto"
 )
 
+const (
+	controlWSReadLimit = 1 << 20  // 1 MiB for control JSON frames
+	streamWSReadLimit  = 16 << 20 // 16 MiB for binary SSH stream frames
+)
+
 type Config struct {
 	ListenAddr      string
 	StatePath       string
 	DownloadDir     string
 	CertFingerprint string
+	CertPubKeyPin   string
 	PublicEndpoint  string
+	NoTLS           bool
 }
 
 type onlineNode struct {
@@ -57,6 +66,7 @@ func (n *onlineNode) toNodeInfo() proto.NodeInfo {
 		Arch:          n.record.Arch,
 		SSHPort:       n.record.SSHPort,
 		SSHReady:      n.sshReady,
+		SSHHostKeyPub: n.record.SSHHostKeyPub,
 		AppVersion:    n.record.AppVersion,
 		Mode:          n.record.Mode,
 		Online:        true,
@@ -89,16 +99,90 @@ type pendingStream struct {
 	errCh       chan string
 }
 
+type authRateLimiter struct {
+	mu       sync.Mutex
+	failures map[string][]time.Time
+	lastGC   time.Time
+}
+
+func newAuthRateLimiter() *authRateLimiter {
+	return &authRateLimiter{
+		failures: make(map[string][]time.Time),
+		lastGC:   time.Now(),
+	}
+}
+
+func (l *authRateLimiter) isLimited(ip string) bool {
+	if ip == "" {
+		return false
+	}
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Sub(l.lastGC) > 5*time.Minute {
+		for k, ts := range l.failures {
+			kept := ts[:0]
+			for _, t := range ts {
+				if t.After(cutoff) {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == 0 {
+				delete(l.failures, k)
+			} else {
+				l.failures[k] = kept
+			}
+		}
+		l.lastGC = now
+	}
+	ts := l.failures[ip]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		delete(l.failures, ip)
+		return false
+	}
+	l.failures[ip] = kept
+	return len(kept) >= 20
+}
+
+func (l *authRateLimiter) recordFailure(ip string) {
+	if ip == "" {
+		return
+	}
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ts := l.failures[ip]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	l.failures[ip] = append(kept, now)
+}
+
 type RelayServer struct {
 	cfg       Config
 	store     *StateStore
 	startedAt time.Time
 	upgrader  websocket.Upgrader
+	authLimit *authRateLimiter
 
 	mu            sync.RWMutex
-	onlineNodes   map[string]*onlineNode                  // nodeID -> onlineNode
+	onlineNodes   map[string]*onlineNode                     // nodeID -> onlineNode
 	controllers   map[string]map[*controlSubscriber]struct{} // namespaceID -> subscribers
-	pending       map[string]*pendingStream               // streamID -> pendingStream
+	pending       map[string]*pendingStream                  // streamID -> pendingStream
+	nsStreams     map[string]int                             // namespaceID -> active stream count
 	activeStreams atomic.Int32
 }
 
@@ -107,6 +191,7 @@ func NewRelayServer(cfg Config, st *StateStore) *RelayServer {
 		cfg:       cfg,
 		store:     st,
 		startedAt: time.Now(),
+		authLimit: newAuthRateLimiter(),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  32 * 1024,
 			WriteBufferSize: 32 * 1024,
@@ -115,6 +200,7 @@ func NewRelayServer(cfg Config, st *StateStore) *RelayServer {
 		onlineNodes: make(map[string]*onlineNode),
 		controllers: make(map[string]map[*controlSubscriber]struct{}),
 		pending:     make(map[string]*pendingStream),
+		nsStreams:   make(map[string]int),
 	}
 }
 
@@ -140,19 +226,46 @@ func bearerToken(r *http.Request) string {
 	if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 		return strings.TrimSpace(auth[7:])
 	}
-	return strings.TrimSpace(r.URL.Query().Get("token"))
+	return ""
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 func clientIP(r *http.Request) string {
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+	if isLoopbackRemote(r.RemoteAddr) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			if ip := strings.TrimSpace(parts[0]); ip != "" {
+				return ip
+			}
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err == nil {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func (s *RelayServer) checkAuthRateLimit(w http.ResponseWriter, r *http.Request) bool {
+	if s.authLimit != nil && s.authLimit.isLimited(clientIP(r)) {
+		writeError(w, http.StatusTooManyRequests, "认证失败次数过多，请稍后再试")
+		return false
+	}
+	return true
+}
+
+func (s *RelayServer) noteAuthFailure(r *http.Request) {
+	if s.authLimit != nil {
+		s.authLimit.recordFailure(clientIP(r))
+	}
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
@@ -174,8 +287,12 @@ func (s *RelayServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	ns, ok := s.store.AuthMaster(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Master Token 无效")
 		return
 	}
@@ -186,15 +303,19 @@ func (s *RelayServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 			online++
 		}
 	}
+	s.mu.RLock()
+	nsActive := s.nsStreams[ns.ID]
+	s.mu.RUnlock()
 	writeJSON(w, http.StatusOK, proto.ServerStatusResponse{
 		OK:              true,
 		Version:         proto.Version,
 		NamespaceID:     ns.ID,
 		OnlineNodes:     online,
 		TotalNodes:      len(nodes),
-		ActiveStreams:   int(s.activeStreams.Load()),
+		ActiveStreams:   nsActive,
 		UptimeSeconds:   int64(time.Since(s.startedAt).Seconds()),
 		CertFingerprint: s.cfg.CertFingerprint,
+		CertPubKeyPin:   s.cfg.CertPubKeyPin,
 	})
 }
 
@@ -203,8 +324,12 @@ func (s *RelayServer) handleNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	ns, ok := s.store.AuthMaster(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Master Token 无效")
 		return
 	}
@@ -212,8 +337,12 @@ func (s *RelayServer) handleNodes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleNodeByID(w http.ResponseWriter, r *http.Request) {
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	ns, ok := s.store.AuthMaster(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Master Token 无效")
 		return
 	}
@@ -245,8 +374,12 @@ func (s *RelayServer) handleCreateJoinToken(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	ns, ok := s.store.AuthMaster(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Master Token 无效")
 		return
 	}
@@ -276,12 +409,16 @@ func (s *RelayServer) handleCreateJoinToken(w http.ResponseWriter, r *http.Reque
 		MaxUses:         maxUses,
 		NamespaceID:     ns.ID,
 		CertFingerprint: s.cfg.CertFingerprint,
+		CertPubKeyPin:   s.cfg.CertPubKeyPin,
 	})
 }
 
 func (s *RelayServer) handleRegisterNode(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if !s.checkAuthRateLimit(w, r) {
 		return
 	}
 	var req proto.RegisterNodeRequest
@@ -291,6 +428,7 @@ func (s *RelayServer) handleRegisterNode(w http.ResponseWriter, r *http.Request)
 	}
 	rec, nodeToken, err := s.store.ConsumeJoinAndRegister(req)
 	if err != nil {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusForbidden, err.Error())
 		return
 	}
@@ -303,8 +441,12 @@ func (s *RelayServer) handleRegisterNode(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *RelayServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	rec, ok := s.store.AuthNode(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Node Token 无效或已被吊销")
 		return
 	}
@@ -312,6 +454,7 @@ func (s *RelayServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	ws.SetReadLimit(controlWSReadLimit)
 
 	node := &onlineNode{
 		record:        rec,
@@ -396,12 +539,15 @@ func (s *RelayServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 			if msg.AppVersion != "" {
 				node.record.AppVersion = msg.AppVersion
 			}
+			if msg.SSHHostKeyPub != "" {
+				node.record.SSHHostKeyPub = msg.SSHHostKeyPub
+			}
 			node.sshReady = msg.SSHReady
 			node.mu.Unlock()
 
 			s.store.UpdateNodeMeta(
 				rec.NodeID,
-				msg.Name, msg.Hostname, msg.OSFamily, msg.Arch, msg.Mode, msg.AppVersion, msg.SSHPort,
+				msg.Name, msg.Hostname, msg.OSFamily, msg.Arch, msg.Mode, msg.AppVersion, msg.SSHPort, msg.SSHHostKeyPub,
 			)
 			updated := node.toNodeInfo()
 			s.broadcastToNamespace(rec.NamespaceID, proto.ControlMsg{
@@ -411,6 +557,7 @@ func (s *RelayServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 
 		case proto.MsgHeartbeat, proto.MsgPing:
 			changed := false
+			hostKeyUpdated := false
 			node.mu.Lock()
 			if node.sshReady != msg.SSHReady {
 				node.sshReady = msg.SSHReady
@@ -420,8 +567,17 @@ func (s *RelayServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 				node.record.SSHPort = msg.SSHPort
 				changed = true
 			}
+			if msg.SSHHostKeyPub != "" && node.record.SSHHostKeyPub != msg.SSHHostKeyPub {
+				node.record.SSHHostKeyPub = msg.SSHHostKeyPub
+				changed = true
+				hostKeyUpdated = true
+			}
 			node.mu.Unlock()
-			s.store.TouchNodeSeen(rec.NodeID)
+			if hostKeyUpdated {
+				s.store.UpdateNodeMeta(rec.NodeID, "", "", "", "", "", "", 0, msg.SSHHostKeyPub)
+			} else {
+				s.store.TouchNodeSeen(rec.NodeID)
+			}
 			_ = node.sendJSON(proto.ControlMsg{Type: proto.MsgPong})
 			if changed {
 				updated := node.toNodeInfo()
@@ -450,8 +606,12 @@ func (s *RelayServer) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleControlWS(w http.ResponseWriter, r *http.Request) {
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	ns, ok := s.store.AuthMaster(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Master Token 无效")
 		return
 	}
@@ -459,6 +619,7 @@ func (s *RelayServer) handleControlWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	ws.SetReadLimit(controlWSReadLimit)
 	sub := &controlSubscriber{
 		namespaceID: ns.ID,
 		ws:          ws,
@@ -502,8 +663,12 @@ func (s *RelayServer) handleControlWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *RelayServer) handleDialWS(w http.ResponseWriter, r *http.Request) {
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	ns, ok := s.store.AuthMaster(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Master Token 无效")
 		return
 	}
@@ -517,6 +682,7 @@ func (s *RelayServer) handleDialWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	ws.SetReadLimit(streamWSReadLimit)
 	defer ws.Close()
 
 	sendDialErr := func(msg string) {
@@ -524,19 +690,28 @@ func (s *RelayServer) handleDialWS(w http.ResponseWriter, r *http.Request) {
 		_ = ws.WriteJSON(proto.DialHandshake{OK: false, Error: msg})
 	}
 
-	if ns.MaxStreams > 0 && int(s.activeStreams.Load()) >= ns.MaxStreams {
+	s.mu.Lock()
+	if ns.MaxStreams > 0 && s.nsStreams[ns.ID] >= ns.MaxStreams {
+		s.mu.Unlock()
 		sendDialErr(fmt.Sprintf("已达到空间最大并发连接数限制（%d）", ns.MaxStreams))
 		return
 	}
-
-	s.mu.RLock()
 	node := s.onlineNodes[nodeID]
-	s.mu.RUnlock()
-	if node == nil || node.record.NamespaceID != ns.ID {
+	var nodeNS string
+	var nodeSSHPort int
+	if node != nil {
+		node.mu.Lock()
+		nodeNS = node.record.NamespaceID
+		nodeSSHPort = node.record.SSHPort
+		node.mu.Unlock()
+	}
+	if node == nil || nodeNS != ns.ID {
+		s.mu.Unlock()
 		sendDialErr("目标被控机当前不在线或不属于当前空间")
 		return
 	}
-
+	s.nsStreams[ns.ID]++
+	s.activeStreams.Add(1)
 	streamID := proto.RandomToken("stm_", 16)
 	ps := &pendingStream{
 		streamID:    streamID,
@@ -546,10 +721,21 @@ func (s *RelayServer) handleDialWS(w http.ResponseWriter, r *http.Request) {
 		nodeReady:   make(chan *websocket.Conn, 1),
 		errCh:       make(chan string, 1),
 	}
-
-	s.mu.Lock()
 	s.pending[streamID] = ps
 	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		if s.nsStreams[ns.ID] > 0 {
+			s.nsStreams[ns.ID]--
+		}
+		if s.nsStreams[ns.ID] == 0 {
+			delete(s.nsStreams, ns.ID)
+		}
+		s.mu.Unlock()
+		s.activeStreams.Add(-1)
+	}()
+
 	cleanupPending := func() {
 		s.mu.Lock()
 		delete(s.pending, streamID)
@@ -559,7 +745,7 @@ func (s *RelayServer) handleDialWS(w http.ResponseWriter, r *http.Request) {
 	if err := node.sendJSON(proto.ControlMsg{
 		Type:       proto.MsgOpenStream,
 		StreamID:   streamID,
-		TargetPort: node.record.SSHPort,
+		TargetPort: nodeSSHPort,
 	}); err != nil {
 		cleanupPending()
 		sendDialErr("向被控机发送建连指令失败: " + err.Error())
@@ -591,19 +777,19 @@ func (s *RelayServer) handleDialWS(w http.ResponseWriter, r *http.Request) {
 	_ = ws.SetWriteDeadline(time.Time{})
 	_ = nodeWS.SetWriteDeadline(time.Time{})
 
-	s.activeStreams.Add(1)
 	node.activeStreams.Add(1)
-	defer func() {
-		s.activeStreams.Add(-1)
-		node.activeStreams.Add(-1)
-	}()
+	defer node.activeStreams.Add(-1)
 
 	bridgeWebSockets(ws, nodeWS)
 }
 
 func (s *RelayServer) handleStreamWS(w http.ResponseWriter, r *http.Request) {
+	if !s.checkAuthRateLimit(w, r) {
+		return
+	}
 	rec, ok := s.store.AuthNode(bearerToken(r))
 	if !ok {
+		s.noteAuthFailure(r)
 		writeError(w, http.StatusUnauthorized, "Node Token 无效")
 		return
 	}
@@ -625,6 +811,7 @@ func (s *RelayServer) handleStreamWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	ws.SetReadLimit(streamWSReadLimit)
 
 	select {
 	case ps.nodeReady <- ws:
@@ -684,9 +871,10 @@ func (s *RelayServer) snapshotNodes(namespaceID string) []proto.NodeInfo {
 			Hostname:     rec.Hostname,
 			OSFamily:     rec.OSFamily,
 			Arch:         rec.Arch,
-			SSHPort:      rec.SSHPort,
-			SSHReady:     false,
-			AppVersion:   rec.AppVersion,
+			SSHPort:       rec.SSHPort,
+			SSHReady:      false,
+			SSHHostKeyPub: rec.SSHHostKeyPub,
+			AppVersion:    rec.AppVersion,
 			Mode:         rec.Mode,
 			Online:       false,
 			LastSeenUnix: rec.LastSeenUnix,
@@ -738,31 +926,80 @@ func (s *RelayServer) handleDownload(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, full)
 }
 
-func (s *RelayServer) handleInstallScript(w http.ResponseWriter, r *http.Request) {
-	scheme := "https"
-	if r.TLS == nil && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "http") {
-		scheme = "http"
+func isSafeHTTPHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
 	}
-	baseURL := fmt.Sprintf("%s://%s", scheme, r.Host)
-	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
-	_, _ = io.WriteString(w, renderInstallNodeScript(baseURL))
+	for i := 0; i < len(host); i++ {
+		c := host[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == ':' || c == '[' || c == ']' {
+			continue
+		}
+		return false
+	}
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		return h != "" && p != ""
+	}
+	return !strings.Contains(host, ":")
 }
 
-func renderInstallNodeScript(baseURL string) string {
+func fileSHA256Hex(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func (s *RelayServer) handleInstallScript(w http.ResponseWriter, r *http.Request) {
+	baseURL := strings.TrimRight(strings.TrimSpace(s.cfg.PublicEndpoint), "/")
+	if baseURL == "" {
+		host := strings.TrimSpace(r.Host)
+		if !isSafeHTTPHost(host) {
+			writeError(w, http.StatusBadRequest, "无效的 Host 请求头")
+			return
+		}
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		} else if isLoopbackRemote(r.RemoteAddr) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		baseURL = fmt.Sprintf("%s://%s", scheme, host)
+	}
+	var shaAmd64, shaArm64 string
+	if s.cfg.DownloadDir != "" {
+		shaAmd64 = fileSHA256Hex(filepath.Join(s.cfg.DownloadDir, "sp-node-linux-amd64.gz"))
+		shaArm64 = fileSHA256Hex(filepath.Join(s.cfg.DownloadDir, "sp-node-linux-arm64.gz"))
+	}
+	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
+	_, _ = io.WriteString(w, renderInstallNodeScript(baseURL, s.cfg.CertPubKeyPin, shaAmd64, shaArm64))
+}
+
+func renderInstallNodeScript(baseURL, pinnedPubKey, shaAmd64, shaArm64 string) string {
 	return fmt.Sprintf(`#!/usr/bin/env sh
 set -eu
 
 BASE_URL=%q
+PINNED_PUBKEY=%q
+EXPECTED_SHA256_AMD64=%q
+EXPECTED_SHA256_ARM64=%q
 JOIN_BUNDLE=""
 NODE_NAME=""
 SSH_PORT="22"
-INSECURE_CURL="-k"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --join) JOIN_BUNDLE="$2"; shift 2 ;;
     --name) NODE_NAME="$2"; shift 2 ;;
     --ssh-port) SSH_PORT="$2"; shift 2 ;;
+    --pinned-pubkey) PINNED_PUBKEY="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
@@ -775,8 +1012,8 @@ fi
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
-  x86_64|amd64) ARCH="amd64" ;;
-  aarch64|arm64) ARCH="arm64" ;;
+  x86_64|amd64) ARCH="amd64"; EXPECTED_SHA256="$EXPECTED_SHA256_AMD64" ;;
+  aarch64|arm64) ARCH="arm64"; EXPECTED_SHA256="$EXPECTED_SHA256_ARM64" ;;
   *) echo "不支持的 CPU 架构: $ARCH_RAW" >&2; exit 1 ;;
 esac
 
@@ -791,14 +1028,37 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 BIN_URL="${BASE_URL}/dl/sp-node-linux-${ARCH}.gz"
-TMP_GZ="/tmp/sp-node-$$.gz"
-TMP_BIN="/tmp/sp-node-$$"
+umask 077
+TMP_DIR="$(mktemp -d /tmp/sp-node-install.XXXXXX)"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP_GZ="${TMP_DIR}/sp-node.gz"
+TMP_BIN="${TMP_DIR}/sp-node"
 
 echo "==> 正在从 Relay 下载 sp-node (linux/${ARCH})..."
-curl -fsSL ${INSECURE_CURL} "${BIN_URL}" -o "${TMP_GZ}"
+if [ -n "$PINNED_PUBKEY" ]; then
+  curl -fsSLk --pinnedpubkey "${PINNED_PUBKEY}" "${BIN_URL}" -o "${TMP_GZ}"
+else
+  curl -fsSL "${BIN_URL}" -o "${TMP_GZ}"
+fi
+
+if [ -n "$EXPECTED_SHA256" ]; then
+  ACTUAL_SHA256=""
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL_SHA256="$(sha256sum "${TMP_GZ}" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL_SHA256="$(shasum -a 256 "${TMP_GZ}" | awk '{print $1}')"
+  elif command -v openssl >/dev/null 2>&1; then
+    ACTUAL_SHA256="$(openssl dgst -sha256 "${TMP_GZ}" | awk '{print $NF}')"
+  fi
+  if [ -z "$ACTUAL_SHA256" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+    echo "ERROR: sp-node 安装包 SHA-256 完整性校验失败（期望 ${EXPECTED_SHA256}，实际 ${ACTUAL_SHA256}）" >&2
+    exit 1
+  fi
+  echo "==> 安装包 SHA-256 校验通过。"
+fi
+
 gzip -dc "${TMP_GZ}" > "${TMP_BIN}"
-rm -f "${TMP_GZ}"
-chmod +x "${TMP_BIN}"
+chmod 0755 "${TMP_BIN}"
 ${SUDO} mv "${TMP_BIN}" /usr/local/bin/sp-node
 
 echo "==> 正在注册被控节点..."
@@ -810,7 +1070,12 @@ fi
 
 if command -v systemctl >/dev/null 2>&1; then
   echo "==> 正在安装并启动 systemd 服务 sp-node..."
-  ${SUDO} sh -c 'cat > /etc/systemd/system/sp-node.service <<EOF
+  SERVICE_USER_LINE=""
+  if id -u sp-node >/dev/null 2>&1 || ${SUDO} useradd --system --no-create-home --shell /usr/sbin/nologin sp-node 2>/dev/null || ${SUDO} adduser --system --no-create-home --disabled-login sp-node 2>/dev/null; then
+    ${SUDO} chown -R sp-node:sp-node /etc/sp-node 2>/dev/null || ${SUDO} chown -R sp-node /etc/sp-node 2>/dev/null || true
+    SERVICE_USER_LINE="User=sp-node"
+  fi
+  ${SUDO} sh -c "cat > /etc/systemd/system/sp-node.service <<EOF
 [Unit]
 Description=SSHPanel Relay Node Agent
 After=network-online.target sshd.service ssh.service
@@ -818,21 +1083,25 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+${SERVICE_USER_LINE}
 ExecStart=/usr/local/bin/sp-node run --config /etc/sp-node/config.json
 Restart=always
 RestartSec=3
 LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/etc/sp-node
 
 [Install]
 WantedBy=multi-user.target
-EOF'
+EOF"
   ${SUDO} systemctl daemon-reload
   ${SUDO} systemctl enable --now sp-node
   echo "==> sp-node 已启动并设为开机自启！"
 else
   echo "==> 未检测到 systemd，请手动后台运行：/usr/local/bin/sp-node run --config /etc/sp-node/config.json"
 fi
-`, baseURL)
+`, baseURL, pinnedPubKey, shaAmd64, shaArm64)
 }
 
 var ErrServerClosed = errors.New("relay server closed")

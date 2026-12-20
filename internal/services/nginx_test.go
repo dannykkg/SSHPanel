@@ -171,3 +171,34 @@ func TestNginxMalformedFallsBackToRaw(t *testing.T) {
 		t.Fatalf("expected FallbackRaw=true on unclosed braces")
 	}
 }
+
+func TestNginxLuaBlockAndURLFragmentAndEmptyNodes(t *testing.T) {
+	src := `server {
+    listen 80;
+    server_name lua.example.com;
+    return 302 https://example.com/app#section; # trailing note
+    location /lua {
+        content_by_lua_block {
+            local x = { a = 1, b = "hello; # not comment" }
+            ngx.say(x.b)
+        }
+    }
+}
+`
+	doc := ParseNginxSource("/etc/nginx/conf.d/lua.conf", src)
+	if doc.FallbackRaw {
+		t.Fatalf("unexpected FallbackRaw: %s", doc.FallbackReason)
+	}
+	compiled := CompileNginxDoc(doc)
+	if !strings.Contains(compiled, "https://example.com/app#section;") {
+		t.Fatalf("URL # fragment was truncated:\n%s", compiled)
+	}
+	if !strings.Contains(compiled, `local x = { a = 1, b = "hello; # not comment" }`) || !strings.Contains(compiled, `ngx.say(x.b)`) {
+		t.Fatalf("lua block body was mangled:\n%s", compiled)
+	}
+	// Deleting all top-level nodes must compile to empty string, not fallback to stale Raw
+	emptyDoc := NginxDoc{Path: "/etc/nginx/conf.d/empty.conf", Raw: "server { listen 80; }", Nodes: []NginxNode{}}
+	if out := CompileNginxDoc(emptyDoc); out != "" {
+		t.Fatalf("expected empty compiled output for empty Nodes, got %q", out)
+	}
+}

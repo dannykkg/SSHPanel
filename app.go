@@ -40,6 +40,30 @@ type GitCredSecretInput struct {
 	Token         string `json:"token,omitempty"`
 }
 
+type StreamBufferSnapshot struct {
+	Lines  []string `json:"lines"`
+	Done   bool     `json:"done"`
+	ErrMsg string   `json:"errMsg,omitempty"`
+}
+
+type TerminalBufferSnapshot struct {
+	Chunks []string `json:"chunks"`
+	Exited bool     `json:"exited"`
+}
+
+type streamEventBuf struct {
+	subscribed bool
+	lines      []string
+	done       bool
+	errMsg     string
+}
+
+type termEventBuf struct {
+	subscribed bool
+	chunks     []string
+	exited     bool
+}
+
 type App struct {
 	ctx              context.Context
 	store            *store.Store
@@ -56,6 +80,13 @@ type App struct {
 	skipConfirmUntil map[string]time.Time
 	transfersMu      sync.Mutex
 	transfers        map[string]context.CancelFunc
+	eventBufMu         sync.Mutex
+	streamBufs         map[string]*streamEventBuf
+	termBufs           map[string]*termEventBuf
+	onTerminalEmit     func(id, b64 string)
+	onTerminalExitEmit func(id string)
+	onStreamEmit       func(id string, lines []string)
+	onStreamDoneEmit   func(id, errMsg string)
 }
 
 func NewApp() *App {
@@ -428,10 +459,16 @@ func (a *App) ListGroups() []store.ServiceGroup {
 }
 
 func (a *App) SaveGroup(g store.ServiceGroup) (store.ServiceGroup, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.ServiceGroup{}, err
+	}
 	return a.store.SaveGroup(g)
 }
 
 func (a *App) DeleteGroup(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
 	return a.store.DeleteGroup(id)
 }
 
@@ -440,10 +477,16 @@ func (a *App) ListWorkbench() []store.WorkbenchItem {
 }
 
 func (a *App) SaveWorkbenchItem(item store.WorkbenchItem) (store.WorkbenchItem, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.WorkbenchItem{}, err
+	}
 	return a.store.SaveWorkbenchItem(item)
 }
 
 func (a *App) RemoveWorkbenchItem(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
 	return a.store.RemoveWorkbenchItem(id)
 }
 
@@ -568,10 +611,13 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 			mapped = "down"
 		}
 		cfg := ""
+		projName := ""
 		if strings.HasSuffix(item.Target, ".yml") || strings.HasSuffix(item.Target, ".yaml") {
 			cfg = item.Target
+		} else {
+			projName = item.Target
 		}
-		out, err := services.RunComposeAction(ctx, a.pool, item.HostID, item.Workdir, cfg, mapped)
+		out, err := services.RunComposeActionWithProject(ctx, a.pool, item.HostID, item.Workdir, cfg, projName, mapped)
 		if err == nil && mapped == "down" {
 			a.markSkipConfirm(item.ID)
 		}
@@ -601,9 +647,17 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		case "stop":
 			cmd = item.CustomCmds.StopCmd
 		case "restart":
-			cmd = item.CustomCmds.RestartCmd
+			cmd = strings.TrimSpace(item.CustomCmds.RestartCmd)
 			if cmd == "" {
-				cmd = item.CustomCmds.StopCmd + "; " + item.CustomCmds.StartCmd
+				stopC := strings.TrimSpace(item.CustomCmds.StopCmd)
+				startC := strings.TrimSpace(item.CustomCmds.StartCmd)
+				if stopC != "" && startC != "" {
+					cmd = stopC + "; " + startC
+				} else if startC != "" {
+					cmd = startC
+				} else {
+					cmd = stopC
+				}
 			}
 		case "log":
 			if item.CustomCmds.LogPath == "" {
@@ -783,6 +837,7 @@ func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 
 	for idx, localPath := range files {
 		lastName = filepath.Base(localPath)
+		emittedTerminal := false
 		err := a.pool.UploadFile(txCtx, hostID, taskID, localPath, remoteDir, func(p sshpool.TransferProgress) {
 			p.FileIndex = idx + 1
 			p.FileTotal = totalFiles
@@ -790,11 +845,13 @@ func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 				p.Done = false
 				p.Err = ""
 				p.Canceled = false
+			} else if p.Done {
+				emittedTerminal = true
 			}
 			wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
 		})
 		if err != nil {
-			if totalFiles > 1 {
+			if totalFiles > 1 || !emittedTerminal {
 				tp := sshpool.TransferProgress{
 					TaskID:    taskID,
 					Filename:  lastName,
@@ -857,9 +914,27 @@ func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
 		Done:      false,
 	})
 
+	emittedTerminal := false
 	if err := a.pool.DownloadFile(txCtx, hostID, taskID, remotePath, localPath, func(p sshpool.TransferProgress) {
+		if p.Done {
+			emittedTerminal = true
+		}
 		wailsRuntime.EventsEmit(a.ctx, "sftp:progress", p)
 	}); err != nil {
+		if !emittedTerminal {
+			tp := sshpool.TransferProgress{
+				TaskID:    taskID,
+				Filename:  baseName,
+				Direction: "download",
+				Done:      true,
+			}
+			if errors.Is(err, context.Canceled) {
+				tp.Canceled = true
+			} else {
+				tp.Err = err.Error()
+			}
+			wailsRuntime.EventsEmit(a.ctx, "sftp:progress", tp)
+		}
 		if errors.Is(err, context.Canceled) {
 			return "", errors.New("TRANSFER_CANCELED")
 		}
@@ -1044,6 +1119,10 @@ func (a *App) TestNginx(hostID string) services.NginxSaveResult {
 	return services.NginxSaveResult{OK: ok, Output: out}
 }
 
+func (a *App) ParseNginxSource(filePath, content string) services.NginxDoc {
+	return services.ParseNginxSource(filePath, content)
+}
+
 func (a *App) SaveAndReloadNginx(hostID string, doc services.NginxDoc, doReload bool) (services.NginxSaveResult, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
 	defer cancel()
@@ -1055,10 +1134,16 @@ func (a *App) ListGitRepos(hostID string) []store.GitRepoBinding {
 }
 
 func (a *App) BindGitRepo(binding store.GitRepoBinding) (store.GitRepoBinding, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.GitRepoBinding{}, err
+	}
 	return a.store.SaveGitRepo(binding)
 }
 
 func (a *App) DeleteGitRepo(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
 	return a.store.DeleteGitRepo(id)
 }
 
@@ -1102,38 +1187,97 @@ func (a *App) ScanDirScripts(hostID, dir string) (services.DirScanResult, error)
 
 // --- PTY Terminal ---
 
+func (a *App) emitTerminalOutput(id string, b64 string) {
+	if a.onTerminalEmit != nil {
+		a.onTerminalEmit(id, b64)
+		return
+	}
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "terminal:output:"+id, b64)
+	}
+}
+
+func (a *App) emitTerminalExit(id string) {
+	if a.onTerminalExitEmit != nil {
+		a.onTerminalExitEmit(id)
+		return
+	}
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "terminal:exit:"+id, true)
+	}
+}
+
+func (a *App) registerTerminalBuffer(id string, buf *termEventBuf) {
+	a.eventBufMu.Lock()
+	if a.termBufs == nil {
+		a.termBufs = make(map[string]*termEventBuf)
+	}
+	a.termBufs[id] = buf
+	a.eventBufMu.Unlock()
+	time.AfterFunc(30*time.Second, func() {
+		a.eventBufMu.Lock()
+		if cur, ok := a.termBufs[id]; ok && cur == buf && !cur.subscribed {
+			cur.subscribed = true
+			cur.chunks = nil
+			delete(a.termBufs, id)
+		}
+		a.eventBufMu.Unlock()
+	})
+}
+
+func (a *App) AttachTerminal(sessionID string) TerminalBufferSnapshot {
+	a.eventBufMu.Lock()
+	buf, ok := a.termBufs[sessionID]
+	if !ok {
+		a.eventBufMu.Unlock()
+		return TerminalBufferSnapshot{Chunks: []string{}}
+	}
+	snap := TerminalBufferSnapshot{
+		Chunks: append([]string(nil), buf.chunks...),
+		Exited: buf.exited,
+	}
+	buf.subscribed = true
+	buf.chunks = nil
+	delete(a.termBufs, sessionID)
+	a.eventBufMu.Unlock()
+	return snap
+}
+
 func (a *App) OpenTerminal(hostID, cwd string, cols, rows int) (string, error) {
-	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
-	defer cancel()
-	return a.pool.OpenTerminal(ctx, hostID, cwd, cols, rows,
-		func(id string, chunk []byte) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "terminal:output:"+id, base64.StdEncoding.EncodeToString(chunk))
-			}
-		},
-		func(id string) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "terminal:exit:"+id, true)
-			}
-		},
-	)
+	return a.OpenTerminalWithCmd(hostID, cwd, "", cols, rows)
 }
 
 func (a *App) OpenTerminalWithCmd(hostID, cwd, initCmd string, cols, rows int) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
-	return a.pool.OpenTerminalWithCmd(ctx, hostID, cwd, initCmd, cols, rows,
+	buf := &termEventBuf{}
+	id, err := a.pool.OpenTerminalWithCmd(ctx, hostID, cwd, initCmd, cols, rows,
 		func(id string, chunk []byte) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "terminal:output:"+id, base64.StdEncoding.EncodeToString(chunk))
+			b64 := base64.StdEncoding.EncodeToString(chunk)
+			a.eventBufMu.Lock()
+			if !buf.subscribed {
+				buf.chunks = append(buf.chunks, b64)
+				a.eventBufMu.Unlock()
+				return
 			}
+			a.eventBufMu.Unlock()
+			a.emitTerminalOutput(id, b64)
 		},
 		func(id string) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "terminal:exit:"+id, true)
+			a.eventBufMu.Lock()
+			if !buf.subscribed {
+				buf.exited = true
+				a.eventBufMu.Unlock()
+				return
 			}
+			a.eventBufMu.Unlock()
+			a.emitTerminalExit(id)
 		},
 	)
+	if err == nil && id != "" {
+		a.registerTerminalBuffer(id, buf)
+	}
+	return id, err
 }
 
 func (a *App) WriteTerminal(sessionID, dataBase64 string) error {
@@ -1149,6 +1293,13 @@ func (a *App) ResizeTerminal(sessionID string, cols, rows int) error {
 }
 
 func (a *App) CloseTerminal(sessionID string) {
+	a.eventBufMu.Lock()
+	if buf, ok := a.termBufs[sessionID]; ok {
+		buf.subscribed = true
+		buf.chunks = nil
+		delete(a.termBufs, sessionID)
+	}
+	a.eventBufMu.Unlock()
 	a.pool.CloseTerminal(sessionID)
 }
 
@@ -1260,23 +1411,102 @@ func (a *App) ListLocalForwards(hostID string) []sshpool.TunnelInfo {
 	return a.pool.ListLocalForwards(hostID)
 }
 
+func (a *App) AttachStream(streamID string) StreamBufferSnapshot {
+	a.eventBufMu.Lock()
+	buf, ok := a.streamBufs[streamID]
+	if !ok {
+		a.eventBufMu.Unlock()
+		return StreamBufferSnapshot{Lines: []string{}}
+	}
+	snap := StreamBufferSnapshot{
+		Lines:  append([]string(nil), buf.lines...),
+		Done:   buf.done,
+		ErrMsg: buf.errMsg,
+	}
+	buf.subscribed = true
+	buf.lines = nil
+	delete(a.streamBufs, streamID)
+	a.eventBufMu.Unlock()
+	return snap
+}
+
+func (a *App) emitStreamLines(streamID string, lines []string) {
+	if a.onStreamEmit != nil {
+		a.onStreamEmit(streamID, lines)
+		return
+	}
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "stream:log:"+streamID, lines)
+	}
+}
+
+func (a *App) emitStreamDone(streamID string, errMsg string) {
+	if a.onStreamDoneEmit != nil {
+		a.onStreamDoneEmit(streamID, errMsg)
+		return
+	}
+	if a.ctx != nil {
+		wailsRuntime.EventsEmit(a.ctx, "stream:done:"+streamID, errMsg)
+	}
+}
+
 func (a *App) startStreamInternal(hostID, cmd string, useSudo bool) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
 	defer cancel()
-	return a.pool.StartStream(ctx, hostID, cmd, useSudo,
+	buf := &streamEventBuf{}
+	id, err := a.pool.StartStream(ctx, hostID, cmd, useSudo,
 		func(streamID string, lines []string) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "stream:log:"+streamID, lines)
+			a.eventBufMu.Lock()
+			if !buf.subscribed {
+				buf.lines = append(buf.lines, lines...)
+				if len(buf.lines) > 2500 {
+					buf.lines = buf.lines[len(buf.lines)-2500:]
+				}
+				a.eventBufMu.Unlock()
+				return
 			}
+			a.eventBufMu.Unlock()
+			a.emitStreamLines(streamID, lines)
 		},
 		func(streamID string, errMsg string) {
-			if a.ctx != nil {
-				wailsRuntime.EventsEmit(a.ctx, "stream:done:"+streamID, errMsg)
+			a.eventBufMu.Lock()
+			if !buf.subscribed {
+				buf.done = true
+				buf.errMsg = errMsg
+				a.eventBufMu.Unlock()
+				return
 			}
+			a.eventBufMu.Unlock()
+			a.emitStreamDone(streamID, errMsg)
 		},
 	)
+	if err == nil && id != "" {
+		a.eventBufMu.Lock()
+		if a.streamBufs == nil {
+			a.streamBufs = make(map[string]*streamEventBuf)
+		}
+		a.streamBufs[id] = buf
+		a.eventBufMu.Unlock()
+		time.AfterFunc(30*time.Second, func() {
+			a.eventBufMu.Lock()
+			if cur, ok := a.streamBufs[id]; ok && cur == buf && !cur.subscribed {
+				cur.subscribed = true
+				cur.lines = nil
+				delete(a.streamBufs, id)
+			}
+			a.eventBufMu.Unlock()
+		})
+	}
+	return id, err
 }
 
 func (a *App) StopStream(streamID string) {
+	a.eventBufMu.Lock()
+	if buf, ok := a.streamBufs[streamID]; ok {
+		buf.subscribed = true
+		buf.lines = nil
+		delete(a.streamBufs, streamID)
+	}
+	a.eventBufMu.Unlock()
 	a.pool.StopStream(streamID)
 }

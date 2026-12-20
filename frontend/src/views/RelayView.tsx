@@ -164,6 +164,9 @@ export const RelayView: React.FC<Props> = ({
   const [nodeBusy, setNodeBusy] = useState(false);
   const [remoteBusyId, setRemoteBusyId] = useState('');
 
+  const localNodeSyncKey = localNode
+    ? `${localNode.config.nodeId}|${localNode.config.relayEndpoint}|${localNode.config.nodeName}|${localNode.config.localSshPort}|${localNode.config.autoStart}|${localNode.config.bypassTun}`
+    : '';
   useEffect(() => {
     if (localNode) {
       setLocalName(localNode.config.nodeName || '');
@@ -175,7 +178,7 @@ export const RelayView: React.FC<Props> = ({
         .then(setSshGuide)
         .catch(() => {});
     }
-  }, [localNode]);
+  }, [localNodeSyncKey]);
 
   const localPaired = Boolean(localNode?.config.nodeToken && localNode?.config.relayEndpoint);
   const localEndpointNorm = normEndpoint(localNode?.config.relayEndpoint);
@@ -305,7 +308,13 @@ export const RelayView: React.FC<Props> = ({
     setRpTesting(true);
     setRpBanner(null);
     try {
-      const st = await api.testRelayConnection(rpEndpoint.trim(), rpFp.trim(), rpToken.trim(), rpBypassTun);
+      const st = await api.testRelayConnectionByID(
+        editRelay?.id || '',
+        rpEndpoint.trim(),
+        rpFp.trim(),
+        rpToken.trim(),
+        rpBypassTun,
+      );
       if (!rpFp.trim() && st.certFingerprint) {
         setRpFp(st.certFingerprint);
       }

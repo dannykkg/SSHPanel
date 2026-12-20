@@ -92,15 +92,19 @@ type DDLColumnSpec struct {
 	PrimaryKey    bool    `json:"primaryKey"`
 	AutoIncrement bool    `json:"autoIncrement"`
 	Default       *string `json:"default"`
+	DropDefault   bool    `json:"dropDefault,omitempty"`
 	Comment       string  `json:"comment"`
 	Drop          bool    `json:"drop,omitempty"`
+	Unchanged     bool    `json:"unchanged,omitempty"`
 }
 
 type DDLIndexSpec struct {
-	Name    string   `json:"name"`
-	Unique  bool     `json:"unique"`
-	Columns []string `json:"columns"`
-	Drop    bool     `json:"drop,omitempty"`
+	OriginalName string   `json:"originalName,omitempty"`
+	Name         string   `json:"name"`
+	Unique       bool     `json:"unique"`
+	Columns      []string `json:"columns"`
+	Drop         bool     `json:"drop,omitempty"`
+	Unchanged    bool     `json:"unchanged,omitempty"`
 }
 
 type DDLTableSpec struct {

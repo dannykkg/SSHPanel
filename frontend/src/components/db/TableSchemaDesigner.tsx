@@ -109,20 +109,53 @@ export const TableSchemaDesigner: React.FC<Props> = ({
     if (!existing) return [];
     return existing.indexes
       .filter((i) => !i.primary)
-      .map((i) => ({ name: i.name, unique: i.unique, columns: i.columns }));
+      .map((i) => ({ originalName: i.name, name: i.name, unique: i.unique, columns: [...i.columns] }));
   });
+  const [indexColsDraft, setIndexColsDraft] = useState<Record<number, string>>({});
   const [previewSQL, setPreviewSQL] = useState('');
   const [previewErr, setPreviewErr] = useState('');
   const [running, setRunning] = useState(false);
 
-  const buildSpec = (): DDLTableSpec => ({
-    database: dbName,
-    schema: schemaName || 'public',
-    table: tableName.trim(),
-    comment,
-    columns,
-    indexes,
-  });
+  const buildSpec = (): DDLTableSpec => {
+    const diffColumns = columns.map((c) => {
+      if (!isAlter || !existing || !c.originalName || c.drop) {
+        return { ...c, unchanged: false, dropDefault: false };
+      }
+      const orig = existing.columns.find((o) => o.name === c.originalName);
+      if (!orig) return { ...c, unchanged: false, dropDefault: false };
+      const sameDefault = (c.default ?? null) === (orig.default ?? null);
+      const unchanged =
+        c.name === orig.name &&
+        c.type === orig.type &&
+        c.nullable === orig.nullable &&
+        sameDefault &&
+        (c.comment || '') === (orig.comment || '');
+      const dropDefault = orig.default != null && c.default == null;
+      return { ...c, unchanged, dropDefault };
+    });
+
+    const diffIndexes = indexes.map((ix) => {
+      if (!isAlter || !existing || !ix.originalName || ix.drop) {
+        return { ...ix, unchanged: false };
+      }
+      const orig = existing.indexes.find((o) => !o.primary && o.name === ix.originalName);
+      if (!orig) return { ...ix, unchanged: false };
+      const unchanged =
+        ix.name === orig.name &&
+        ix.unique === orig.unique &&
+        ix.columns.join('\u0000') === orig.columns.join('\u0000');
+      return { ...ix, unchanged };
+    });
+
+    return {
+      database: dbName,
+      schema: schemaName || 'public',
+      table: tableName.trim(),
+      comment,
+      columns: diffColumns,
+      indexes: diffIndexes,
+    };
+  };
 
   useEffect(() => {
     let active = true;
@@ -408,22 +441,32 @@ export const TableSchemaDesigner: React.FC<Props> = ({
                     <input
                       className="field mono flex-1 min-w-[160px]"
                       style={{ height: 28, fontSize: 12 }}
-                      value={idxItem.columns.join(', ')}
+                      value={indexColsDraft[i] ?? idxItem.columns.join(', ')}
                       disabled={idxItem.drop}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setIndexColsDraft((d) => ({ ...d, [i]: raw }));
                         setIndexes((p) =>
                           p.map((x, k) =>
                             k === i
                               ? {
                                   ...x,
-                                  columns: e.target.value
+                                  columns: raw
                                     .split(',')
                                     .map((s) => s.trim())
                                     .filter(Boolean),
                                 }
                               : x,
                           ),
-                        )
+                        );
+                      }}
+                      onBlur={() =>
+                        setIndexColsDraft((d) => {
+                          if (!(i in d)) return d;
+                          const next = { ...d };
+                          delete next[i];
+                          return next;
+                        })
                       }
                       placeholder="字段名，多列用逗号分隔"
                     />
@@ -441,13 +484,14 @@ export const TableSchemaDesigner: React.FC<Props> = ({
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm btn-icon text-[var(--err)]"
-                      onClick={() =>
+                      onClick={() => {
+                        setIndexColsDraft({});
                         setIndexes((p) =>
-                          isAlter && existing?.indexes.some((ex) => ex.name === idxItem.name)
+                          isAlter && idxItem.originalName
                             ? p.map((x, k) => (k === i ? { ...x, drop: !x.drop } : x))
                             : p.filter((_, k) => k !== i),
-                        )
-                      }
+                        );
+                      }}
                     >
                       <Icon name={idxItem.drop ? 'undo' : 'trash'} className="w-3.5 h-3.5" />
                     </button>

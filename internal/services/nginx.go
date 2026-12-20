@@ -2,7 +2,7 @@ package services
 
 import (
 	"context"
-	"crypto/sha1"
+	"crypto/rand"
 	"encoding/hex"
 	"fmt"
 	"path"
@@ -42,6 +42,7 @@ type NginxNode struct {
 	Key             string      `json:"key,omitempty"`
 	Args            string      `json:"args,omitempty"`
 	Value           string      `json:"value,omitempty"`
+	RawBody         string      `json:"rawBody,omitempty"`
 	Title           string      `json:"title,omitempty"`
 	Enabled         bool        `json:"enabled"`
 	TrailingComment string      `json:"trailingComment,omitempty"`
@@ -142,8 +143,11 @@ func ParseNginxSource(filePath, src string) NginxDoc {
 }
 
 func CompileNginxDoc(doc NginxDoc) string {
-	if doc.FallbackRaw || len(doc.Nodes) == 0 {
+	if doc.FallbackRaw {
 		return doc.Raw
+	}
+	if len(doc.Nodes) == 0 {
+		return ""
 	}
 	var out []string
 	for _, n := range doc.Nodes {
@@ -189,7 +193,7 @@ func compileNode(n NginxNode, indent int, forceDisabled bool) string {
 		} else {
 			stmt = n.Key + " " + val + ";"
 		}
-		if n.TrailingComment != "" && !disabled {
+		if n.TrailingComment != "" {
 			stmt += " " + n.TrailingComment
 		}
 		lines := strings.Split(stmt, "\n")
@@ -208,6 +212,23 @@ func compileNode(n NginxNode, indent int, forceDisabled bool) string {
 			header += " " + strings.TrimSpace(n.Args)
 		}
 		var sb strings.Builder
+		if n.RawBody != "" {
+			if disabled {
+				sb.WriteString(pad + "# " + header + " {")
+				for _, line := range strings.Split(n.RawBody, "\n") {
+					if strings.TrimSpace(line) == "" {
+						sb.WriteString("\n" + pad + "#")
+					} else {
+						sb.WriteString("\n" + pad + "# " + strings.TrimPrefix(line, pad))
+					}
+				}
+				sb.WriteString("\n" + pad + "# }")
+				return sb.String()
+			}
+			sb.WriteString(pad + header + " {" + n.RawBody + "}")
+			return sb.String()
+		}
+
 		if disabled {
 			sb.WriteString(pad + "# " + header + " {\n")
 			for _, child := range n.Children {
@@ -269,6 +290,20 @@ func parseNodeList(src string, counter *idCounter) []NginxNode {
 			header := strings.TrimSpace(src[i:openBrace])
 			body := src[openBrace+1 : stmtEnd-1]
 			key, args := splitKeyArgs(header)
+			// Preserve embedded Lua / script blocks verbatim without parsing their body as Nginx directives.
+			if strings.HasSuffix(key, "_by_lua_block") || key == "lua_block" {
+				nodes = append(nodes, NginxNode{
+					ID:      counter.next("blk"),
+					Kind:    "block",
+					Key:     key,
+					Args:    args,
+					RawBody: body,
+					Title:   makeBlockTitle(key, args, nil),
+					Enabled: true,
+				})
+				i = stmtEnd
+				continue
+			}
 			children := parseNodeList(body, counter)
 			nodes = append(nodes, NginxNode{
 				ID:       counter.next("blk"),
@@ -361,7 +396,7 @@ func parseCommentSequence(src string, start int, counter *idCounter) (*NginxNode
 	}
 
 	// 3. Check for commented-out multi-line directive (e.g. `#log_format main '...'` ending with `;` on a following `#` line)
-	if firstTok, _ := splitKeyArgs(uncommented); validDirectiveKeyRe.MatchString(firstTok) && !proseStopWords[firstTok] && !strings.Contains(uncommented, "{") {
+	if firstTok, _ := splitKeyArgs(uncommented); validDirectiveKeyRe.MatchString(firstTok) && !proseStopWords[firstTok] && !hasUnquotedBrace(uncommented) {
 		if multiNode, endIdx, ok := tryParseCommentedMultilineDirective(src, start, counter); ok {
 			return &multiNode, endIdx
 		}
@@ -483,7 +518,7 @@ func tryParseCommentedMultilineDirective(src string, start int, counter *idCount
 			return NginxNode{}, start, false
 		}
 		trimInner := strings.TrimSpace(inner)
-		if trimInner == "" || strings.Contains(trimInner, "{") || strings.Contains(trimInner, "}") {
+		if trimInner == "" || hasUnquotedBrace(trimInner) {
 			return NginxNode{}, start, false
 		}
 		lines = append(lines, trimInner)
@@ -549,7 +584,7 @@ func lineBraceDelta(line string) (int, bool) {
 		if inSingle || inDouble {
 			continue
 		}
-		if ch == '#' {
+		if ch == '#' && isCommentHashAt(line, i, 0) {
 			break
 		}
 		if ch == '{' {
@@ -590,7 +625,7 @@ func scanNextStatement(src string, start int) (end int, isBlock bool, openBrace 
 		if inSingle || inDouble {
 			continue
 		}
-		if ch == '#' {
+		if ch == '#' && isCommentHashAt(src, i, start) {
 			inComment = true
 			continue
 		}
@@ -606,6 +641,44 @@ func scanNextStatement(src string, start int) (end int, isBlock bool, openBrace 
 		}
 	}
 	return len(src), false, -1
+}
+
+func hasUnquotedBrace(s string) bool {
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if (inSingle || inDouble) && ch == '\\' {
+			escaped = true
+			continue
+		}
+		if !inDouble && ch == '\'' {
+			inSingle = !inSingle
+			continue
+		}
+		if !inSingle && ch == '"' {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		if ch == '{' || ch == '}' {
+			return true
+		}
+	}
+	return false
+}
+
+func isCommentHashAt(s string, i, start int) bool {
+	if i == start {
+		return true
+	}
+	prev := s[i-1]
+	return prev == ' ' || prev == '\t' || prev == '\n' || prev == '\r' || prev == ';' || prev == '{' || prev == '}'
 }
 
 func splitKeyArgs(s string) (string, string) {
@@ -756,7 +829,7 @@ func validateNginxBraces(src string) error {
 		if inSingle || inDouble {
 			continue
 		}
-		if ch == '#' {
+		if ch == '#' && isCommentHashAt(src, i, 0) {
 			inComment = true
 			continue
 		}
@@ -808,7 +881,7 @@ func findMatchingBrace(src string, openIdx int) int {
 		if inSingle || inDouble {
 			continue
 		}
-		if ch == '#' {
+		if ch == '#' && isCommentHashAt(src, i, openIdx) {
 			inComment = true
 			continue
 		}
@@ -954,15 +1027,34 @@ done
 	return dirs
 }
 
+func isNginxPermErr(out string, err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(out + " " + err.Error())
+	return strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "operation not permitted") ||
+		strings.Contains(low, "could not open error log") ||
+		strings.Contains(low, "open() ") && strings.Contains(low, "failed (13:")
+}
+
 func ParseRemoteNginxConf(ctx context.Context, pool *sshpool.Pool, hostID, filePath string) (NginxDoc, error) {
 	src, err := pool.ReadTextFile(ctx, hostID, filePath)
 	if err != nil {
-		return NginxDoc{}, err
+		if isNginxPermErr("", err) {
+			sout, serr := pool.ExecSudo(ctx, hostID, "", "cat -- "+sshpool.ShellQuote(filePath))
+			if serr != nil {
+				return NginxDoc{}, serr
+			}
+			src = sout
+		} else {
+			return NginxDoc{}, err
+		}
 	}
 	return ParseNginxSource(filePath, src), nil
 }
 
-func TestNginx(ctx context.Context, pool *sshpool.Pool, hostID string) (bool, string) {
+func testNginxInternal(ctx context.Context, pool *sshpool.Pool, hostID string) (bool, string, error) {
 	cmd := resolveNginxBinSnippet + `
 if [ -z "$_NGINX_BIN" ]; then
   echo "未在 PATH、/usr/local/nginx/sbin 或运行进程中找到 nginx 可执行文件"
@@ -971,10 +1063,25 @@ fi
 "$_NGINX_BIN" -t 2>&1
 `
 	out, err := pool.Exec(ctx, hostID, "", cmd)
-	if err != nil {
-		return false, strings.TrimSpace(out)
+	if err != nil && isNginxPermErr(out, err) {
+		sout, serr := pool.ExecSudo(ctx, hostID, "", cmd)
+		if serr != nil {
+			if strings.Contains(serr.Error(), "SUDO_PASSWORD_REQUIRED") {
+				return false, serr.Error(), serr
+			}
+			return false, strings.TrimSpace(sout), nil
+		}
+		return true, strings.TrimSpace(sout), nil
 	}
-	return true, strings.TrimSpace(out)
+	if err != nil {
+		return false, strings.TrimSpace(out), nil
+	}
+	return true, strings.TrimSpace(out), nil
+}
+
+func TestNginx(ctx context.Context, pool *sshpool.Pool, hostID string) (bool, string) {
+	ok, out, _ := testNginxInternal(ctx, pool, hostID)
+	return ok, out
 }
 
 func ReloadNginx(ctx context.Context, pool *sshpool.Pool, hostID string) (string, error) {
@@ -985,28 +1092,55 @@ if [ -z "$_NGINX_BIN" ]; then
 fi
 "$_NGINX_BIN" -s reload 2>&1
 `
-	return pool.Exec(ctx, hostID, "", cmd)
+	out, err := pool.Exec(ctx, hostID, "", cmd)
+	if err != nil && isNginxPermErr(out, err) {
+		return pool.ExecSudo(ctx, hostID, "", cmd)
+	}
+	return out, err
 }
 
 func SaveAndReloadNginx(ctx context.Context, pool *sshpool.Pool, hostID string, doc NginxDoc, doReload bool) (NginxSaveResult, error) {
 	compiled := CompileNginxDoc(doc)
-	sum := sha1.Sum([]byte(doc.Path))
-	bakPath := fmt.Sprintf("/tmp/.sshpanel_nginx_%s.bak", hex.EncodeToString(sum[:6]))
+	rnd := make([]byte, 6)
+	_, _ = rand.Read(rnd)
+	randHex := hex.EncodeToString(rnd)
+	bakPath := fmt.Sprintf("/tmp/.sshpanel_nginx_%s.bak", randHex)
 
-	_, _ = pool.Exec(ctx, hostID, "", fmt.Sprintf("if [ -f %s ]; then cp -p %s %s; fi",
-		sshpool.ShellQuote(doc.Path), sshpool.ShellQuote(doc.Path), sshpool.ShellQuote(bakPath)))
-
-	if err := pool.WriteTextFile(ctx, hostID, doc.Path, compiled); err != nil {
-		return NginxSaveResult{OK: false, Output: err.Error()}, err
+	writeCmd := BuildAtomicWriteCommand(doc.Path, bakPath, randHex)
+	usedSudo := false
+	out, err := pool.ExecWithStdin(ctx, hostID, "", writeCmd+" 2>&1", []byte(compiled))
+	if err != nil {
+		if isNginxPermErr(out, err) {
+			usedSudo = true
+			out, err = pool.ExecSudoWithStdin(ctx, hostID, "", writeCmd+" 2>&1", []byte(compiled))
+		}
+	}
+	if err != nil {
+		return NginxSaveResult{OK: false, Output: firstNonEmpty(strings.TrimSpace(out), err.Error())}, err
 	}
 
-	ok, testOut := TestNginx(ctx, pool, hostID)
+	execCleanup := func(c string) (string, error) {
+		if usedSudo {
+			return pool.ExecSudo(ctx, hostID, "", c)
+		}
+		o, e := pool.Exec(ctx, hostID, "", c)
+		if e != nil && isNginxPermErr(o, e) {
+			return pool.ExecSudo(ctx, hostID, "", c)
+		}
+		return o, e
+	}
+
+	ok, testOut, testErr := testNginxInternal(ctx, pool, hostID)
+	if testErr != nil {
+		// e.g. SUDO_PASSWORD_REQUIRED — roll back so we don't leave unverified config behind
+		_, _ = execCleanup(buildRollbackCommand(doc.Path, bakPath))
+		return NginxSaveResult{OK: false, Output: testErr.Error()}, testErr
+	}
 	if !ok {
-		_, _ = pool.Exec(ctx, hostID, "", fmt.Sprintf("if [ -f %s ]; then mv -f %s %s; fi",
-			sshpool.ShellQuote(bakPath), sshpool.ShellQuote(bakPath), sshpool.ShellQuote(doc.Path)))
+		_, rbErr := execCleanup(buildRollbackCommand(doc.Path, bakPath))
 		return NginxSaveResult{
 			OK:         false,
-			RolledBack: true,
+			RolledBack: rbErr == nil,
 			Output:     testOut,
 		}, nil
 	}
@@ -1015,6 +1149,9 @@ func SaveAndReloadNginx(ctx context.Context, pool *sshpool.Pool, hostID string, 
 	if doReload {
 		reloadOut, rerr := ReloadNginx(ctx, pool, hostID)
 		if rerr != nil {
+			if strings.Contains(rerr.Error(), "SUDO_PASSWORD_REQUIRED") {
+				return NginxSaveResult{OK: false, Output: rerr.Error()}, rerr
+			}
 			return NginxSaveResult{
 				OK:     false,
 				Output: strings.TrimSpace(testOut + "\n" + reloadOut),
@@ -1023,7 +1160,7 @@ func SaveAndReloadNginx(ctx context.Context, pool *sshpool.Pool, hostID string, 
 		reloaded = true
 	}
 
-	_, _ = pool.Exec(ctx, hostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
+	_, _ = execCleanup("rm -f " + sshpool.ShellQuote(bakPath))
 	return NginxSaveResult{
 		OK:       true,
 		Reloaded: reloaded,

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,43 @@ import (
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
+
+const maxJSSafeInt64 = 9007199254740991 // 2^53 - 1
+
+// preserveUnsafeInt64 recursively wraps int64 values outside JS Number.MAX_SAFE_INTEGER
+// into canonical Extended JSON {"$numberLong": "..."} so frontend JSON.parse never truncates 64-bit IDs.
+func preserveUnsafeInt64(v any) any {
+	switch x := v.(type) {
+	case int64:
+		if x > maxJSSafeInt64 || x < -maxJSSafeInt64 {
+			return bson.D{{Key: "$numberLong", Value: strconv.FormatInt(x, 10)}}
+		}
+		return x
+	case bson.D:
+		out := make(bson.D, len(x))
+		for i, elem := range x {
+			out[i] = bson.E{Key: elem.Key, Value: preserveUnsafeInt64(elem.Value)}
+		}
+		return out
+	case bson.A:
+		out := make(bson.A, len(x))
+		for i, item := range x {
+			out[i] = preserveUnsafeInt64(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func marshalMongoDocSafeExtJSON(raw bson.D) (string, error) {
+	safe := preserveUnsafeInt64(raw)
+	ext, err := bson.MarshalExtJSON(safe, false, false)
+	if err != nil {
+		return "", err
+	}
+	return string(ext), nil
+}
 
 func (m *Manager) MongoOverview(ctx context.Context, connID string) (MongoOverview, error) {
 	c, _, err := m.getMongoClient(ctx, connID)
@@ -135,11 +173,11 @@ func (m *Manager) MongoQueryDocs(ctx context.Context, connID, dbName, coll, filt
 		if err := cur.Decode(&raw); err != nil {
 			return MongoQueryResult{}, err
 		}
-		ext, err := bson.MarshalExtJSON(raw, false, false)
+		ext, err := marshalMongoDocSafeExtJSON(raw)
 		if err != nil {
 			return MongoQueryResult{}, err
 		}
-		docs = append(docs, string(ext))
+		docs = append(docs, ext)
 	}
 	if err := cur.Err(); err != nil {
 		return MongoQueryResult{}, err
@@ -209,8 +247,14 @@ func (m *Manager) MongoDeleteDoc(ctx context.Context, connID, dbName, coll, idFi
 	if len(filter) == 0 {
 		return errors.New("删除文档必须指定 _id")
 	}
-	_, err = c.Database(dbName).Collection(coll).DeleteOne(ctx, filter)
-	return err
+	res, err := c.Database(dbName).Collection(coll).DeleteOne(ctx, filter)
+	if err != nil {
+		return err
+	}
+	if res.DeletedCount == 0 {
+		return errors.New("未找到匹配该 _id 的文档（删除 0 条）")
+	}
+	return nil
 }
 
 func (m *Manager) MongoListIndexes(ctx context.Context, connID, dbName, coll string) ([]MongoIndexInfo, error) {
@@ -255,10 +299,15 @@ func (m *Manager) MongoBackup(ctx context.Context, connID, dbName, localPath str
 
 	taskID := store.NewID("bak")
 
-	// Build mongodb URI passed via stdin into a 0600 temp config or env var so password isn't in ps args.
+	// Build mongodb URI passed via stdin into a 0600 temp config so password isn't in ps args.
+	// Inside a Docker container, mongod listens on its internal 127.0.0.1:27017 rather than the host-mapped port.
+	mongoHost := fmt.Sprintf("%s:%d", meta.Addr, meta.Port)
+	if meta.Source == "docker" && meta.ContainerName != "" {
+		mongoHost = "127.0.0.1:27017"
+	}
 	u := &url.URL{
 		Scheme: "mongodb",
-		Host:   fmt.Sprintf("%s:%d", meta.Addr, meta.Port),
+		Host:   mongoHost,
 	}
 	if meta.Username != "" {
 		u.User = url.UserPassword(meta.Username, pwd)

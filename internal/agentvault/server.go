@@ -36,18 +36,20 @@ type AgentLog struct {
 }
 
 type RPCRequest struct {
-	Action     string   `json:"action"` // "prepare" | "known_hosts" | "dial" | "list_allowed" | "exec" | "sftp_transfer"
-	Alias      string   `json:"alias,omitempty"`
-	Command    string   `json:"command,omitempty"`
-	Ticket     string   `json:"ticket,omitempty"`
-	Subsystem  string   `json:"subsystem,omitempty"`
-	TTY        bool     `json:"tty,omitempty"`
-	Cols       int      `json:"cols,omitempty"`
-	Rows       int      `json:"rows,omitempty"`
-	Direction  string   `json:"direction,omitempty"` // "upload" | "download"
-	LocalPaths []string `json:"localPaths,omitempty"`
-	RemotePath string   `json:"remotePath,omitempty"`
-	Recursive  bool     `json:"recursive,omitempty"`
+	Action      string   `json:"action"` // "prepare" | "known_hosts" | "dial" | "list_allowed" | "exec" | "sftp_transfer" | "sftp_pipe"
+	Alias       string   `json:"alias,omitempty"`
+	Command     string   `json:"command,omitempty"`
+	Ticket      string   `json:"ticket,omitempty"`
+	Subsystem   string   `json:"subsystem,omitempty"`
+	TTY         bool     `json:"tty,omitempty"`
+	Cols        int      `json:"cols,omitempty"`
+	Rows        int      `json:"rows,omitempty"`
+	Direction   string   `json:"direction,omitempty"` // "upload" | "download"
+	LocalPaths  []string `json:"localPaths,omitempty"`
+	LocalIsDir  bool     `json:"localIsDir,omitempty"`
+	RemotePath  string   `json:"remotePath,omitempty"`
+	RemotePaths []string `json:"remotePaths,omitempty"`
+	Recursive   bool     `json:"recursive,omitempty"`
 }
 
 type RPCResponse struct {
@@ -538,6 +540,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.handleExec(conn, reader, req)
 	case "sftp_transfer":
 		writeResp(conn, s.handleSFTPTransfer(req))
+	case "sftp_pipe":
+		s.handleSFTPPipe(conn, reader, req)
 	default:
 		writeResp(conn, RPCResponse{OK: false, Error: "unknown action"})
 	}
@@ -1001,15 +1005,95 @@ func (s *Server) handleDial(conn net.Conn, reader *bufio.Reader, ticket string) 
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(remote, reader)
-		if tc, ok := remote.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+		if cw, ok := remote.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = remote.Close()
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(conn, remote)
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = conn.Close()
+		}
 	}()
 	wg.Wait()
+}
+
+// handleSFTPPipe bridges a raw SSH "sftp" subsystem channel over the Unix socket so the sp CLI
+// itself opens/writes local files within its own process sandbox rather than the main SSHPanel process.
+func (s *Server) handleSFTPPipe(conn net.Conn, reader *bufio.Reader, req RPCRequest) {
+	s.mu.Lock()
+	entry, ok := s.sessions[req.Ticket]
+	if ok {
+		delete(s.sessions, req.Ticket)
+	}
+	pool := s.pool
+	s.mu.Unlock()
+
+	if !ok || time.Now().After(entry.expiresAt) {
+		writeResp(conn, RPCResponse{OK: false, Error: "session ticket 无效或已过期"})
+		return
+	}
+	if err := s.vault.RequireUnlocked(); err != nil {
+		writeResp(conn, RPCResponse{OK: false, Error: err.Error()})
+		return
+	}
+	if pool == nil {
+		writeResp(conn, RPCResponse{OK: false, Error: "SSH 连接池未初始化"})
+		return
+	}
+
+	s.vault.BeginActiveOp()
+	defer s.vault.EndActiveOp()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	sess, err := pool.OpenSession(ctx, entry.hostID)
+	cancel()
+	if err != nil {
+		writeResp(conn, RPCResponse{OK: false, Error: err.Error()})
+		return
+	}
+	defer sess.Close()
+
+	stdinPipe, err := sess.StdinPipe()
+	if err != nil {
+		writeResp(conn, RPCResponse{OK: false, Error: err.Error()})
+		return
+	}
+	stdoutPipe, err := sess.StdoutPipe()
+	if err != nil {
+		writeResp(conn, RPCResponse{OK: false, Error: err.Error()})
+		return
+	}
+	if err := sess.RequestSubsystem("sftp"); err != nil {
+		writeResp(conn, RPCResponse{OK: false, Error: fmt.Sprintf("启动远端 SFTP 子系统失败: %v", err)})
+		return
+	}
+
+	writeResp(conn, RPCResponse{OK: true})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(stdinPipe, reader)
+		_ = stdinPipe.Close()
+	}()
+	go func() {
+		defer wg.Done()
+		_, _ = io.Copy(conn, stdoutPipe)
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		} else {
+			_ = conn.Close()
+		}
+	}()
+	wg.Wait()
+	_ = sess.Wait()
 }
 
 // SimulateAgentCheck lets the UI AI Agent page simulate an auth check cleanly using live policy.
@@ -1020,8 +1104,21 @@ func (s *Server) SimulateAgentCheck(alias string) AgentLog {
 		Command: fmt.Sprintf(`sp ssh %s "uptime"`, alias),
 	})
 	if resp.AgentSock != "" {
-		// Clean up simulated ephemeral socket right away
-		_ = os.Remove(resp.AgentSock)
+		// Properly cancel ephemeral agent (closing listener + clearing keyring + removing socket) to prevent FD leak.
+		s.mu.Lock()
+		var target *ephemeralAgent
+		for _, ea := range s.agents {
+			if ea.path == resp.AgentSock {
+				target = ea
+				break
+			}
+		}
+		s.mu.Unlock()
+		if target != nil {
+			target.cancel()
+		} else {
+			_ = os.Remove(resp.AgentSock)
+		}
 	}
 	if resp.SessionTicket != "" {
 		s.mu.Lock()

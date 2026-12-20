@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,18 @@ func wrapLocalPathCmd(workdir, cmd string) string {
 	return prelude + cmd
 }
 
+func buildLocalWindowsPowerShellCmd(workdir, cmdStr string) *exec.Cmd {
+	var script strings.Builder
+	if strings.TrimSpace(workdir) != "" {
+		script.WriteString("Set-Location -LiteralPath ")
+		script.WriteString(PSQuote(workdir))
+		script.WriteString("\n")
+	}
+	script.WriteString(cmdStr)
+	b64 := encodePowerShellBase64(script.String())
+	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64)
+}
+
 func (p *Pool) execLocalWithStdin(ctx context.Context, workdir, cmdStr string, stdinData []byte) (string, error) {
 	if err := p.vault.RequireUnlocked(); err != nil {
 		return "", err
@@ -47,8 +60,13 @@ func (p *Pool) execLocalWithStdin(ctx context.Context, workdir, cmdStr string, s
 		p.vault.TouchActivity()
 	}
 
-	fullCmd := wrapLocalPathCmd(workdir, cmdStr)
-	c := exec.Command("/bin/sh", "-c", fullCmd)
+	var c *exec.Cmd
+	if runtime.GOOS == "windows" {
+		c = buildLocalWindowsPowerShellCmd(workdir, cmdStr)
+	} else {
+		fullCmd := wrapLocalPathCmd(workdir, cmdStr)
+		c = exec.Command("/bin/sh", "-c", fullCmd)
+	}
 	setProcessGroup(c)
 	c.Env = os.Environ()
 
@@ -140,8 +158,13 @@ func (p *Pool) execLocalWithGitAgent(ctx context.Context, workdir, cmdStr string
 		srvWg.Wait()
 	}()
 
-	fullCmd := wrapLocalPathCmd(workdir, cmdStr)
-	c := exec.Command("/bin/sh", "-c", fullCmd)
+	var c *exec.Cmd
+	if runtime.GOOS == "windows" {
+		c = buildLocalWindowsPowerShellCmd(workdir, cmdStr)
+	} else {
+		fullCmd := wrapLocalPathCmd(workdir, cmdStr)
+		c = exec.Command("/bin/sh", "-c", fullCmd)
+	}
 	setProcessGroup(c)
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, kv := range os.Environ() {
@@ -211,7 +234,12 @@ func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeC
 	p.vault.TouchActivity()
 
 	if p.IsLocalHost(hostID) {
-		c := exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", cmd))
+		var c *exec.Cmd
+		if runtime.GOOS == "windows" {
+			c = buildLocalWindowsPowerShellCmd("", cmd)
+		} else {
+			c = exec.Command("/bin/sh", "-c", wrapLocalPathCmd("", cmd))
+		}
 		setProcessGroup(c)
 		c.Env = os.Environ()
 
@@ -233,6 +261,8 @@ func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeC
 		}
 
 		stopWatch := make(chan struct{})
+		var stopOnce sync.Once
+		closeStop := func() { stopOnce.Do(func() { close(stopWatch) }) }
 		go func() {
 			select {
 			case <-ctx.Done():
@@ -247,10 +277,11 @@ func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeC
 			Stderr: stderrBuf,
 			waitFn: func() error {
 				err := c.Wait()
-				close(stopWatch)
+				closeStop()
 				return err
 			},
 			closeFn: func() {
+				closeStop()
 				_ = stdin.Close()
 				killProcessGroup(c)
 			},
@@ -274,12 +305,20 @@ func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeC
 	stderrBuf := &syncBuffer{}
 	sess.Stderr = stderrBuf
 
-	if err := sess.Start(cmd); err != nil {
+	startCmd := cmd
+	if p.IsWindowsHost(hostID) {
+		startCmd = WrapWindowsPowerShellCmd("", cmd)
+	} else {
+		startCmd = wrapLoginPathCmd("", cmd)
+	}
+	if err := sess.Start(startCmd); err != nil {
 		_ = sess.Close()
 		return nil, err
 	}
 
 	stopWatch := make(chan struct{})
+	var stopOnce sync.Once
+	closeStop := func() { stopOnce.Do(func() { close(stopWatch) }) }
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -295,10 +334,11 @@ func (p *Pool) StartPipeCommand(ctx context.Context, hostID, cmd string) (*PipeC
 		Stderr: stderrBuf,
 		waitFn: func() error {
 			err := sess.Wait()
-			close(stopWatch)
+			closeStop()
 			return err
 		},
 		closeFn: func() {
+			closeStop()
 			_ = stdin.Close()
 			_ = sess.Close()
 		},
@@ -405,10 +445,11 @@ func mkdirLocal(targetPath string) error {
 }
 
 func deleteLocalPath(targetPath string) error {
-	if targetPath == "" || targetPath == "/" {
-		return errors.New("禁止删除根目录")
+	cleaned := strings.TrimSpace(targetPath)
+	if cleaned == "" || IsProtectedRootPath(runtime.GOOS, cleaned) {
+		return errors.New("禁止删除根目录或磁盘根路径")
 	}
-	return os.RemoveAll(targetPath)
+	return os.RemoveAll(cleaned)
 }
 
 func copyLocalFileWithProgress(ctx context.Context, srcPath, dstPath, taskID, direction string, onProgress func(TransferProgress)) error {

@@ -101,3 +101,11 @@ func LoadOrGenerateSelfSignedCert(certPath, keyPath string, extraHosts []string)
 	}
 	return cert, wsconn.CertFingerprintFromDER(derBytes), nil
 }
+
+// CertPubKeyPinFromTLS extracts the curl "--pinnedpubkey" SPKI pin from a loaded tls.Certificate.
+func CertPubKeyPinFromTLS(cert tls.Certificate) string {
+	if len(cert.Certificate) == 0 {
+		return ""
+	}
+	return wsconn.CertPubKeyPinFromDER(cert.Certificate[0])
+}

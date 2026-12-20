@@ -130,6 +130,12 @@ func (a *App) ValidateComposeFile(hostID, workDir, content string) (services.Ngi
 	return services.NginxSaveResult{OK: ok, Output: msg}, err
 }
 
+func (a *App) ReadComposeFile(hostID, filePath string) (services.ComposeFileReadResult, error) {
+	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
+	defer cancel()
+	return services.ReadComposeFile(ctx, a.pool, hostID, filePath)
+}
+
 func (a *App) SaveComposeFile(hostID, workDir, filePath, content string, isEnv bool) (string, error) {
 	ctx, cancel := context.WithTimeout(a.ctx, 25*time.Second)
 	defer cancel()

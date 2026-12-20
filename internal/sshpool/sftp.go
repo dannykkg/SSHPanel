@@ -129,7 +129,7 @@ func (p *Pool) GetInitialDir(ctx context.Context, hostID string) (string, error)
 	if osFamily != "windows" {
 		return "/", nil
 	}
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return "/C:/", err
 	}
@@ -237,7 +237,7 @@ func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry
 		dirPath = "/C:/"
 	}
 
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}
@@ -289,7 +289,7 @@ func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (str
 		return readLocalTextFile(remotePath)
 	}
 	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return "", err
 	}
@@ -410,7 +410,7 @@ func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content st
 		return writeLocalTextFile(remotePath, content)
 	}
 	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -434,7 +434,7 @@ func (p *Pool) Mkdir(ctx context.Context, hostID, remotePath string) error {
 		return mkdirLocal(remotePath)
 	}
 	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -454,7 +454,7 @@ func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error 
 		return errors.New("禁止删除根目录或磁盘根路径")
 	}
 	remotePath = NormalizeSFTPPath(osFamily, remotePath)
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -485,7 +485,7 @@ func (p *Pool) UploadFile(ctx context.Context, hostID, taskID, localPath, remote
 		return copyLocalFileWithProgress(ctx, localPath, filepath.Join(remoteDir, filepath.Base(localPath)), taskID, "upload", onProgress)
 	}
 
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -529,7 +529,7 @@ func (p *Pool) DownloadFile(ctx context.Context, hostID, taskID, remotePath, loc
 		return copyLocalFileWithProgress(ctx, remotePath, localPath, taskID, "download", onProgress)
 	}
 
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		return err
 	}
@@ -674,7 +674,7 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 		return res, nil
 	}
 
-	sc, err := p.getSFTP(ctx, hostID)
+	sc, err := p.GetSFTP(ctx, hostID)
 	if err != nil {
 		emitBatchFinal(err)
 		return DownloadBatchResult{}, err

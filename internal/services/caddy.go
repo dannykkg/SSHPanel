@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -40,7 +42,7 @@ func DetectCaddy(ctx context.Context, pool *sshpool.Pool, hostID string) (CaddyD
 	doc.Installed = true
 	doc.Version = strings.TrimSpace(strings.Split(verOut, "\n")[0])
 
-	actOut, _ := pool.Exec(ctx, hostID, "", "systemctl is-active caddy 2>/dev/null || pgrep -x caddy >/dev/null && echo active || echo inactive")
+	actOut, _ := pool.Exec(ctx, hostID, "", "(systemctl is-active --quiet caddy 2>/dev/null || pgrep -x caddy >/dev/null 2>&1) && echo active || echo inactive")
 	doc.Running = strings.TrimSpace(actOut) == "active"
 
 	pathOut, _ := pool.Exec(ctx, hostID, "", `for p in /opt/homebrew/etc/Caddyfile /usr/local/etc/Caddyfile /etc/caddy/Caddyfile /etc/Caddyfile; do if [ -f "$p" ]; then echo "$p"; break; fi; done`)
@@ -52,13 +54,20 @@ func DetectCaddy(ctx context.Context, pool *sshpool.Pool, hostID string) (CaddyD
 
 	raw, err := pool.ReadTextFile(ctx, hostID, cfgPath)
 	if err != nil {
-		// Try sudo cat if readable only by root/caddy
-		sout, serr := pool.ExecSudo(ctx, hostID, "", "cat "+sshpool.ShellQuote(cfgPath)+" 2>&1")
-		if serr == nil {
-			raw = sout
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "no such file") || strings.Contains(low, "not exist") {
+			raw = ""
 		} else {
-			doc.Raw = ""
-			return doc, nil
+			// Escalate via sudo if readable only by root/caddy; NEVER silently return empty on ErrSudoPasswordRequired or read error!
+			sout, serr := pool.ExecSudo(ctx, hostID, "", fmt.Sprintf(`if [ ! -e %s ]; then printf '__SP_ENOENT__'; else cat -- %s; fi`, sshpool.ShellQuote(cfgPath), sshpool.ShellQuote(cfgPath)))
+			if serr != nil {
+				return doc, serr
+			}
+			if sout == "__SP_ENOENT__" {
+				raw = ""
+			} else {
+				raw = sout
+			}
 		}
 	}
 	parsed := ParseCaddyfile(cfgPath, raw)
@@ -139,11 +148,23 @@ func ParseCaddyfile(filePath, raw string) CaddyDoc {
 							cur.Upstreams = append(cur.Upstreams, strings.Join(fields[1:], " "))
 						}
 					case "root":
-						cur.Root = strings.Join(fields[1:], " ")
+						if cur.Root == "" {
+							cur.Root = strings.Join(fields[1:], " ")
+						} else {
+							cur.RawDirectives = append(cur.RawDirectives, trimmed)
+						}
 					case "file_server":
-						cur.FileServer = true
+						if len(fields) == 1 && !cur.FileServer {
+							cur.FileServer = true
+						} else {
+							cur.RawDirectives = append(cur.RawDirectives, trimmed)
+						}
 					case "encode":
-						cur.Encode = strings.Join(fields[1:], " ")
+						if cur.Encode == "" {
+							cur.Encode = strings.Join(fields[1:], " ")
+						} else {
+							cur.RawDirectives = append(cur.RawDirectives, trimmed)
+						}
 					default:
 						cur.RawDirectives = append(cur.RawDirectives, trimmed)
 					}
@@ -229,17 +250,17 @@ func SaveAndReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath
 		return NginxSaveResult{OK: false, Output: msg}, errors.New("Caddyfile 语法校验失败: " + msg)
 	}
 
-	bakPath := fmt.Sprintf("/tmp/.sshpanel_caddy_%d.bak", 1)
-	writeCmd := fmt.Sprintf(
-		`set -e; target=%s; bak=%s; if [ -f "$target" ]; then cp -a "$target" "$bak"; fi; tmp="$target.sshpanel.tmp.$$"; cat > "$tmp"; mv "$tmp" "$target"`,
-		sshpool.ShellQuote(cfgPath),
-		sshpool.ShellQuote(bakPath),
-	)
+	rnd := make([]byte, 6)
+	_, _ = rand.Read(rnd)
+	randHex := hex.EncodeToString(rnd)
+	bakPath := fmt.Sprintf("/tmp/.sshpanel_caddy_%s.bak", randHex)
+	writeCmd := BuildAtomicWriteCommand(cfgPath, bakPath, randHex)
 	out, err := pool.ExecSudoWithStdin(ctx, hostID, "", writeCmd+" 2>&1", []byte(content))
 	if err != nil {
 		return NginxSaveResult{OK: false, Output: strings.TrimSpace(out)}, err
 	}
 	if !doReload {
+		_, _ = pool.ExecSudo(ctx, hostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
 		return NginxSaveResult{OK: true, Output: "已校验并保存 Caddyfile"}, nil
 	}
 
@@ -249,11 +270,15 @@ func SaveAndReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath
 	)
 	rout, rerr := pool.ExecSudo(ctx, hostID, "", reloadCmd)
 	if rerr != nil {
-		// Auto rollback on reload failure
-		_, _ = pool.ExecSudo(ctx, hostID, "", fmt.Sprintf(`if [ -f %s ]; then cp -a %s %s; fi`, sshpool.ShellQuote(bakPath), sshpool.ShellQuote(bakPath), sshpool.ShellQuote(cfgPath)))
-		return NginxSaveResult{OK: false, Output: strings.TrimSpace(rout)}, fmt.Errorf("Caddy 重载失败（已自动回滚原配置）: %s", firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
+		// Auto rollback on reload failure, preserving symlinks
+		rbCmd := buildRollbackCommand(cfgPath, bakPath)
+		if _, rbErr := pool.ExecSudo(ctx, hostID, "", rbCmd); rbErr == nil {
+			return NginxSaveResult{OK: false, RolledBack: true, Output: strings.TrimSpace(rout)}, fmt.Errorf("Caddy 重载失败（已自动回滚原配置）: %s", firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
+		}
+		return NginxSaveResult{OK: false, RolledBack: false, Output: strings.TrimSpace(rout)}, fmt.Errorf("Caddy 重载失败（且回滚未成功，备份位于 %s）: %s", bakPath, firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
 	}
-	return NginxSaveResult{OK: true, Output: firstNonEmpty(strings.TrimSpace(rout), "Caddy 配置已校验并平滑重载")}, nil
+	_, _ = pool.ExecSudo(ctx, hostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
+	return NginxSaveResult{OK: true, Reloaded: true, Output: firstNonEmpty(strings.TrimSpace(rout), "Caddy 配置已校验并平滑重载")}, nil
 }
 
 func ReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath string) (string, error) {

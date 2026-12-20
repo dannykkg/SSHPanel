@@ -98,6 +98,20 @@ func ListSystemd(ctx context.Context, pool *sshpool.Pool, hostID string) ([]Syst
 	return units, nil
 }
 
+func isSystemdPermErr(out string, err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(out + " " + err.Error())
+	return strings.Contains(low, "interactive authentication required") ||
+		strings.Contains(low, "access denied") ||
+		strings.Contains(low, "permission denied") ||
+		strings.Contains(low, "operation not permitted") ||
+		strings.Contains(low, "not authorized") ||
+		strings.Contains(low, "authentication is required") ||
+		strings.Contains(low, "insufficient permissions")
+}
+
 func ControlSystemd(ctx context.Context, pool *sshpool.Pool, hostID, unit, action string) (string, error) {
 	if !safeUnitRegex.MatchString(unit) {
 		return "", fmt.Errorf("非法的服务名: %s", unit)
@@ -107,7 +121,12 @@ func ControlSystemd(ctx context.Context, pool *sshpool.Pool, hostID, unit, actio
 	default:
 		return "", fmt.Errorf("不支持的操作: %s", action)
 	}
-	return pool.Exec(ctx, hostID, "", fmt.Sprintf("systemctl %s %s 2>&1", action, sshpool.ShellQuote(unit)))
+	cmd := fmt.Sprintf("systemctl %s %s 2>&1", action, sshpool.ShellQuote(unit))
+	out, err := pool.Exec(ctx, hostID, "", cmd)
+	if err != nil && isSystemdPermErr(out, err) {
+		return pool.ExecSudo(ctx, hostID, "", cmd)
+	}
+	return out, err
 }
 
 func GetSystemdUnitBlocks(ctx context.Context, pool *sshpool.Pool, hostID, unit string) ([]SystemdUnitBlock, error) {
@@ -243,9 +262,16 @@ fi
 		res.Workdir = path.Dir(res.ConfigPath)
 	}
 
-	// Parse listening ports from ss -tlnp
+	// Parse listening ports from ss -tlnp (non-root users cannot see pid= for other users' processes, so try passwordless sudo best-effort)
+	portsOut := sec["PORTS"]
+	if strings.TrimSpace(portsOut) == "" {
+		sudoPortsCmd := fmt.Sprintf(`pid="$(systemctl show %s -p MainPID --value 2>/dev/null)"; if [ -n "$pid" ] && [ "$pid" != "0" ]; then sudo -n ss -tlnp 2>/dev/null | grep "pid=$pid," | awk '{print $4}'; fi`, sshpool.ShellQuote(unit))
+		if spOut, serr := pool.Exec(ctx, hostID, "", sudoPortsCmd); serr == nil && strings.TrimSpace(spOut) != "" {
+			portsOut = spOut
+		}
+	}
 	seenPort := make(map[string]bool)
-	for _, line := range strings.Split(sec["PORTS"], "\n") {
+	for _, line := range strings.Split(portsOut, "\n") {
 		m := portFromAddrRe.FindStringSubmatch(strings.TrimSpace(line))
 		if len(m) == 2 && !seenPort[m[1]] {
 			seenPort[m[1]] = true
@@ -280,10 +306,11 @@ fi
 		if giteaBin == "" {
 			giteaBin = "gitea"
 		}
+		qBin := sshpool.ShellQuote(giteaBin)
 		res.SuggestedActions = []store.QuickAction{
-			{ID: store.NewID("qa"), Label: "健康体检", Cmd: fmt.Sprintf("%s doctor check%s", giteaBin, cfgArg)},
-			{ID: store.NewID("qa"), Label: "查看版本", Cmd: fmt.Sprintf("%s --version", giteaBin)},
-			{ID: store.NewID("qa"), Label: "打包备份到 /tmp", Cmd: fmt.Sprintf("%s dump%s -f /tmp/gitea-backup-$(date +%%Y%%m%%d-%%H%%M).zip", giteaBin, cfgArg)},
+			{ID: store.NewID("qa"), Label: "健康体检", Cmd: fmt.Sprintf("%s doctor check%s", qBin, cfgArg)},
+			{ID: store.NewID("qa"), Label: "查看版本", Cmd: fmt.Sprintf("%s --version", qBin)},
+			{ID: store.NewID("qa"), Label: "打包备份到 /tmp", Cmd: fmt.Sprintf("%s dump%s -f /tmp/gitea-backup-$(date +%%Y%%m%%d-%%H%%M).zip", qBin, cfgArg)},
 		}
 	}
 
@@ -336,5 +363,13 @@ func TailSystemdLog(ctx context.Context, pool *sshpool.Pool, hostID, unit string
 		return "", fmt.Errorf("非法的服务名: %s", unit)
 	}
 	n := sshpool.ClampLogLines(lines)
-	return pool.Exec(ctx, hostID, "", fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", sshpool.ShellQuote(unit), n))
+	cmd := fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", sshpool.ShellQuote(unit), n)
+	out, err := pool.Exec(ctx, hostID, "", cmd)
+	low := strings.ToLower(out)
+	if isSystemdPermErr(out, err) ||
+		strings.Contains(low, "no journal files were opened due to insufficient permissions") ||
+		strings.Contains(low, "not seeing messages from other users") {
+		return pool.ExecSudo(ctx, hostID, "", cmd)
+	}
+	return out, err
 }

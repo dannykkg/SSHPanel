@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -79,6 +81,24 @@ func HTTPBaseURL(wsEndpoint string) (string, error) {
 func CertFingerprintFromDER(der []byte) string {
 	sum := sha256.Sum256(der)
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// CertPubKeyPinFromCert computes curl's "--pinnedpubkey" SPKI digest ("sha256//<base64>").
+func CertPubKeyPinFromCert(cert *x509.Certificate) string {
+	if cert == nil || len(cert.RawSubjectPublicKeyInfo) == 0 {
+		return ""
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return "sha256//" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// CertPubKeyPinFromDER parses a DER certificate and computes its curl "--pinnedpubkey" SPKI pin.
+func CertPubKeyPinFromDER(der []byte) string {
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return ""
+	}
+	return CertPubKeyPinFromCert(cert)
 }
 
 func normalizeFingerprint(fp string) (string, error) {
@@ -209,6 +229,9 @@ type WSConn struct {
 }
 
 func NewWSConn(ws *websocket.Conn) *WSConn {
+	if ws != nil {
+		ws.SetReadLimit(16 << 20)
+	}
 	return &WSConn{
 		ws:     ws,
 		closed: make(chan struct{}),
@@ -263,13 +286,10 @@ func (c *WSConn) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		close(c.closed)
-		c.writeMu.Lock()
-		_ = c.ws.WriteControl(
-			websocket.CloseMessage,
-			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
-			time.Now().Add(time.Second),
-		)
-		c.writeMu.Unlock()
+		// Never acquire writeMu here: a blocked Write on a congested/half-open TCP socket
+		// holds writeMu indefinitely. Closing the underlying websocket directly is safe and
+		// immediately interrupts both blocked Reads and Writes without deadlock.
+		_ = c.ws.SetWriteDeadline(time.Now())
 		err = c.ws.Close()
 	})
 	return err

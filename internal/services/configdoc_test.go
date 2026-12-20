@@ -209,3 +209,52 @@ func TestBuildAtomicWriteCommandAndReloadCapability(t *testing.T) {
 		t.Fatalf("expected path-matched reload capability, got %+v", cap2)
 	}
 }
+
+func TestConfigDocJSONNumberValidationEnvEscapesAndDuplicateINI(t *testing.T) {
+	// 1. JSON number validation rejects malformed/Go-only number literals
+	origJSON := "{\n  \"port\": 8080\n}\n"
+	for _, badNum := range []string{"01", "NaN", "Inf", "1_000", "0x10", ".5"} {
+		if _, err := ApplyConfigPatches("/app/cfg.json", origJSON, "json", []ConfigPatch{
+			{Op: "set", Path: []string{"port"}, ValueType: "number", Value: badNum},
+		}); err == nil {
+			t.Errorf("expected invalid JSON number %q to be rejected", badNum)
+		}
+	}
+
+	// 2. .env double-quoted escapes unescape on parse and don't double-escape on save
+	origEnv := "MSG=\"hello \\\"world\\\"\"\n"
+	envDoc := DetectAndParseConfig("/app/.env", origEnv)
+	if len(envDoc.Nodes) != 1 || envDoc.Nodes[0].Value != `hello "world"` {
+		t.Fatalf("expected unescaped env value, got %+v", envDoc.Nodes)
+	}
+	patchedEnv, err := ApplyConfigPatches("/app/.env", origEnv, "env", []ConfigPatch{
+		{Op: "set", Path: []string{"MSG"}, ValueType: "string", Value: envDoc.Nodes[0].Value},
+	})
+	if err != nil {
+		t.Fatalf("env roundtrip err: %v", err)
+	}
+	if strings.TrimSpace(patchedEnv) != `MSG="hello \"world\""` {
+		t.Fatalf("env roundtrip double-escaped: %q", patchedEnv)
+	}
+
+	// 3. Duplicate INI keys have distinct paths and edit independently
+	origINI := "[repo]\nALLOW = a\nALLOW = b\n"
+	iniDoc := DetectAndParseConfig("/app/test.ini", origINI)
+	if len(iniDoc.Nodes) != 1 || len(iniDoc.Nodes[0].Children) != 2 {
+		t.Fatalf("unexpected ini doc: %+v", iniDoc)
+	}
+	p0 := iniDoc.Nodes[0].Children[0].Path
+	p1 := iniDoc.Nodes[0].Children[1].Path
+	if strings.Join(p0, "/") == strings.Join(p1, "/") {
+		t.Fatalf("expected distinct paths for duplicate INI keys, got %v and %v", p0, p1)
+	}
+	patchedINI, err := ApplyConfigPatches("/app/test.ini", origINI, "ini", []ConfigPatch{
+		{Op: "set", Path: p1, ValueType: "string", Value: "c"},
+	})
+	if err != nil {
+		t.Fatalf("patch duplicate INI err: %v", err)
+	}
+	if !strings.Contains(patchedINI, "ALLOW = a\nALLOW = c\n") {
+		t.Fatalf("expected only second duplicate INI key updated:\n%s", patchedINI)
+	}
+}

@@ -102,11 +102,12 @@ func (m *Manager) SyncSubscriptions() {
 			continue
 		}
 		ctx, cancel := context.WithCancel(context.Background())
-		m.subs[id] = &relaySub{relayID: id, cancel: cancel}
+		sub := &relaySub{relayID: id, cancel: cancel}
+		m.subs[id] = sub
 		if _, exists := m.states[id]; !exists {
 			m.states[id] = &RelayRuntimeState{RelayID: id, Nodes: []proto.NodeInfo{}}
 		}
-		go m.watchRelayLoop(ctx, rp)
+		go m.watchRelayLoop(ctx, sub, rp)
 	}
 	m.mu.Unlock()
 }
@@ -215,6 +216,10 @@ func (m *Manager) DialNode(ctx context.Context, relayID, nodeID string) (net.Con
 
 func (m *Manager) emitState(relayID string, mutate func(st *RelayRuntimeState)) {
 	m.mu.Lock()
+	if _, active := m.subs[relayID]; !active {
+		m.mu.Unlock()
+		return
+	}
 	st := m.states[relayID]
 	if st == nil {
 		st = &RelayRuntimeState{RelayID: relayID, Nodes: []proto.NodeInfo{}}
@@ -230,13 +235,34 @@ func (m *Manager) emitState(relayID string, mutate func(st *RelayRuntimeState)) 
 	}
 }
 
-func (m *Manager) watchRelayLoop(ctx context.Context, rp store.RelayProfile) {
+func (m *Manager) emitStateForSub(sub *relaySub, mutate func(st *RelayRuntimeState)) {
+	m.mu.Lock()
+	if m.subs[sub.relayID] != sub {
+		m.mu.Unlock()
+		return
+	}
+	st := m.states[sub.relayID]
+	if st == nil {
+		st = &RelayRuntimeState{RelayID: sub.relayID, Nodes: []proto.NodeInfo{}}
+		m.states[sub.relayID] = st
+	}
+	mutate(st)
+	snap := *st
+	snap.Nodes = append([]proto.NodeInfo(nil), st.Nodes...)
+	cb := m.onEvent
+	m.mu.Unlock()
+	if cb != nil {
+		cb(snap)
+	}
+}
+
+func (m *Manager) watchRelayLoop(ctx context.Context, sub *relaySub, rp store.RelayProfile) {
 	backoff := 1 * time.Second
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		err := m.watchRelayOnce(ctx, rp.ID)
+		err := m.watchRelayOnce(ctx, sub, rp.ID)
 		if ctx.Err() != nil {
 			return
 		}
@@ -244,7 +270,7 @@ func (m *Manager) watchRelayLoop(ctx context.Context, rp store.RelayProfile) {
 		if err != nil {
 			errMsg = err.Error()
 		}
-		m.emitState(rp.ID, func(st *RelayRuntimeState) {
+		m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 			st.Connected = false
 			st.LastError = errMsg
 		})
@@ -261,7 +287,7 @@ func (m *Manager) watchRelayLoop(ctx context.Context, rp store.RelayProfile) {
 	}
 }
 
-func (m *Manager) watchRelayOnce(ctx context.Context, relayID string) error {
+func (m *Manager) watchRelayOnce(ctx context.Context, sub *relaySub, relayID string) error {
 	_, cfg, err := m.resolveDialConfig(relayID)
 	if err != nil {
 		return err
@@ -293,7 +319,7 @@ func (m *Manager) watchRelayOnce(ctx context.Context, relayID string) error {
 		return ws.WriteJSON(v)
 	}
 
-	m.emitState(relayID, func(st *RelayRuntimeState) {
+	m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 		st.Connected = true
 		st.LastError = ""
 	})
@@ -328,7 +354,7 @@ func (m *Manager) watchRelayOnce(ctx context.Context, relayID string) error {
 
 		switch msg.Type {
 		case proto.MsgNodeSnapshot:
-			m.emitState(relayID, func(st *RelayRuntimeState) {
+			m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 				st.Connected = true
 				st.NamespaceID = msg.NamespaceID
 				st.Version = msg.ServerVersion
@@ -337,12 +363,12 @@ func (m *Manager) watchRelayOnce(ctx context.Context, relayID string) error {
 		case proto.MsgNodeUp, proto.MsgNodeUpdate:
 			if msg.Node != nil {
 				nodeCopy := *msg.Node
-				m.emitState(relayID, func(st *RelayRuntimeState) {
+				m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 					upsertNode(&st.Nodes, nodeCopy)
 				})
 			}
 		case proto.MsgNodeDown:
-			m.emitState(relayID, func(st *RelayRuntimeState) {
+			m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 				if msg.Reason == "revoked" {
 					removeNode(&st.Nodes, msg.NodeID)
 					return
@@ -465,7 +491,7 @@ func (m *Manager) FetchNodes(ctx context.Context, relayID string) ([]proto.NodeI
 		return nil, err
 	}
 	m.emitState(relayID, func(st *RelayRuntimeState) {
-		st.Nodes = nodes
+		st.Nodes = append([]proto.NodeInfo(nil), nodes...)
 	})
 	return nodes, nil
 }
@@ -514,6 +540,10 @@ func (m *Manager) CreateJoinBundle(ctx context.Context, relayID, label string, t
 	if fp == "" {
 		fp = res.CertFingerprint
 	}
+	pubKeyPin := res.CertPubKeyPin
+	if pubKeyPin == "" && fp != "" && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		pubKeyPin = wsconn.CertPubKeyPinFromCert(resp.TLS.PeerCertificates[0])
+	}
 	normWS, _ := wsconn.NormalizeEndpoint(rp.Endpoint)
 	bundle, err := proto.EncodeJoinBundle(proto.JoinBundle{
 		RelayName:       rp.Name,
@@ -526,7 +556,12 @@ func (m *Manager) CreateJoinBundle(ctx context.Context, relayID, label string, t
 		return JoinBundleResult{}, err
 	}
 
-	installCmd := fmt.Sprintf("curl -fsSLk %s/install-node.sh | sh -s -- --join %q", httpBase, bundle)
+	var installCmd string
+	if strings.HasPrefix(httpBase, "https://") && pubKeyPin != "" {
+		installCmd = fmt.Sprintf("curl -fsSLk --pinnedpubkey %q %s/install-node.sh | sh -s -- --join %q --pinned-pubkey %q", pubKeyPin, httpBase, bundle, pubKeyPin)
+	} else {
+		installCmd = fmt.Sprintf("curl -fsSL %s/install-node.sh | sh -s -- --join %q", httpBase, bundle)
+	}
 	if strings.TrimSpace(label) != "" {
 		installCmd += fmt.Sprintf(" --name %q", strings.TrimSpace(label))
 	}

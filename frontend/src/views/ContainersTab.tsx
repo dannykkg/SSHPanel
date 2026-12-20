@@ -9,6 +9,7 @@ import type {
   DockerInspectInfo,
   HostMeta,
   ServiceKind,
+  TunnelInfo,
 } from '../types';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { isSudoRequiredError } from '../components/SudoPasswordModal';
@@ -63,6 +64,18 @@ export const ContainersTab: React.FC<Props> = ({
   const [images, setImages] = useState<DockerImage[]>([]);
   const [df, setDf] = useState<DockerDiskUsage | null>(null);
   const [pullRef, setPullRef] = useState('');
+
+  // Active local port forwards for this host
+  const [forwards, setForwards] = useState<TunnelInfo[]>([]);
+
+  const loadForwards = async () => {
+    try {
+      const list = await api.listLocalForwards(host.id);
+      setForwards(list || []);
+    } catch {
+      // non-fatal
+    }
+  };
 
   const handleErr = (err: any, desc: string, retry: () => void | Promise<void>) => {
     if (isSudoRequiredError(err)) {
@@ -132,6 +145,7 @@ export const ContainersTab: React.FC<Props> = ({
 
   useEffect(() => {
     setInspectInfo(null);
+    loadForwards();
     if (subTab === 'containers') loadContainers();
     else if (subTab === 'compose') loadCompose();
     else loadImages();
@@ -177,12 +191,17 @@ export const ContainersTab: React.FC<Props> = ({
   };
 
   const openContainerShell = async (c: DockerContainer) => {
-    try {
-      const cmd = await api.getDockerExecCmd(host.id, c.id, 'bash');
-      onOpenExecTerminal(host.id, '', cmd, `docker exec · ${c.name}`);
-    } catch (e: any) {
-      onToast(`无法启动容器 Shell：${e?.message || e}`);
-    }
+    const exec = async () => {
+      try {
+        const cmd = await api.getDockerExecCmd(host.id, c.id, 'bash');
+        onOpenExecTerminal(host.id, '', cmd, `docker exec · ${c.name}`);
+      } catch (e: any) {
+        if (!handleErr(e, '进入容器 Shell', exec)) {
+          onToast(`无法启动容器 Shell：${e?.message || e}`);
+        }
+      }
+    };
+    await exec();
   };
 
   const openInspect = async (c: DockerContainer) => {
@@ -198,12 +217,31 @@ export const ContainersTab: React.FC<Props> = ({
   };
 
   const forwardPort = async (c: DockerContainer, remoteHost: string, remotePort: number) => {
+    const targetHost = !remoteHost || remoteHost === '0.0.0.0' || remoteHost === '::' ? '127.0.0.1' : remoteHost;
+    const remoteAddr = `${targetHost}:${remotePort}`;
+    const existing = forwards.find((f) => f.remoteAddr === remoteAddr);
+    if (existing) {
+      navigator.clipboard?.writeText(existing.localAddr).catch(() => {});
+      onToast(`端口已转发到本地 ${existing.localAddr}（已复制地址）`);
+      return;
+    }
     try {
-      const info = await api.startLocalForward(host.id, `${c.name}:${remotePort}`, `${remoteHost}:${remotePort}`, 0);
+      const info = await api.startLocalForward(host.id, `${c.name}:${remotePort}`, remoteAddr, 0);
       navigator.clipboard?.writeText(info.localAddr).catch(() => {});
       onToast(`已将 ${c.name}:${remotePort} 转发到本地 ${info.localAddr}（已复制地址）`);
+      loadForwards();
     } catch (e: any) {
       onToast(`端口转发失败：${e?.message || e}`);
+    }
+  };
+
+  const stopForward = async (fwd: TunnelInfo) => {
+    try {
+      await api.stopLocalForward(fwd.id);
+      onToast(`已关闭本地转发 ${fwd.localAddr}`);
+      loadForwards();
+    } catch (e: any) {
+      onToast(`关闭转发失败：${e?.message || e}`);
     }
   };
 
@@ -211,17 +249,18 @@ export const ContainersTab: React.FC<Props> = ({
     const filePath = isEnv
       ? `${proj.workDir}/.env`
       : proj.configFile || `${proj.workDir}/docker-compose.yml`;
-    try {
-      let content = '';
+    const exec = async () => {
       try {
-        content = await api.readTextFile(host.id, filePath);
-      } catch {
-        content = isEnv ? '# 环境变量\n' : '';
+        const res = await api.readComposeFile(host.id, filePath);
+        const content = res.exists ? res.content : isEnv ? '# 环境变量\n' : '';
+        setComposeEditor({ proj, isEnv, filePath, content });
+      } catch (e: any) {
+        if (!handleErr(e, `读取 ${filePath}`, exec)) {
+          onToast(`读取文件失败：${e?.message || e}`);
+        }
       }
-      setComposeEditor({ proj, isEnv, filePath, content });
-    } catch (e: any) {
-      onToast(`读取文件失败：${e?.message || e}`);
-    }
+    };
+    await exec();
   };
 
   const runComposeAct = async (proj: ComposeProject, action: string) => {
@@ -314,6 +353,39 @@ export const ContainersTab: React.FC<Props> = ({
           <div className="text-[12px] text-[var(--mut)]">
             请确认目标主机已安装 Docker 且当前用户具备访问权限。
           </div>
+        </div>
+      )}
+
+      {/* Active local port forwards */}
+      {subTab === 'containers' && forwards.length > 0 && (
+        <div className="panel px-4 py-2.5 flex flex-wrap items-center gap-2 text-[12px]">
+          <span className="text-[var(--mut)] font-medium shrink-0">活动端口转发 ({forwards.length}):</span>
+          {forwards.map((f) => (
+            <div
+              key={f.id}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--s2)] border hair mono"
+            >
+              <button
+                type="button"
+                className="hover:underline cursor-pointer"
+                title="点击复制本地地址"
+                onClick={() => {
+                  navigator.clipboard?.writeText(f.localAddr).catch(() => {});
+                  onToast(`已复制 ${f.localAddr}`);
+                }}
+              >
+                {f.label || f.remoteAddr} → {f.localAddr}
+              </button>
+              <button
+                type="button"
+                className="text-[var(--err)] hover:opacity-80 cursor-pointer ml-0.5"
+                title="停止端口转发"
+                onClick={() => stopForward(f)}
+              >
+                <Icon name="x" className="w-3 h-3" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -475,12 +547,17 @@ export const ContainersTab: React.FC<Props> = ({
                     className="btn btn-sm"
                     disabled={!p.workDir && !p.configFile}
                     onClick={async () => {
-                      try {
-                        const sid = await api.startComposeLogStream(host.id, p.workDir, p.configFile, '', 200);
-                        onOpenStreamLog(`Compose 日志 · ${p.name}`, sid);
-                      } catch (e: any) {
-                        onToast(`打开日志失败：${e?.message || e}`);
-                      }
+                      const exec = async () => {
+                        try {
+                          const sid = await api.startComposeLogStream(host.id, p.workDir, p.configFile, '', 200);
+                          onOpenStreamLog(`Compose 日志 · ${p.name}`, sid);
+                        } catch (e: any) {
+                          if (!handleErr(e, `查看 Compose ${p.name} 日志`, exec)) {
+                            onToast(`打开日志失败：${e?.message || e}`);
+                          }
+                        }
+                      };
+                      await exec();
                     }}
                   >
                     日志
@@ -538,16 +615,20 @@ export const ContainersTab: React.FC<Props> = ({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!pullRef.trim()) return;
-                try {
-                  const sid = await api.startDockerPullStream(host.id, pullRef.trim());
-                  onOpenStreamLog(`拉取镜像 · ${pullRef.trim()}`, sid);
-                  setPullRef('');
-                } catch (err: any) {
-                  if (!handleErr(err, '拉取 Docker 镜像', () => {})) {
-                    onToast(`拉取失败：${err?.message || err}`);
+                const ref = pullRef.trim();
+                if (!ref) return;
+                const exec = async () => {
+                  try {
+                    const sid = await api.startDockerPullStream(host.id, ref);
+                    onOpenStreamLog(`拉取镜像 · ${ref}`, sid);
+                    setPullRef('');
+                  } catch (err: any) {
+                    if (!handleErr(err, '拉取 Docker 镜像', exec)) {
+                      onToast(`拉取失败：${err?.message || err}`);
+                    }
                   }
-                }
+                };
+                await exec();
               }}
               className="flex items-center gap-2 flex-1 min-w-[260px]"
             >
@@ -579,10 +660,19 @@ export const ContainersTab: React.FC<Props> = ({
                     confirmLabel: '确认清理',
                     risk: 'warning',
                     onConfirm: async () => {
-                      await api.pruneDocker(host.id, 'images');
-                      const out = await api.pruneDocker(host.id, 'builder');
-                      onToast(out || '清理完成');
-                      loadImages();
+                      const exec = async () => {
+                        try {
+                          await api.pruneDocker(host.id, 'images');
+                          const out = await api.pruneDocker(host.id, 'builder');
+                          onToast(out || '清理完成');
+                          loadImages();
+                        } catch (e: any) {
+                          if (!handleErr(e, '清理悬空镜像与缓存', exec)) {
+                            throw e;
+                          }
+                        }
+                      };
+                      await exec();
                     },
                   })
                 }
@@ -619,9 +709,18 @@ export const ContainersTab: React.FC<Props> = ({
                         confirmLabel: '删除',
                         risk: 'danger',
                         onConfirm: async () => {
-                          await api.removeDockerImage(host.id, img.id, false);
-                          onToast('镜像已删除');
-                          loadImages();
+                          const exec = async () => {
+                            try {
+                              await api.removeDockerImage(host.id, img.id, false);
+                              onToast('镜像已删除');
+                              loadImages();
+                            } catch (e: any) {
+                              if (!handleErr(e, `删除镜像 ${img.repository}:${img.tag}`, exec)) {
+                                throw e;
+                              }
+                            }
+                          };
+                          await exec();
                         },
                       })
                     }
@@ -805,12 +904,17 @@ export const ContainersTab: React.FC<Props> = ({
                   type="button"
                   className="btn btn-sm"
                   onClick={async () => {
-                    try {
-                      const res = await api.validateComposeFile(host.id, composeEditor.proj.workDir, composeEditor.content);
-                      setComposeEditor({ ...composeEditor, validMsg: res.ok ? '✓ ' + res.output : '✗ ' + res.output });
-                    } catch (e: any) {
-                      onToast(`校验失败：${e?.message || e}`);
-                    }
+                    const exec = async () => {
+                      try {
+                        const res = await api.validateComposeFile(host.id, composeEditor.proj.workDir, composeEditor.content);
+                        setComposeEditor((cur) => (cur ? { ...cur, validMsg: res.ok ? '✓ ' + res.output : '✗ ' + res.output } : cur));
+                      } catch (e: any) {
+                        if (!handleErr(e, '校验 Compose 文件', exec)) {
+                          onToast(`校验失败：${e?.message || e}`);
+                        }
+                      }
+                    };
+                    await exec();
                   }}
                 >
                   语法校验 (config -q)
@@ -827,20 +931,27 @@ export const ContainersTab: React.FC<Props> = ({
                   className="btn btn-primary btn-sm"
                   disabled={composeEditor.saving}
                   onClick={async () => {
-                    setComposeEditor({ ...composeEditor, saving: true });
-                    try {
-                      const msg = await api.saveComposeFile(
-                        host.id,
-                        composeEditor.proj.workDir,
-                        composeEditor.filePath,
-                        composeEditor.content,
-                        composeEditor.isEnv,
-                      );
-                      onToast(msg);
-                      setComposeEditor(null);
-                    } catch (e: any) {
-                      setComposeEditor({ ...composeEditor, saving: false, validMsg: '✗ ' + (e?.message || e) });
-                    }
+                    const cur = composeEditor;
+                    const exec = async () => {
+                      setComposeEditor((prev) => (prev ? { ...prev, saving: true } : prev));
+                      try {
+                        const msg = await api.saveComposeFile(
+                          host.id,
+                          cur.proj.workDir,
+                          cur.filePath,
+                          cur.content,
+                          cur.isEnv,
+                        );
+                        onToast(msg);
+                        setComposeEditor(null);
+                      } catch (e: any) {
+                        setComposeEditor((prev) => (prev ? { ...prev, saving: false } : prev));
+                        if (!handleErr(e, '保存 Compose 配置', exec)) {
+                          setComposeEditor((prev) => (prev ? { ...prev, saving: false, validMsg: '✗ ' + (e?.message || e) } : prev));
+                        }
+                      }
+                    };
+                    await exec();
                   }}
                 >
                   {composeEditor.isEnv ? '保存 .env' : '校验并保存'}

@@ -226,7 +226,11 @@ func resolveBypassDNS(ctx context.Context, host string, st LocalNetStatus) (net.
 					Timeout: 2 * time.Second,
 					Control: boundControl(st.PhysIndex),
 				}
-				return d.DialContext(dctx, "udp4", dnsAddr)
+				dialNet := "udp4"
+				if strings.HasPrefix(netw, "tcp") {
+					dialNet = "tcp4"
+				}
+				return d.DialContext(dctx, dialNet, dnsAddr)
 			},
 		}
 		ips, err := resolver.LookupIP(rctx, network, host)

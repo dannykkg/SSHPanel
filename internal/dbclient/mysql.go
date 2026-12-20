@@ -500,7 +500,8 @@ func (m *Manager) MysqlBackup(ctx context.Context, connID, dbName, localPath str
 	_ = pcmd.Stdin.Close()
 	clear(cfgBuf.Bytes())
 
-	outFile, err := os.Create(localPath)
+	tmpPath := localPath + ".part"
+	outFile, err := os.Create(tmpPath)
 	if err != nil {
 		pcmd.Close()
 		return 0, err
@@ -535,7 +536,7 @@ func (m *Manager) MysqlBackup(ctx context.Context, connID, dbName, localPath str
 	waitErr := pcmd.Wait()
 
 	if copyErr != nil || waitErr != nil {
-		_ = os.Remove(localPath)
+		_ = os.Remove(tmpPath)
 		errMsg := strings.TrimSpace(pcmd.Stderr.String())
 		if errMsg == "" && copyErr != nil {
 			errMsg = copyErr.Error()
@@ -547,6 +548,10 @@ func (m *Manager) MysqlBackup(ctx context.Context, connID, dbName, localPath str
 			onProgress(BackupProgress{TaskID: taskID, ConnID: connID, Database: dbName, Bytes: total, Done: true, Error: errMsg})
 		}
 		return 0, fmt.Errorf("备份失败: %s", errMsg)
+	}
+	if err := os.Rename(tmpPath, localPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return total, err
 	}
 
 	if onProgress != nil {
@@ -702,11 +707,36 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// splitSQLStatements splits a multi-statement SQL script by semicolons outside quotes and comments.
+// splitSQLStatements splits a multi-statement SQL script by semicolons outside quotes, dollar-quotes, and comments.
 func splitSQLStatements(src string) []string {
+	return splitSQLStatementsDialect(src, false)
+}
+
+func matchDollarQuoteTag(runes []rune, start int) (string, bool) {
+	if start >= len(runes) || runes[start] != '$' {
+		return "", false
+	}
+	for j := start + 1; j < len(runes); j++ {
+		c := runes[j]
+		if c == '$' {
+			return string(runes[start : j+1]), true
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return "", false
+		}
+		if j == start+1 && c >= '0' && c <= '9' {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func splitSQLStatementsDialect(src string, isPG bool) []string {
 	var stmts []string
 	var cur strings.Builder
 	var quote rune
+	pgEscapeStr := false
+	dollarTag := ""
 	inLineComment := false
 	inBlockComment := false
 
@@ -734,9 +764,21 @@ func splitSQLStatements(src string) []string {
 			}
 			continue
 		}
+		if dollarTag != "" {
+			tagRunes := []rune(dollarTag)
+			if i+len(tagRunes) <= len(runes) && string(runes[i:i+len(tagRunes)]) == dollarTag {
+				cur.WriteString(dollarTag)
+				i += len(tagRunes) - 1
+				dollarTag = ""
+				continue
+			}
+			cur.WriteRune(ch)
+			continue
+		}
 		if quote != 0 {
 			cur.WriteRune(ch)
-			if ch == '\\' && quote != '`' && next != 0 {
+			allowBackslash := (!isPG && quote != '`') || (isPG && pgEscapeStr && quote == '\'')
+			if ch == '\\' && allowBackslash && next != 0 {
 				cur.WriteRune(next)
 				i++
 				continue
@@ -747,12 +789,18 @@ func splitSQLStatements(src string) []string {
 					i++
 				} else {
 					quote = 0
+					pgEscapeStr = false
 				}
 			}
 			continue
 		}
 
 		if ch == '-' && next == '-' {
+			inLineComment = true
+			cur.WriteRune(ch)
+			continue
+		}
+		if !isPG && ch == '#' {
 			inLineComment = true
 			cur.WriteRune(ch)
 			continue
@@ -764,8 +812,28 @@ func splitSQLStatements(src string) []string {
 			i++
 			continue
 		}
+		if ch == '$' {
+			if tag, ok := matchDollarQuoteTag(runes, i); ok {
+				dollarTag = tag
+				cur.WriteString(tag)
+				i += len([]rune(tag)) - 1
+				continue
+			}
+		}
+		if isPG && (ch == 'E' || ch == 'e') && next == '\'' {
+			prevOK := i == 0 || !((runes[i-1] >= 'a' && runes[i-1] <= 'z') || (runes[i-1] >= 'A' && runes[i-1] <= 'Z') || (runes[i-1] >= '0' && runes[i-1] <= '9') || runes[i-1] == '_')
+			if prevOK {
+				quote = '\''
+				pgEscapeStr = true
+				cur.WriteRune(ch)
+				cur.WriteRune(next)
+				i++
+				continue
+			}
+		}
 		if ch == '\'' || ch == '"' || ch == '`' {
 			quote = ch
+			pgEscapeStr = false
 			cur.WriteRune(ch)
 			continue
 		}
@@ -788,7 +856,7 @@ func looksLikeQuery(stmt string) bool {
 	// Skip leading comments and whitespace to inspect the first SQL keyword.
 	s := strings.TrimSpace(stmt)
 	for {
-		if strings.HasPrefix(s, "--") {
+		if strings.HasPrefix(s, "--") || strings.HasPrefix(s, "#") {
 			if nl := strings.IndexByte(s, '\n'); nl >= 0 {
 				s = strings.TrimSpace(s[nl+1:])
 				continue
@@ -812,6 +880,78 @@ func looksLikeQuery(stmt string) bool {
 	switch kw {
 	case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXPLAIN", "WITH", "TABLE", "VALUES":
 		return true
+	case "INSERT", "UPDATE", "DELETE":
+		// Support PostgreSQL / MariaDB `INSERT/UPDATE/DELETE ... RETURNING ...`
+		if hasTopLevelKeyword(s, "RETURNING") {
+			return true
+		}
 	}
 	return false
+}
+
+func hasTopLevelKeyword(sqlText, keyword string) bool {
+	upper := strings.ToUpper(sqlText)
+	kwLen := len(keyword)
+	inSingle, inDouble, inLineCmt, inBlockCmt := false, false, false, false
+	for i := 0; i < len(upper); i++ {
+		c := upper[i]
+		if inLineCmt {
+			if c == '\n' {
+				inLineCmt = false
+			}
+			continue
+		}
+		if inBlockCmt {
+			if c == '*' && i+1 < len(upper) && upper[i+1] == '/' {
+				inBlockCmt = false
+				i++
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				if i+1 < len(upper) && upper[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		if inDouble {
+			if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if c == '-' && i+1 < len(upper) && upper[i+1] == '-' {
+			inLineCmt = true
+			continue
+		}
+		if c == '/' && i+1 < len(upper) && upper[i+1] == '*' {
+			inBlockCmt = true
+			i++
+			continue
+		}
+		if c == '\'' {
+			inSingle = true
+			continue
+		}
+		if c == '"' {
+			inDouble = true
+			continue
+		}
+		if i+kwLen <= len(upper) && upper[i:i+kwLen] == keyword {
+			prevOK := i == 0 || !isIdentByte(upper[i-1])
+			nextOK := i+kwLen == len(upper) || !isIdentByte(upper[i+kwLen])
+			if prevOK && nextOK {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isIdentByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
 }

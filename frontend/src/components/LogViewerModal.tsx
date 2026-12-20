@@ -45,8 +45,9 @@ export const LogViewerModal: React.FC<Props> = ({
   // Live streaming subscription when streamId is provided (e.g. docker logs -f / docker pull)
   useEffect(() => {
     if (!streamId) return;
+    let cancelled = false;
     setStreamActive(true);
-    const offLog = onEvent<string[]>('stream:log:' + streamId, (lines) => {
+    const appendLines = (lines: string[]) => {
       if (!Array.isArray(lines) || lines.length === 0) return;
       setContent((prev) => {
         const next = prev ? prev + '\n' + lines.join('\n') : lines.join('\n');
@@ -56,14 +57,49 @@ export const LogViewerModal: React.FC<Props> = ({
         }
         return next;
       });
-    });
-    const offDone = onEvent<string>('stream:done:' + streamId, (errMsg) => {
+    };
+    const handleDone = (errMsg?: string) => {
       setStreamActive(false);
       if (errMsg) {
         setContent((prev) => (prev ? prev + '\n[流结束] ' + errMsg : '[流结束] ' + errMsg));
       }
+    };
+    let attached = false;
+    const queuedLines: string[][] = [];
+    let queuedDone: { done: boolean; errMsg?: string } = { done: false };
+    const offLog = onEvent<string[]>('stream:log:' + streamId, (lines) => {
+      if (!attached) {
+        queuedLines.push(lines);
+        return;
+      }
+      appendLines(lines);
     });
+    const offDone = onEvent<string>('stream:done:' + streamId, (errMsg) => {
+      if (!attached) {
+        queuedDone = { done: true, errMsg };
+        return;
+      }
+      handleDone(errMsg);
+    });
+    // Drain any early output/done buffered before this component mounted & subscribed
+    api
+      .attachStream(streamId)
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap?.lines && snap.lines.length > 0) appendLines(snap.lines);
+        for (const batch of queuedLines) appendLines(batch);
+        attached = true;
+        if (snap?.done) handleDone(snap.errMsg);
+        else if (queuedDone.done) handleDone(queuedDone.errMsg);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        for (const batch of queuedLines) appendLines(batch);
+        attached = true;
+        if (queuedDone.done) handleDone(queuedDone.errMsg);
+      });
     return () => {
+      cancelled = true;
       offLog();
       offDone();
       api.stopStream(streamId).catch(() => {});

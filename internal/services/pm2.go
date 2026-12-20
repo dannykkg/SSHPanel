@@ -47,13 +47,26 @@ func ListPm2(ctx context.Context, pool *sshpool.Pool, hostID string) ([]Pm2Proce
 }
 
 func ParsePm2JSON(raw string) []Pm2Process {
-	start := strings.IndexByte(raw, '[')
 	end := strings.LastIndexByte(raw, ']')
-	if start == -1 || end <= start {
+	if end <= 0 {
 		return []Pm2Process{}
 	}
+	// PM2 may print "[PM2] ..." banner lines before the JSON array; try each '[' until valid JSON parses.
 	var items []pm2RawItem
-	if err := json.Unmarshal([]byte(raw[start:end+1]), &items); err != nil {
+	parsed := false
+	for offset := 0; offset < end; {
+		idx := strings.IndexByte(raw[offset:end], '[')
+		if idx < 0 {
+			break
+		}
+		pos := offset + idx
+		if err := json.Unmarshal([]byte(raw[pos:end+1]), &items); err == nil {
+			parsed = true
+			break
+		}
+		offset = pos + 1
+	}
+	if !parsed {
 		return []Pm2Process{}
 	}
 	procs := make([]Pm2Process, 0, len(items))

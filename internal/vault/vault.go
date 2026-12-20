@@ -200,18 +200,20 @@ func (vs *VaultSecrets) Zero() {
 }
 
 type Vault struct {
-	mu              sync.RWMutex
-	path            string
-	state           string
-	salt            []byte
-	params          Argon2Params
-	masterKey       []byte
-	secrets         *VaultSecrets
-	lastActivity    time.Time
-	activeOps       atomic.Int64
-	autoLockMinutes atomic.Int64
-	onLock          []func(reason string)
-	stopWatch       chan struct{}
+	mu                 sync.RWMutex
+	path               string
+	state              string
+	salt               []byte
+	params             Argon2Params
+	masterKey          []byte
+	secrets            *VaultSecrets
+	lastActivity       time.Time
+	activeOps          atomic.Int64
+	autoLockMinutes    atomic.Int64
+	failedUnlocks      int
+	unlockBlockedUntil time.Time
+	onLock             []func(reason string)
+	stopWatch          chan struct{}
 }
 
 func NewVault(dataDir string, autoLockMinutes int) *Vault {
@@ -350,6 +352,10 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	if v.state == StateUninitialized {
 		return ErrVaultUninitialized
 	}
+	if now := time.Now(); !v.unlockBlockedUntil.IsZero() && now.Before(v.unlockBlockedUntil) {
+		waitSec := int(v.unlockBlockedUntil.Sub(now).Seconds()) + 1
+		return fmt.Errorf("密码连续错误次数过多，请 %d 秒后重试", waitSec)
+	}
 	raw, err := os.ReadFile(v.path)
 	if err != nil {
 		return fmt.Errorf("read vault.enc: %w", err)
@@ -358,25 +364,42 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	if err := json.Unmarshal(raw, &vf); err != nil {
 		return fmt.Errorf("corrupted vault file: %w", err)
 	}
+	if err := validateArgon2Params(vf.Argon2); err != nil {
+		return fmt.Errorf("invalid vault kdf params: %w", err)
+	}
 	salt, err := base64.StdEncoding.DecodeString(vf.Salt)
-	if err != nil {
-		return fmt.Errorf("invalid vault salt: %w", err)
+	if err != nil || len(salt) < 8 {
+		return fmt.Errorf("invalid vault salt")
 	}
 	nonce, err := base64.StdEncoding.DecodeString(vf.Nonce)
-	if err != nil {
-		return fmt.Errorf("invalid vault nonce: %w", err)
+	if err != nil || len(nonce) != 12 {
+		return fmt.Errorf("invalid vault nonce")
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(vf.Ciphertext)
-	if err != nil {
-		return fmt.Errorf("invalid vault ciphertext: %w", err)
+	if err != nil || len(ciphertext) < 16 {
+		return fmt.Errorf("invalid vault ciphertext")
 	}
 	key := deriveKey(masterPassword, salt, vf.Argon2)
 	plain, err := decryptAESGCM(key, nonce, ciphertext)
 	if err != nil {
 		clear(key)
+		v.failedUnlocks++
+		if v.failedUnlocks >= 4 {
+			shift := v.failedUnlocks - 4
+			if shift > 5 {
+				shift = 5
+			}
+			delay := time.Second << shift
+			if delay > 30*time.Second {
+				delay = 30 * time.Second
+			}
+			v.unlockBlockedUntil = time.Now().Add(delay)
+		}
 		return ErrWrongPassword
 	}
 	defer clear(plain)
+	v.failedUnlocks = 0
+	v.unlockBlockedUntil = time.Time{}
 
 	sec := newEmptySecrets()
 	if err := json.Unmarshal(plain, sec); err != nil {
@@ -701,6 +724,19 @@ func (v *Vault) persistLocked() error {
 	return store.WriteFileAtomic(v.path, raw, 0o600)
 }
 
+func validateArgon2Params(p Argon2Params) error {
+	if p.Time < 1 || p.Time > 64 {
+		return fmt.Errorf("argon2 time out of range: %d", p.Time)
+	}
+	if p.MemoryKB < 8*1024 || p.MemoryKB > 4*1024*1024 {
+		return fmt.Errorf("argon2 memory out of range: %d", p.MemoryKB)
+	}
+	if p.Threads < 1 || p.Threads > 64 {
+		return fmt.Errorf("argon2 threads out of range: %d", p.Threads)
+	}
+	return nil
+}
+
 func deriveKey(password, salt []byte, p Argon2Params) []byte {
 	return argon2.IDKey(password, salt, p.Time, p.MemoryKB, p.Threads, 32)
 }
@@ -714,6 +750,9 @@ func encryptAESGCM(key, nonce, plaintext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, errors.New("invalid gcm nonce length")
+	}
 	return gcm.Seal(nil, nonce, plaintext, nil), nil
 }
 
@@ -725,6 +764,9 @@ func decryptAESGCM(key, nonce, ciphertext []byte) ([]byte, error) {
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, errors.New("invalid gcm nonce length")
 	}
 	return gcm.Open(nil, nonce, ciphertext, nil)
 }

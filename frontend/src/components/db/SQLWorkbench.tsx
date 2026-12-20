@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api } from '../../api/backend';
 import type {
   DBConnMeta,
@@ -59,7 +59,11 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number; value: string; isNull: boolean } | null>(null);
   const [insertModalOpen, setInsertModalOpen] = useState(false);
   const [insertValues, setInsertValues] = useState<Record<string, string>>({});
+  const [insertNulls, setInsertNulls] = useState<Record<string, boolean>>({});
+  const [insertIncluded, setInsertIncluded] = useState<Record<string, boolean>>({});
   const [designerMode, setDesignerMode] = useState<null | 'create' | 'alter'>(null);
+  const connEpochRef = useRef(0);
+  const tableReqRef = useRef(0);
 
   // SQL Console state
   const [sqlText, setSqlText] = useState('SELECT 1;');
@@ -67,31 +71,42 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
   const [runningSQL, setRunningSQL] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
 
-  const loadOverview = async () => {
+  const loadOverview = async (currentDBOverride?: string) => {
+    const epoch = connEpochRef.current;
+    const targetDB = currentDBOverride !== undefined ? currentDBOverride : selectedDB;
     setLoadingOv(true);
     try {
       const ov = isPG ? await api.pgOverview(conn.id) : await api.mysqlOverview(conn.id);
+      if (connEpochRef.current !== epoch) return;
       setOverview(ov);
-      if (!selectedDB && ov.databases.length > 0) {
+      if (!targetDB && ov.databases.length > 0) {
         const preferred =
           ov.databases.find((d) => !['information_schema', 'mysql', 'performance_schema', 'sys'].includes(d.name)) ||
           ov.databases[0];
         setSelectedDB(preferred.name);
       }
     } catch (e: any) {
-      onToast(`连接失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch) onToast(`连接失败：${e?.message || e}`);
     } finally {
-      setLoadingOv(false);
+      if (connEpochRef.current === epoch) setLoadingOv(false);
     }
   };
 
   useEffect(() => {
-    setSelectedDB(conn.defaultDb || (isPG ? 'postgres' : ''));
+    connEpochRef.current += 1;
+    tableReqRef.current += 1;
+    const initDB = conn.defaultDb || (isPG ? 'postgres' : '');
+    setOverview(null);
+    setSelectedDB(initDB);
+    setSchemas(['public']);
+    setSelectedSchema('public');
+    setTables([]);
     setSelectedTable('');
     setSchema(null);
     setRowsRes(null);
     setConsoleRes(null);
-    loadOverview();
+    setEditingCell(null);
+    loadOverview(initDB);
   }, [conn.id]);
 
   // Load schemas (PG) and tables when selectedDB changes
@@ -143,6 +158,8 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     ps = pageSize,
   ) => {
     if (!selectedDB || !tbl) return;
+    const epoch = connEpochRef.current;
+    const reqId = ++tableReqRef.current;
     setLoadingTable(true);
     setEditingCell(null);
     try {
@@ -154,12 +171,17 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
           ? api.pgQueryTableRows(conn.id, selectedDB, selectedSchema, tbl, p, ps, ob, od, wh)
           : api.mysqlQueryTableRows(conn.id, selectedDB, tbl, p, ps, ob, od, wh),
       ]);
+      if (connEpochRef.current !== epoch || tableReqRef.current !== reqId) return;
       setSchema(sc);
       setRowsRes(qr);
     } catch (e: any) {
-      onToast(`查询表失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch && tableReqRef.current === reqId) {
+        onToast(`查询表失败：${e?.message || e}`);
+      }
     } finally {
-      setLoadingTable(false);
+      if (connEpochRef.current === epoch && tableReqRef.current === reqId) {
+        setLoadingTable(false);
+      }
     }
   };
 
@@ -238,8 +260,9 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
 
   const submitInsertRow = async () => {
     const values: Record<string, string | null> = {};
-    for (const [k, v] of Object.entries(insertValues)) {
-      if (v !== '') values[k] = v === '__NULL__' ? null : v;
+    for (const k of Object.keys(insertIncluded)) {
+      if (!insertIncluded[k]) continue;
+      values[k] = insertNulls[k] ? null : (insertValues[k] ?? '');
     }
     try {
       if (isPG) {
@@ -250,6 +273,8 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       onToast('已插入新行');
       setInsertModalOpen(false);
       setInsertValues({});
+      setInsertNulls({});
+      setInsertIncluded({});
       loadTableData();
     } catch (e: any) {
       onToast(`插入失败：${e?.message || e}`);
@@ -392,7 +417,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
             <Icon name="download" className="w-3.5 h-3.5" />
             {backingUp ? '备份中…' : '导出备份'}
           </button>
-          <button type="button" className="btn btn-sm btn-icon" onClick={loadOverview} disabled={loadingOv} title="刷新">
+          <button type="button" className="btn btn-sm btn-icon" onClick={() => loadOverview()} disabled={loadingOv} title="刷新">
             <Icon name="refresh" className={`w-3.5 h-3.5 ${loadingOv ? 'animate-spin' : ''}`} />
           </button>
         </div>
@@ -501,6 +526,8 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                         className="btn btn-sm"
                         onClick={() => {
                           setInsertValues({});
+                          setInsertNulls({});
+                          setInsertIncluded({});
                           setInsertModalOpen(true);
                         }}
                       >
@@ -610,8 +637,9 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                           <input
                                             autoFocus
                                             className="field mono"
-                                            style={{ height: 24, fontSize: 12, minWidth: 100 }}
-                                            value={editingCell.value}
+                                            style={{ height: 24, fontSize: 12, minWidth: 96 }}
+                                            value={editingCell.isNull ? '' : editingCell.value}
+                                            placeholder={editingCell.isNull ? 'NULL' : ''}
                                             onChange={(e) =>
                                               setEditingCell({ ...editingCell, value: e.target.value, isNull: false })
                                             }
@@ -620,6 +648,17 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                               if (e.key === 'Escape') setEditingCell(null);
                                             }}
                                           />
+                                          <button
+                                            type="button"
+                                            className={`btn btn-sm ${editingCell.isNull ? 'btn-secondary' : 'btn-ghost'}`}
+                                            style={{ height: 24, padding: '0 5px', fontSize: 11 }}
+                                            title="切换为 SQL NULL"
+                                            onClick={() =>
+                                              setEditingCell({ ...editingCell, isNull: !editingCell.isNull })
+                                            }
+                                          >
+                                            NULL
+                                          </button>
                                           <button
                                             type="button"
                                             className="btn btn-primary btn-sm"
@@ -970,21 +1009,91 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
               </button>
             </div>
             <div className="p-5 overflow-auto scroll space-y-3">
-              {schema.columns.map((c) => (
+              {schema.columns.map((c) => {
+                const isNull = Boolean(insertNulls[c.name]);
+                const included = Boolean(insertIncluded[c.name]);
+                return (
                 <div key={c.name}>
-                  <label className="block text-[12px] mb-1">
-                    <span className="mono font-medium">{c.name}</span>
-                    <span className="text-[var(--mut)] ml-1.5 mono text-[11px]">{c.type}</span>
-                    {c.extra && <span className="text-[var(--acc)] ml-1.5 text-[11px]">({c.extra})</span>}
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-[12px]">
+                      <span className="mono font-medium">{c.name}</span>
+                      <span className="text-[var(--mut)] ml-1.5 mono text-[11px]">{c.type}</span>
+                      {c.extra && <span className="text-[var(--acc)] ml-1.5 text-[11px]">({c.extra})</span>}
+                    </label>
+                    <div className="flex items-center gap-2 text-[11px] text-[var(--mut)]">
+                      {c.nullable && (
+                        <label className="flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={isNull}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setInsertNulls((p) => ({ ...p, [c.name]: checked }));
+                              setInsertIncluded((p) => ({ ...p, [c.name]: checked || (insertValues[c.name] ?? '') !== '' }));
+                            }}
+                          />
+                          NULL
+                        </label>
+                      )}
+                      {!isNull && (
+                        <button
+                          type="button"
+                          className={`hover:underline cursor-pointer ${included && (insertValues[c.name] ?? '') === '' ? 'text-[var(--acc)]' : ''}`}
+                          title="显式写入空字符串 ''"
+                          onClick={() => {
+                            setInsertValues((p) => ({ ...p, [c.name]: '' }));
+                            setInsertNulls((p) => ({ ...p, [c.name]: false }));
+                            setInsertIncluded((p) => ({ ...p, [c.name]: true }));
+                          }}
+                        >
+                          空串 ""
+                        </button>
+                      )}
+                      {included && (
+                        <button
+                          type="button"
+                          className="hover:underline cursor-pointer"
+                          title="跳过该字段（使用数据库默认值）"
+                          onClick={() => {
+                            setInsertValues((p) => {
+                              const next = { ...p };
+                              delete next[c.name];
+                              return next;
+                            });
+                            setInsertNulls((p) => ({ ...p, [c.name]: false }));
+                            setInsertIncluded((p) => ({ ...p, [c.name]: false }));
+                          }}
+                        >
+                          默认
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <input
                     className="field mono"
-                    value={insertValues[c.name] || ''}
-                    onChange={(e) => setInsertValues((p) => ({ ...p, [c.name]: e.target.value }))}
-                    placeholder={c.default ? `默认: ${c.default}` : c.nullable ? '留空跳过，填 __NULL__ 写入 NULL' : '必填'}
+                    disabled={isNull}
+                    value={isNull ? '' : (insertValues[c.name] ?? '')}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setInsertValues((p) => ({ ...p, [c.name]: val }));
+                      setInsertNulls((p) => ({ ...p, [c.name]: false }));
+                      setInsertIncluded((p) => ({ ...p, [c.name]: true }));
+                    }}
+                    placeholder={
+                      isNull
+                        ? 'NULL'
+                        : included && (insertValues[c.name] ?? '') === ''
+                          ? '空字符串 ""'
+                          : c.default
+                            ? `默认: ${c.default}（留空跳过）`
+                            : c.nullable
+                              ? '留空跳过；勾选 NULL 写入 NULL'
+                              : '必填'
+                    }
                   />
                 </div>
-              ))}
+                );
+              })}
             </div>
             <div className="px-5 py-3 border-t hair flex justify-end gap-2">
               <button type="button" className="btn btn-sm" onClick={() => setInsertModalOpen(false)}>

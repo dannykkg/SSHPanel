@@ -72,12 +72,25 @@ func (a *App) ListRelayRuntimeStates() ([]relayClient.RelayRuntimeState, error) 
 }
 
 func (a *App) TestRelayConnection(endpoint, certFingerprint, masterToken string, bypassTun bool) (proto.ServerStatusResponse, error) {
+	return a.TestRelayConnectionByID("", endpoint, certFingerprint, masterToken, bypassTun)
+}
+
+func (a *App) TestRelayConnectionByID(relayID, endpoint, certFingerprint, masterToken string, bypassTun bool) (proto.ServerStatusResponse, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return proto.ServerStatusResponse{}, err
 	}
+	tok := strings.TrimSpace(masterToken)
+	if tok == "" && strings.TrimSpace(relayID) != "" {
+		sec, err := a.vault.GetRelaySecretCopy(strings.TrimSpace(relayID))
+		if err != nil {
+			return proto.ServerStatusResponse{}, err
+		}
+		tok = string(sec.MasterToken)
+		sec.Zero()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	return a.relayMgr.CheckRelayStatus(ctx, endpoint, certFingerprint, masterToken, bypassTun)
+	return a.relayMgr.CheckRelayStatus(ctx, endpoint, certFingerprint, tok, bypassTun)
 }
 
 func (a *App) SaveRelayProfile(in RelayProfileInput) (store.RelayProfile, error) {

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -38,6 +39,7 @@ type AgentStatus struct {
 
 // Agent runs the controlled-node lifecycle (shared identically by SSHPanel Desktop and sp-node CLI).
 type Agent struct {
+	lifecycleMu   sync.Mutex
 	mu            sync.Mutex
 	cfg           NodeConfig
 	dialFunc      wsconn.DialFunc
@@ -121,14 +123,17 @@ func (a *Agent) Start(cfg NodeConfig) error {
 	if cfg.RelayEndpoint == "" || cfg.NodeToken == "" {
 		return errors.New("节点尚未配对 Relay（缺少地址或 NodeToken）")
 	}
-	if cfg.LocalSSHPort <= 0 {
+	if cfg.LocalSSHPort <= 0 || cfg.LocalSSHPort > 65535 {
 		cfg.LocalSSHPort = proto.DefaultSSHPort
 	}
 	if cfg.Mode == "" {
 		cfg.Mode = "desktop"
 	}
 
-	a.Stop()
+	a.lifecycleMu.Lock()
+	defer a.lifecycleMu.Unlock()
+
+	a.stopLocked()
 
 	var instLock *InstanceLock
 	if a.lockPath != "" {
@@ -197,6 +202,12 @@ func (a *Agent) Start(cfg NodeConfig) error {
 }
 
 func (a *Agent) Stop() {
+	a.lifecycleMu.Lock()
+	defer a.lifecycleMu.Unlock()
+	a.stopLocked()
+}
+
+func (a *Agent) stopLocked() {
 	a.mu.Lock()
 	cancel := a.cancel
 	done := a.done
@@ -309,17 +320,22 @@ func (a *Agent) connectAndServeOnce(ctx context.Context, cfg NodeConfig) (revoke
 
 	hostname, _ := os.Hostname()
 	sshReady := ProbeLocalSSH(cfg.LocalSSHPort)
+	hostKeyPub := ""
+	if sshReady {
+		hostKeyPub = ProbeLocalSSHHostKey(cfg.LocalSSHPort)
+	}
 	if err := sendJSON(proto.ControlMsg{
-		Type:       proto.MsgHello,
-		NodeID:     cfg.NodeID,
-		Name:       cfg.NodeName,
-		Hostname:   hostname,
-		OSFamily:   runtime.GOOS,
-		Arch:       runtime.GOARCH,
-		SSHPort:    cfg.LocalSSHPort,
-		SSHReady:   sshReady,
-		Mode:       cfg.Mode,
-		AppVersion: proto.Version,
+		Type:          proto.MsgHello,
+		NodeID:        cfg.NodeID,
+		Name:          cfg.NodeName,
+		Hostname:      hostname,
+		OSFamily:      runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		SSHPort:       cfg.LocalSSHPort,
+		SSHReady:      sshReady,
+		SSHHostKeyPub: hostKeyPub,
+		Mode:          cfg.Mode,
+		AppVersion:    proto.Version,
 	}); err != nil {
 		return false, err
 	}
@@ -345,6 +361,9 @@ func (a *Agent) connectAndServeOnce(ctx context.Context, cfg NodeConfig) (revoke
 				return
 			case <-ticker.C:
 				ready := ProbeLocalSSH(cfg.LocalSSHPort)
+				if ready && hostKeyPub == "" {
+					hostKeyPub = ProbeLocalSSHHostKey(cfg.LocalSSHPort)
+				}
 				a.updateStatus(func(s *AgentStatus) {
 					s.LocalSSHReady = ready
 				})
@@ -352,6 +371,7 @@ func (a *Agent) connectAndServeOnce(ctx context.Context, cfg NodeConfig) (revoke
 					Type:          proto.MsgHeartbeat,
 					SSHPort:       cfg.LocalSSHPort,
 					SSHReady:      ready,
+					SSHHostKeyPub: hostKeyPub,
 					ActiveStreams: int(a.activeStreams.Load()),
 				}); err != nil {
 					_ = ws.Close()
@@ -394,7 +414,8 @@ func (a *Agent) handleOpenStream(
 	streamID string,
 	sendControl func(any) error,
 ) {
-	// Security invariant: ONLY ever dial loopback 127.0.0.1:<configured SSH port>.
+	// Security invariant: ONLY ever dial loopback 127.0.0.1:<configured SSH port>
+	// and verify the target speaks SSH ("SSH-") before forwarding any bytes.
 	localAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.LocalSSHPort))
 	localConn, err := net.DialTimeout("tcp", localAddr, 5*time.Second)
 	if err != nil {
@@ -407,6 +428,31 @@ func (a *Agent) handleOpenStream(
 		return
 	}
 	defer localConn.Close()
+
+	// Verify SSH protocol banner before establishing the relay data stream
+	_ = localConn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	bannerBuf := make([]byte, 256)
+	bannerLen := 0
+	for bannerLen < 4 {
+		n, rerr := localConn.Read(bannerBuf[bannerLen:])
+		if n > 0 {
+			bannerLen += n
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	_ = localConn.SetReadDeadline(time.Time{})
+	banner := bannerBuf[:bannerLen]
+	if !bytes.HasPrefix(banner, []byte("SSH-")) {
+		_ = sendControl(proto.ControlMsg{
+			Type:     proto.MsgStreamError,
+			StreamID: streamID,
+			Code:     "local_not_ssh",
+			Message:  fmt.Sprintf("被控机本地端口 %s 未返回有效的 SSH 协议头，已拒绝透传", localAddr),
+		})
+		return
+	}
 
 	streamPath := "/ws/stream?streamId=" + url.QueryEscape(streamID)
 	streamCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
@@ -453,6 +499,12 @@ func (a *Agent) handleOpenStream(
 	}()
 	go func() {
 		defer wg.Done()
+		if len(banner) > 0 {
+			if _, werr := relayConn.Write(banner); werr != nil {
+				_ = relayConn.Close()
+				return
+			}
+		}
 		_, _ = io.Copy(relayConn, localConn)
 		_ = relayConn.Close()
 	}()

@@ -14,7 +14,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/pkg/sftp"
+
 	"sshpanel/internal/agentvault"
+	"sshpanel/internal/sshpool"
 )
 
 // OpenSSH single-letter flags that take an argument (for accurate parsing of `sp ssh` and `rsync -e "sp ssh"`).
@@ -292,21 +295,24 @@ func runDial(ticket string) int {
 		return 1
 	}
 
-	var wg sync.WaitGroup
-	wg.Add(2)
+	outDone := make(chan struct{})
 	go func() {
-		defer wg.Done()
 		_, _ = io.Copy(conn, os.Stdin)
+		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
 	}()
 	go func() {
-		defer wg.Done()
+		defer close(outDone)
 		_, _ = io.Copy(os.Stdout, reader)
 	}()
-	wg.Wait()
+	<-outDone
+	_ = conn.Close()
 	return 0
 }
 
-// ParseSSHArgs locates the host alias index among standard OpenSSH flags (handling rsync -e "sp ssh").
+// ParseSSHArgs locates the host alias index among standard OpenSSH flags (handling rsync -e "sp ssh"
+// and combined short flags such as -tl root or -4p 2222).
 func ParseSSHArgs(args []string) (aliasIdx int, alias string, err error) {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -317,10 +323,13 @@ func ParseSSHArgs(args []string) (aliasIdx int, alias string, err error) {
 			break
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			flagChar := a[1]
-			if strings.ContainsRune(sshFlagsWithArg, rune(flagChar)) {
-				if len(a) == 2 {
-					i++ // skip flag's argument
+			for j := 1; j < len(a); j++ {
+				if strings.ContainsRune(sshFlagsWithArg, rune(a[j])) {
+					// If this arg-taking flag is the last char in the cluster, consume next argv item.
+					if j == len(a)-1 {
+						i++
+					}
+					break
 				}
 			}
 			continue
@@ -330,25 +339,73 @@ func ParseSSHArgs(args []string) (aliasIdx int, alias string, err error) {
 	return -1, "", errors.New("未指定目标主机别名")
 }
 
-func stripUserPrefix(hostArg string) string {
-	if idx := strings.LastIndex(hostArg, "@"); idx >= 0 {
-		return hostArg[idx+1:]
+// stripUserAndPortFlags removes -l <user> (and combined e.g. -tl <user> -> -t) so callers like rsync
+// cannot override the authoritative Vault username.
+func stripLoginFlag(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			var kept strings.Builder
+			kept.WriteByte('-')
+			skipNext := false
+			for j := 1; j < len(a); j++ {
+				ch := a[j]
+				if ch == 'l' {
+					if j == len(a)-1 {
+						skipNext = true
+					}
+					break
+				}
+				if strings.ContainsRune(sshFlagsWithArg, rune(ch)) {
+					kept.WriteString(a[j:])
+					if j == len(a)-1 && i+1 < len(args) {
+						out = append(out, kept.String(), args[i+1])
+						i++
+						kept.Reset()
+					}
+					break
+				}
+				kept.WriteByte(ch)
+			}
+			if kept.Len() > 1 {
+				out = append(out, kept.String())
+			}
+			if skipNext && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		out = append(out, a)
 	}
-	return hostArg
+	return out
+}
+
+func quoteOpenSSHPath(p string) string {
+	if strings.ContainsAny(p, " \t\"'") {
+		return `"` + strings.ReplaceAll(p, `"`, `\"`) + `"`
+	}
+	return p
 }
 
 func buildCommonOpenSSHOpts(selfExe string, resp agentvault.RPCResponse) ([]string, []string) {
+	quotedSelf := sshpool.ShellQuote(selfExe)
 	opts := []string{
+		"-F", "/dev/null",
 		"-o", "StrictHostKeyChecking=yes",
 		"-o", "UserKnownHostsFile=/dev/null",
 		"-o", "GlobalKnownHostsFile=/dev/null",
-		"-o", fmt.Sprintf("KnownHostsCommand=%s --known-hosts %s", selfExe, resp.SessionTicket),
+		"-o", fmt.Sprintf("KnownHostsCommand=%s --known-hosts %s", quotedSelf, resp.SessionTicket),
 		"-o", "IdentitiesOnly=no",
 		"-o", "PasswordAuthentication=no",
-		"-o", "IdentityAgent=" + resp.AgentSock,
+		"-o", "IdentityAgent=" + quoteOpenSSHPath(resp.AgentSock),
 	}
 	if resp.BypassTun {
-		opts = append(opts, "-o", fmt.Sprintf("ProxyCommand=%s --dial %s", selfExe, resp.SessionTicket))
+		opts = append(opts, "-o", fmt.Sprintf("ProxyCommand=%s --dial %s", quotedSelf, resp.SessionTicket))
 	}
 
 	env := append([]string{}, os.Environ()...)
@@ -362,17 +419,20 @@ func runBuiltinExec(ticket string, args []string, aliasIdx int) int {
 	isSubsystem := false
 	for i := 0; i < aliasIdx; i++ {
 		a := args[i]
+		if a == "--" {
+			break
+		}
 		if !strings.HasPrefix(a, "-") || len(a) < 2 {
 			continue
 		}
-		flagChar := a[1]
-		if strings.ContainsRune(sshFlagsWithArg, rune(flagChar)) {
-			if len(a) == 2 {
-				i++
+		for j := 1; j < len(a); j++ {
+			ch := a[j]
+			if strings.ContainsRune(sshFlagsWithArg, rune(ch)) {
+				if j == len(a)-1 {
+					i++
+				}
+				break
 			}
-			continue
-		}
-		for _, ch := range a[1:] {
 			switch ch {
 			case 't':
 				forceTTY = true
@@ -519,41 +579,140 @@ func runSSH(args []string) int {
 
 	sshArgs := append([]string{}, opts...)
 	sshArgs = append(sshArgs, "-p", strconv.Itoa(resp.Port))
-	sshArgs = append(sshArgs, args[:aliasIdx]...)
+	sshArgs = append(sshArgs, stripLoginFlag(args[:aliasIdx])...)
 	sshArgs = append(sshArgs, fmt.Sprintf("%s@%s", resp.Username, resp.Host))
 	sshArgs = append(sshArgs, args[aliasIdx+1:]...)
 
-	return execNative("/usr/bin/ssh", sshArgs, env)
+	return execNative(resolveNativeBin("ssh", "/usr/bin/ssh"), sshArgs, env)
+}
+
+func resolveNativeBin(name, fallback string) string {
+	if p, err := exec.LookPath(name); err == nil && p != "" {
+		return p
+	}
+	return fallback
+}
+
+func stripUserPrefix(hostArg string) string {
+	if idx := strings.LastIndex(hostArg, "@"); idx >= 0 {
+		return hostArg[idx+1:]
+	}
+	return hostArg
+}
+
+func formatSCPHost(host string) string {
+	if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+		return "[" + host + "]"
+	}
+	return host
+}
+
+func isRemoteSCPArg(a string) (alias, remotePath string, ok bool) {
+	colon := strings.IndexByte(a, ':')
+	if colon <= 0 {
+		return "", "", false
+	}
+	prefix := a[:colon]
+	if strings.Contains(prefix, "/") || strings.Contains(prefix, `\`) {
+		return "", "", false
+	}
+	// Avoid misinterpreting Windows drive letters like C:\foo as remote alias
+	if len(prefix) == 1 && len(a) > 2 && (a[2] == '\\' || a[2] == '/') {
+		return "", "", false
+	}
+	return stripUserPrefix(prefix), a[colon+1:], true
+}
+
+func runBuiltinSFTPTransfer(ticket, direction string, localPaths []string, localIsDir bool, remotePaths []string, recursive bool) error {
+	conn, err := net.Dial("unix", socketPath())
+	if err != nil {
+		return fmt.Errorf("无法连接 SSHPanel: %w", err)
+	}
+	defer conn.Close()
+
+	b, _ := json.Marshal(agentvault.RPCRequest{Action: "sftp_pipe", Ticket: ticket})
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return err
+	}
+	reader := bufio.NewReader(conn)
+	line, err := reader.ReadBytes('\n')
+	if err != nil {
+		return err
+	}
+	var ack agentvault.RPCResponse
+	if err := json.Unmarshal(line, &ack); err != nil || !ack.OK {
+		if ack.Error != "" {
+			return errors.New(ack.Error)
+		}
+		return errors.New("SFTP 通道建立失败")
+	}
+
+	sc, err := sftp.NewClientPipe(reader, conn)
+	if err != nil {
+		return fmt.Errorf("初始化 SFTP 客户端失败: %w", err)
+	}
+	defer sc.Close()
+
+	switch direction {
+	case "upload":
+		remoteDst := ""
+		if len(remotePaths) > 0 {
+			remoteDst = remotePaths[0]
+		}
+		return agentvault.SFTPUploadAll(sc, localPaths, remoteDst, recursive)
+	case "download":
+		return agentvault.SFTPDownloadAll(sc, remotePaths, localPaths[0], localIsDir, recursive)
+	default:
+		return errors.New("不支持的传输方向")
+	}
 }
 
 func runSCP(args []string) int {
 	var alias string
-	var aliasPos int = -1
 	recursive := false
 	type posArg struct {
-		idx int
-		val string
+		idx        int
+		val        string
+		isRemote   bool
+		remotePath string
 	}
 	var positionals []posArg
+	afterDoubleDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			if strings.ContainsRune(scpFlagsWithArg, rune(a[1])) && len(a) == 2 {
-				i++
-			} else if strings.ContainsRune(a[1:], 'r') {
-				recursive = true
+		if !afterDoubleDash && a == "--" {
+			afterDoubleDash = true
+			continue
+		}
+		if !afterDoubleDash && strings.HasPrefix(a, "-") && len(a) > 1 {
+			for j := 1; j < len(a); j++ {
+				ch := a[j]
+				if ch == 'r' {
+					recursive = true
+				}
+				if strings.ContainsRune(scpFlagsWithArg, rune(ch)) {
+					if j == len(a)-1 {
+						i++
+					}
+					break
+				}
 			}
 			continue
 		}
-		positionals = append(positionals, posArg{idx: i, val: a})
-		if aliasPos == -1 {
-			if colon := strings.IndexByte(a, ':'); colon > 0 && !strings.Contains(a[:colon], "/") {
-				alias = stripUserPrefix(a[:colon])
-				aliasPos = i
+		pa := posArg{idx: i, val: a}
+		if al, rp, ok := isRemoteSCPArg(a); ok {
+			pa.isRemote = true
+			pa.remotePath = rp
+			if alias == "" {
+				alias = al
+			} else if alias != al {
+				fmt.Fprintln(os.Stderr, "sp scp: 不支持同时在两个不同远端主机之间传输")
+				return 2
 			}
 		}
+		positionals = append(positionals, pa)
 	}
-	if aliasPos == -1 || alias == "" || len(positionals) < 2 {
+	if alias == "" || len(positionals) < 2 {
 		fmt.Fprintln(os.Stderr, "sp scp: 未在参数中找到 <主机别名>:<远端路径>")
 		return 2
 	}
@@ -570,13 +729,18 @@ func runSCP(args []string) int {
 
 	if resp.ExecMode == "builtin" || resp.AuthType == "password" {
 		last := positionals[len(positionals)-1]
-		var direction, remotePath string
+		var direction string
 		var localPaths []string
-		if last.idx == aliasPos {
+		var remotePaths []string
+		var localIsDir bool
+		if last.isRemote {
 			direction = "upload"
-			colon := strings.IndexByte(last.val, ':')
-			remotePath = last.val[colon+1:]
+			remotePaths = []string{last.remotePath}
 			for _, p := range positionals[:len(positionals)-1] {
+				if p.isRemote {
+					fmt.Fprintln(os.Stderr, "sp scp: 上传模式的源路径必须是本地文件")
+					return 2
+				}
 				abs, aerr := filepath.Abs(p.val)
 				if aerr != nil {
 					fmt.Fprintln(os.Stderr, "sp scp:", aerr)
@@ -586,24 +750,22 @@ func runSCP(args []string) int {
 			}
 		} else {
 			direction = "download"
-			colon := strings.IndexByte(args[aliasPos], ':')
-			remotePath = args[aliasPos][colon+1:]
+			localIsDir = strings.HasSuffix(last.val, "/") || strings.HasSuffix(last.val, string(os.PathSeparator))
 			abs, aerr := filepath.Abs(last.val)
 			if aerr != nil {
 				fmt.Fprintln(os.Stderr, "sp scp:", aerr)
 				return 1
 			}
 			localPaths = []string{abs}
+			for _, p := range positionals[:len(positionals)-1] {
+				if !p.isRemote {
+					fmt.Fprintln(os.Stderr, "sp scp: 下载模式的源路径必须是远端路径")
+					return 2
+				}
+				remotePaths = append(remotePaths, p.remotePath)
+			}
 		}
-		_, err := rpcCall(agentvault.RPCRequest{
-			Action:     "sftp_transfer",
-			Ticket:     resp.SessionTicket,
-			Direction:  direction,
-			LocalPaths: localPaths,
-			RemotePath: remotePath,
-			Recursive:  recursive,
-		})
-		if err != nil {
+		if err := runBuiltinSFTPTransfer(resp.SessionTicket, direction, localPaths, localIsDir, remotePaths, recursive); err != nil {
 			fmt.Fprintln(os.Stderr, "sp scp:", err)
 			return 1
 		}
@@ -615,15 +777,18 @@ func runSCP(args []string) int {
 
 	rewritten := make([]string, len(args))
 	copy(rewritten, args)
-	colon := strings.IndexByte(rewritten[aliasPos], ':')
-	remotePath := rewritten[aliasPos][colon+1:]
-	rewritten[aliasPos] = fmt.Sprintf("%s@%s:%s", resp.Username, resp.Host, remotePath)
+	scpHost := formatSCPHost(resp.Host)
+	for _, p := range positionals {
+		if p.isRemote {
+			rewritten[p.idx] = fmt.Sprintf("%s@%s:%s", resp.Username, scpHost, p.remotePath)
+		}
+	}
 
 	scpArgs := append([]string{}, opts...)
 	scpArgs = append(scpArgs, "-P", strconv.Itoa(resp.Port))
 	scpArgs = append(scpArgs, rewritten...)
 
-	return execNative("/usr/bin/scp", scpArgs, env)
+	return execNative(resolveNativeBin("scp", "/usr/bin/scp"), scpArgs, env)
 }
 
 func execNative(bin string, args []string, env []string) int {

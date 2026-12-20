@@ -63,10 +63,16 @@ jobs:
           mkdir -p build/bin/SSHPanel.app/Contents/Resources/relay
           cp bin/relay/*.gz build/bin/SSHPanel.app/Contents/Resources/relay/
 
-      - name: Package macOS zip
+      - name: Package macOS DMG
         run: |
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent build/bin/SSHPanel.app "dist/SSHPanel-darwin-${{ matrix.arch }}.zip"
+          stage="dist/dmg-${{ matrix.arch }}"
+          rm -rf "${stage}"
+          mkdir -p "${stage}"
+          cp -R build/bin/SSHPanel.app "${stage}/"
+          ln -s /Applications "${stage}/Applications"
+          hdiutil create -volname "SSHPanel" -srcfolder "${stage}" -ov -format UDZO "dist/SSHPanel-macOS-${{ matrix.arch }}.dmg"
+          rm -rf "${stage}"
           if [ "${{ matrix.arch }}" = "arm64" ]; then
             cp bin/relay/*.gz dist/
           fi
@@ -116,18 +122,19 @@ jobs:
       - name: Package Windows zip
         shell: pwsh
         run: |
-          $stage = "dist\SSHPanel-windows-${{ matrix.arch }}"
+          $archLabel = if ("${{ matrix.arch }}" -eq "amd64") { "x64" } else { "${{ matrix.arch }}" }
+          $stage = "dist\SSHPanel-Windows-$archLabel"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item -Force "build\bin\SSHPanel.exe" $stage
           Copy-Item -Force "build\bin\sp.exe" $stage
           Copy-Item -Recurse -Force "build\bin\relay" (Join-Path $stage "relay")
-          Compress-Archive -Path "$stage\*" -DestinationPath "dist\SSHPanel-windows-${{ matrix.arch }}.zip" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\SSHPanel-Windows-$archLabel.zip" -Force
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-windows-${{ matrix.arch }}
-          path: dist/SSHPanel-windows-${{ matrix.arch }}.zip
+          path: dist/SSHPanel-Windows-*.zip
           if-no-files-found: error
 
   publish:
@@ -157,13 +164,13 @@ jobs:
           body: |
             ## Downloads
 
-            - **macOS (Apple Silicon)**: `SSHPanel-darwin-arm64.zip`
-            - **macOS (Intel)**: `SSHPanel-darwin-amd64.zip`
-            - **Windows (x64)**: `SSHPanel-windows-amd64.zip`
-            - **Windows (ARM64)**: `SSHPanel-windows-arm64.zip`
+            - **macOS (Apple Silicon / M1–M4)**: `SSHPanel-macOS-arm64.dmg`
+            - **macOS (Intel)**: `SSHPanel-macOS-amd64.dmg`
+            - **Windows (x64)**: `SSHPanel-Windows-x64.zip`
+            - **Windows (ARM64)**: `SSHPanel-Windows-arm64.zip`
             - **Linux Relay / Node Binaries**: `sp-relay-linux-*.gz`, `sp-node-linux-*.gz`
 
-            > **macOS Gatekeeper Note**: Open-source builds are currently unsigned. After moving `SSHPanel.app` to `/Applications`, run:
+            > **macOS Gatekeeper Note**: Open-source builds are currently unsigned. Open the `.dmg`, drag `SSHPanel.app` into `Applications`, and run once in Terminal:
             > ```bash
             > xattr -cr /Applications/SSHPanel.app
             > ```

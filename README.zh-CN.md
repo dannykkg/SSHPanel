@@ -59,8 +59,8 @@
 
 ### macOS（Apple Silicon / Intel）
 
-1. 下载 `SSHPanel-darwin-arm64.zip`（M 系列芯片）或 `SSHPanel-darwin-amd64.zip`（Intel 芯片）。
-2. 解压后将 `SSHPanel.app` 拖入 `/Applications`（应用程序）。
+1. 下载 `SSHPanel-macOS-arm64.dmg`（M 系列芯片）或 `SSHPanel-macOS-amd64.dmg`（Intel 芯片）。
+2. 打开 `.dmg` 镜像，将 `SSHPanel.app` 拖入 `Applications`（应用程序）。
 3. 开源预编译包暂未进行 Apple 开发者公证，首次打开若提示“已损坏，无法打开”，在终端执行一次解除隔离属性即可：
    ```bash
    xattr -cr /Applications/SSHPanel.app
@@ -69,7 +69,7 @@
 
 ### Windows（x64 / ARM64）
 
-1. 下载 `SSHPanel-windows-amd64.zip`（或 `SSHPanel-windows-arm64.zip`）。
+1. 下载 `SSHPanel-Windows-x64.zip`（或 `SSHPanel-Windows-arm64.zip`）。
 2. 解压到任意目录（保持 `SSHPanel.exe`、`sp.exe` 和 `relay/` 文件夹同目录），双击运行 `SSHPanel.exe`。
 3. 如遇 Windows SmartScreen 提示未知发布者，点击 **更多信息 → 仍要运行**，或按下方步骤自行从源码编译。
 

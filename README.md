@@ -59,8 +59,8 @@ Download the latest prebuilt binaries from **[GitHub Releases](https://github.co
 
 ### macOS (Apple Silicon & Intel)
 
-1. Download `SSHPanel-darwin-arm64.zip` (Apple Silicon) or `SSHPanel-darwin-amd64.zip` (Intel).
-2. Unzip and drag `SSHPanel.app` into `/Applications`.
+1. Download `SSHPanel-macOS-arm64.dmg` (Apple Silicon) or `SSHPanel-macOS-amd64.dmg` (Intel).
+2. Open the `.dmg` and drag `SSHPanel.app` into `Applications`.
 3. Because open-source releases are currently unsigned, macOS Gatekeeper may display *"SSHPanel.app is damaged and can't be opened"*. Clear the quarantine attribute once:
    ```bash
    xattr -cr /Applications/SSHPanel.app
@@ -69,7 +69,7 @@ Download the latest prebuilt binaries from **[GitHub Releases](https://github.co
 
 ### Windows (x64 & ARM64)
 
-1. Download `SSHPanel-windows-amd64.zip` (or `SSHPanel-windows-arm64.zip`).
+1. Download `SSHPanel-Windows-x64.zip` (or `SSHPanel-Windows-arm64.zip`).
 2. Extract the archive (keep `SSHPanel.exe`, `sp.exe`, and the `relay/` folder together) and run `SSHPanel.exe`.
 3. If Windows SmartScreen warns about an unrecognized app, click **More info → Run anyway** (or build from source below).
 

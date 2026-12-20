@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"image/png"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	relayNode "sshpanel/internal/relay/node"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 	"sshpanel/internal/vault"
@@ -125,5 +128,61 @@ func TestTerminalAndStreamAttachContinuesEmittingLiveOutput(t *testing.T) {
 	mu.Unlock()
 	if !strings.Contains(allLines, "line1") || !strings.Contains(allLines, "line2_after_attach") {
 		t.Fatalf("stream missed lines across AttachStream; got: %q", allLines)
+	}
+}
+
+func TestShouldHideOnCloseAndForceQuit(t *testing.T) {
+	app := NewApp()
+
+	if app.shouldHideOnClose("windows", true, false, "stopped") {
+		t.Fatalf("expected close to exit when local Relay node is stopped")
+	}
+	if app.shouldHideOnClose("windows", true, true, "external") {
+		t.Fatalf("expected close to exit when Relay node is owned by external sp-node")
+	}
+	if app.shouldHideOnClose("windows", false, true, "connected") {
+		t.Fatalf("expected Windows close to exit when system tray is unavailable")
+	}
+	if !app.shouldHideOnClose("windows", true, true, "connected") {
+		t.Fatalf("expected Windows close to hide to tray when tray is active and Relay node is running")
+	}
+	if !app.shouldHideOnClose("darwin", false, true, "connected") {
+		t.Fatalf("expected macOS close to hide when Relay node is running")
+	}
+
+	// Explicit tray quit must bypass hide interception on all platforms.
+	app.forceQuit.Store(true)
+	if app.shouldHideOnClose("windows", true, true, "connected") {
+		t.Fatalf("expected forceQuit to bypass hide on Windows")
+	}
+	if app.shouldHideOnClose("darwin", false, true, "connected") {
+		t.Fatalf("expected forceQuit to bypass hide on macOS")
+	}
+}
+
+func TestTrayStatusTextAndIconResize(t *testing.T) {
+	tip, label := trayStatusText(relayNode.AgentStatus{Running: false, State: "stopped"})
+	if tip != "SSHPanel" || !strings.Contains(label, "未运行") {
+		t.Fatalf("unexpected stopped tray text: tip=%q label=%q", tip, label)
+	}
+	tip, label = trayStatusText(relayNode.AgentStatus{Running: true, State: "connected"})
+	if !strings.Contains(tip, "在线") || !strings.Contains(label, "在线") {
+		t.Fatalf("unexpected connected tray text: tip=%q label=%q", tip, label)
+	}
+	tip, label = trayStatusText(relayNode.AgentStatus{Running: true, State: "external", ExternalPID: 4321})
+	if !strings.Contains(tip, "sp-node") || !strings.Contains(label, "4321") {
+		t.Fatalf("unexpected external tray text: tip=%q label=%q", tip, label)
+	}
+
+	resized, err := resizePNGForTray(appIcon, 32)
+	if err != nil {
+		t.Fatalf("resizePNGForTray: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(resized))
+	if err != nil {
+		t.Fatalf("png.Decode resized icon: %v", err)
+	}
+	if img.Bounds().Dx() != 32 || img.Bounds().Dy() != 32 {
+		t.Fatalf("expected 32x32 resized icon, got %dx%d", img.Bounds().Dx(), img.Bounds().Dy())
 	}
 }

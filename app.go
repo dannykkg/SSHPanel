@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,6 +75,9 @@ type App struct {
 	dbMgr            *dbclient.Manager
 	localMon         *localmon.Collector
 	agentSrv         *agentvault.Server
+	tray             *sysTray
+	forceQuit        atomic.Bool
+	trayNotified     atomic.Bool
 	refreshing       atomic.Bool
 	refreshPending   atomic.Bool
 	skipConfirmMu    sync.Mutex
@@ -115,8 +119,14 @@ func (a *App) startup(ctx context.Context) {
 	})
 	a.pool.SetRelayDialer(a.relayMgr)
 
+	a.tray = startSysTray(appIcon, trayHooks{
+		OnShow: a.showMainWindow,
+		OnQuit: a.requestQuit,
+	})
+
 	a.nodeAgent = relayNode.NewAgentWithLock(netdial.DialContext, relayNode.LockPathForConfig(a.nodeConfigPath()))
 	a.nodeAgent.SetOnStatusChange(func(st relayNode.AgentStatus) {
+		a.updateTrayStatus(st)
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "relay:node:status", st)
 		}
@@ -124,6 +134,7 @@ func (a *App) startup(ctx context.Context) {
 	if ncfg, nerr := relayNode.LoadConfig(a.nodeConfigPath(), "desktop"); nerr == nil && ncfg.Enabled && ncfg.AutoStart && ncfg.NodeToken != "" {
 		_ = a.nodeAgent.Start(ncfg)
 	}
+	a.updateTrayStatus(a.nodeAgent.Status())
 
 	a.dbMgr = dbclient.NewManager(st, v, a.pool)
 	a.localMon = localmon.NewCollector()
@@ -171,18 +182,66 @@ func (a *App) netDialFunc() func(ctx context.Context, host string, port int, byp
 	return netdial.DialContext
 }
 
+func (a *App) showMainWindow() {
+	if a.ctx == nil {
+		return
+	}
+	wailsRuntime.WindowUnminimise(a.ctx)
+	wailsRuntime.WindowShow(a.ctx)
+}
+
+func (a *App) requestQuit() {
+	a.forceQuit.Store(true)
+	if a.ctx != nil {
+		wailsRuntime.Quit(a.ctx)
+	}
+}
+
+func (a *App) updateTrayStatus(st relayNode.AgentStatus) {
+	if a.tray == nil {
+		return
+	}
+	tooltip, menuLabel := trayStatusText(st)
+	a.tray.UpdateStatus(tooltip, menuLabel)
+}
+
+func (a *App) shouldHideOnClose(goos string, trayActive bool, nodeRunning bool, nodeState string) bool {
+	if a.forceQuit.Load() {
+		return false
+	}
+	if !nodeRunning || nodeState == "external" {
+		return false
+	}
+	// On Windows, never hide into an unreachable background process if the system tray failed to initialize.
+	if goos == "windows" && !trayActive {
+		return false
+	}
+	return true
+}
+
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
-	if a.nodeAgent != nil {
-		st := a.nodeAgent.Status()
-		if st.Running && st.State != "external" {
-			wailsRuntime.WindowHide(ctx)
-			return true
+	if a.nodeAgent == nil {
+		return false
+	}
+	st := a.nodeAgent.Status()
+	trayActive := a.tray != nil && a.tray.Active()
+	if a.shouldHideOnClose(runtime.GOOS, trayActive, st.Running, st.State) {
+		wailsRuntime.WindowHide(ctx)
+		if a.tray != nil && a.trayNotified.CompareAndSwap(false, true) {
+			a.tray.Notify(
+				"SSHPanel 已最小化到系统托盘",
+				"本机 Relay 节点仍在后台保持在线。点击右下角托盘图标可重新打开，右键可彻底退出。",
+			)
 		}
+		return true
 	}
 	return false
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.tray != nil {
+		a.tray.Stop()
+	}
 	a.cancelAllTransfers()
 	if a.nodeAgent != nil {
 		a.nodeAgent.Stop()

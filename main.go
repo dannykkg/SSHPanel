@@ -38,6 +38,12 @@ func main() {
 		},
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "com.danny.sshpanel.desktop",
+			OnSecondInstanceLaunch: func(_ options.SecondInstanceData) {
+				app.showMainWindow()
+			},
+		},
 		Mac: &mac.Options{
 			TitleBar:             mac.TitleBarHiddenInset(),
 			WebviewIsTransparent: false,

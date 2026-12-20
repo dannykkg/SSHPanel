@@ -15,6 +15,10 @@
 
 [English](README.md) · **简体中文** · [官方网站](https://dannykkg.github.io/SSHPanel/) · [下载 Release](https://github.com/dannykkg/SSHPanel/releases/latest)
 
+<br />
+
+<img src="docs/images/hero-zh.png" alt="SSHPanel 工作台示意图" width="100%" />
+
 </div>
 
 ---

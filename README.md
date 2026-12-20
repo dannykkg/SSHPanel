@@ -15,6 +15,10 @@ A native, local-first visual server workbench, encrypted SSH Vault, and zero-lea
 
 **English** · [简体中文](README.zh-CN.md) · [Website](https://dannykkg.github.io/SSHPanel/en/) · [Releases](https://github.com/dannykkg/SSHPanel/releases/latest)
 
+<br />
+
+<img src="docs/images/hero-en.png" alt="SSHPanel Workbench Preview" width="100%" />
+
 </div>
 
 ---

@@ -32,27 +32,37 @@ type rawPageIO struct {
 	pageOuts uint64
 }
 
+type rawProcCPU struct {
+	createTime int64
+	cpuTicks   uint64
+}
+
 // Collector tracks previous native counters to compute accurate per-second rates
 // with zero persistent background polling (samples are collected strictly on demand).
 type Collector struct {
-	mu           sync.Mutex
-	lastAt       time.Time
-	lastCores    []rawCoreTicks
-	lastCPU      CPUSnapshot
-	lastNet      map[string]rawNetCounters
-	lastDisk     *rawDiskIO
-	lastPage     *rawPageIO
-	cachedChip   string
-	cachedOS     string
-	cachedPerf   int
-	cachedEff    int
-	cachedCores  int
-	staticLoaded bool
+	mu              sync.Mutex
+	lastAt          time.Time
+	lastCores       []rawCoreTicks
+	lastCPU         CPUSnapshot
+	lastNet         map[string]rawNetCounters
+	lastDisk        *rawDiskIO
+	lastPage        *rawPageIO
+	lastProcAt      time.Time
+	lastProcCPU     map[uint32]rawProcCPU
+	cachedChip      string
+	cachedOS        string
+	cachedPerf      int
+	cachedEff       int
+	cachedCores     int
+	staticLoaded    bool
+	nvidiaSMILooked bool
+	nvidiaSMIPath   string
 }
 
 func NewCollector() *Collector {
 	return &Collector{
-		lastNet: make(map[string]rawNetCounters),
+		lastNet:     make(map[string]rawNetCounters),
+		lastProcCPU: make(map[uint32]rawProcCPU),
 	}
 }
 

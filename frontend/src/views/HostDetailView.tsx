@@ -963,8 +963,9 @@ export const HostDetailView: React.FC<Props> = ({
           : online
             ? `${metrics!.memUsed} / ${metrics!.memTotal}`
             : '—';
+        const liveVols = useLive ? localLive?.disk?.volumes || [] : [];
         const primaryVol = useLive
-          ? localLive!.disk.volumes.find((v) => v.isPrimary) || localLive!.disk.volumes[0]
+          ? liveVols.find((v) => v.isPrimary) || liveVols[0]
           : undefined;
         const diskPctVal = primaryVol
           ? Math.round(primaryVol.usedPct)
@@ -991,7 +992,9 @@ export const HostDetailView: React.FC<Props> = ({
                 `${cpuVal}%`,
                 cpuVal,
                 useLive
-                  ? `Load ${localLive!.system.load1.toFixed(1)}`
+                  ? (localLive!.system.osName || '').toLowerCase().includes('windows') && localLive!.system.load1 === 0
+                    ? `${localLive!.system.logicalCores} 核`
+                    : `Load ${localLive!.system.load1.toFixed(1)}`
                   : '实时差分',
               ],
               [

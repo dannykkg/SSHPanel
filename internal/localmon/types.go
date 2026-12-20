@@ -152,7 +152,7 @@ type ProcessInfo struct {
 }
 
 func classifyProcess(name, cmd string) string {
-	lowName := strings.ToLower(name)
+	lowName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".exe")
 	lowCmd := strings.ToLower(cmd)
 	switch {
 	case strings.Contains(lowName, "mysqld") ||
@@ -161,6 +161,7 @@ func classifyProcess(name, cmd string) string {
 		strings.Contains(lowName, "redis") ||
 		strings.Contains(lowName, "valkey") ||
 		strings.Contains(lowName, "mongod") ||
+		strings.Contains(lowName, "sqlservr") ||
 		strings.Contains(lowName, "clickhouse") ||
 		strings.Contains(lowName, "sqlite"):
 		return "db"
@@ -169,6 +170,8 @@ func classifyProcess(name, cmd string) string {
 		strings.Contains(lowName, "containerd") ||
 		strings.Contains(lowName, "colima") ||
 		strings.Contains(lowName, "limactl") ||
+		strings.Contains(lowName, "vmmem") ||
+		lowName == "wsl" || lowName == "wslhost" || lowName == "wslservice" ||
 		strings.Contains(lowName, "qemu") ||
 		strings.Contains(lowName, "virtualization"):
 		return "container"
@@ -176,12 +179,14 @@ func classifyProcess(name, cmd string) string {
 		strings.Contains(lowName, "caddy") ||
 		strings.Contains(lowName, "traefik") ||
 		strings.Contains(lowName, "haproxy") ||
-		strings.Contains(lowName, "httpd"):
+		strings.Contains(lowName, "httpd") ||
+		lowName == "w3wp":
 		return "web"
 	case lowName == "node" || lowName == "bun" || lowName == "deno" ||
 		strings.HasPrefix(lowName, "python") ||
-		lowName == "go" || lowName == "java" || lowName == "ruby" ||
-		lowName == "php" || lowName == "php-fpm" ||
+		lowName == "go" || lowName == "java" || lowName == "javaw" || lowName == "ruby" ||
+		lowName == "php" || lowName == "php-fpm" || lowName == "php-cgi" ||
+		lowName == "dotnet" ||
 		strings.Contains(lowCmd, "pm2") ||
 		strings.Contains(lowName, "supervisord"):
 		return "runtime"
@@ -268,6 +273,13 @@ func parsePSOutput(raw string, memTotalBytes uint64, topLimit int) (int, []Proce
 	}
 
 	totalCount := len(all)
+	return totalCount, mergeTopProcesses(all, topLimit)
+}
+
+func mergeTopProcesses(all []ProcessInfo, topLimit int) []ProcessInfo {
+	if len(all) == 0 {
+		return []ProcessInfo{}
+	}
 	if topLimit <= 0 || len(all) <= topLimit {
 		sort.Slice(all, func(i, j int) bool {
 			if all[i].CPUPct != all[j].CPUPct {
@@ -275,7 +287,7 @@ func parsePSOutput(raw string, memTotalBytes uint64, topLimit int) (int, []Proce
 			}
 			return all[i].MemBytes > all[j].MemBytes
 		})
-		return totalCount, all
+		return all
 	}
 
 	// Pick union of top CPU and top Memory processes so switching sort mode in UI is rich and accurate.
@@ -312,7 +324,7 @@ func parsePSOutput(raw string, memTotalBytes uint64, topLimit int) (int, []Proce
 			merged = append(merged, byMem[i])
 		}
 	}
-	return totalCount, merged
+	return merged
 }
 
 func splitNFields(s string, n int) []string {

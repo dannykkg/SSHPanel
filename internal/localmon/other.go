@@ -1,4 +1,4 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package localmon
 
@@ -17,10 +17,25 @@ func (c *Collector) collectPlatform(_ context.Context, _ bool) (Snapshot, error)
 			Hostname:     hostname,
 			OSName:       runtime.GOOS,
 			Arch:         runtime.GOARCH,
+			ChipModel:    runtime.GOOS + " / " + runtime.GOARCH,
 			LogicalCores: runtime.NumCPU(),
+		},
+		CPU: CPUSnapshot{
+			IdlePct: 100,
+			Cores:   []CoreUsage{},
+		},
+		Memory: MemorySnapshot{
+			PressureLevel: "normal",
+		},
+		Network: NetworkSnapshot{
+			Interfaces: []NetInterfaceStat{},
+		},
+		Disk: DiskSnapshot{
+			Volumes: []DiskVolume{},
 		},
 		Thermal: ThermalSnapshot{
 			PressureState: "nominal",
 		},
+		Processes: []ProcessInfo{},
 	}, nil
 }

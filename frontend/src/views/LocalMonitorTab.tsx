@@ -320,8 +320,12 @@ export const LocalMonitorTab: React.FC<Props> = ({
   if (!snap) return null;
 
   const { system, cpu, memory, gpu, network, disk, battery, thermal } = snap;
-  const pMeta = pressureMeta(memory.pressureLevel);
-  const tMeta = thermalMeta(thermal.pressureState);
+  const cores = cpu?.cores || [];
+  const interfaces = network?.interfaces || [];
+  const volumes = disk?.volumes || [];
+  const isWinLocal = (system?.osName || '').toLowerCase().includes('windows');
+  const pMeta = pressureMeta(memory?.pressureLevel || 'normal');
+  const tMeta = thermalMeta(thermal?.pressureState || 'nominal');
 
   const memTot = Math.max(memory.totalBytes, 1);
   const appPct = (memory.appBytes * 100) / memTot;
@@ -351,19 +355,23 @@ export const LocalMonitorTab: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--txt)]">
             <Icon name="cpu" className="w-3.5 h-3.5 text-[var(--acc)]" />
-            {system.chipModel}
+            {system.chipModel || system.osName || '本机'}
           </span>
           <span className="text-[var(--mut)]">
             {system.perfCores > 0 && system.effCores > 0
               ? `${system.perfCores}P + ${system.effCores}E (${system.logicalCores}核)`
               : `${system.logicalCores} 逻辑核心`}
           </span>
-          <span className="opacity-30">·</span>
-          <span className="text-[var(--mut)]">
-            负载 <span className="mono text-[var(--txt)]">{system.load1.toFixed(1)}</span> /{' '}
-            <span className="mono">{system.load5.toFixed(1)}</span> /{' '}
-            <span className="mono">{system.load15.toFixed(1)}</span>
-          </span>
+          {(!isWinLocal || system.load1 > 0 || system.load5 > 0 || system.load15 > 0) && (
+            <>
+              <span className="opacity-30">·</span>
+              <span className="text-[var(--mut)]">
+                负载 <span className="mono text-[var(--txt)]">{system.load1.toFixed(1)}</span> /{' '}
+                <span className="mono">{system.load5.toFixed(1)}</span> /{' '}
+                <span className="mono">{system.load15.toFixed(1)}</span>
+              </span>
+            </>
+          )}
           <span className="opacity-30">·</span>
           <span className="text-[var(--mut)]">
             已运行 <span className="text-[var(--txt)]">{formatUptime(system.uptimeSeconds)}</span>
@@ -456,7 +464,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
           />
 
           {/* Per-core grid */}
-          {cpu.cores.length > 0 && (
+          {cores.length > 0 && (
             <div className="space-y-2 pt-1 border-t hair">
               <div className="flex items-center justify-between text-[11.5px] text-[var(--mut)]">
                 <span>分核心负载</span>
@@ -476,10 +484,10 @@ export const LocalMonitorTab: React.FC<Props> = ({
               <div
                 className="grid gap-1.5"
                 style={{
-                  gridTemplateColumns: `repeat(${Math.min(cpu.cores.length, 8)}, minmax(0, 1fr))`,
+                  gridTemplateColumns: `repeat(${Math.min(cores.length, 8)}, minmax(0, 1fr))`,
                 }}
               >
-                {cpu.cores.map((core) => {
+                {cores.map((core) => {
                   const barColor =
                     core.total >= 85
                       ? 'var(--err)'
@@ -576,8 +584,8 @@ export const LocalMonitorTab: React.FC<Props> = ({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[
                   ['App 内存', formatBytes(memory.appBytes), '#7c6cff'],
-                  ['联动 Wired', formatBytes(memory.wiredBytes), '#f59e0b'],
-                  ['已压缩', formatBytes(memory.compressedBytes), '#ec4899'],
+                  [isWinLocal ? '内核非分页' : '联动 Wired', formatBytes(memory.wiredBytes), '#f59e0b'],
+                  [isWinLocal ? '内核分页池' : '已压缩', formatBytes(memory.compressedBytes), '#ec4899'],
                   ['文件缓存', formatBytes(memory.cachedBytes), '#38bdf8'],
                 ].map(([label, val, color]) => (
                   <div key={label} className="rounded-lg bg-[var(--s1)] border hair px-2.5 py-2">
@@ -659,9 +667,9 @@ export const LocalMonitorTab: React.FC<Props> = ({
             gradId="netChart"
           />
 
-          {network.interfaces.length > 0 && (
+          {interfaces.length > 0 && (
             <div className="pt-2 border-t hair space-y-1 max-h-[140px] overflow-y-auto scroll">
-              {network.interfaces.map((iface) => (
+              {interfaces.map((iface) => (
                 <div
                   key={iface.name}
                   className="flex items-center justify-between gap-2 text-[12px] py-1 px-2 rounded-lg hover:bg-[var(--s1)]"
@@ -723,9 +731,9 @@ export const LocalMonitorTab: React.FC<Props> = ({
             gradId="diskChart"
           />
 
-          {disk.volumes.length > 0 && (
+          {volumes.length > 0 && (
             <div className="pt-2 border-t hair space-y-2 max-h-[140px] overflow-y-auto scroll">
-              {disk.volumes.map((v) => (
+              {volumes.map((v) => (
                 <div key={v.mountPoint} className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[12px]">
                     <div className="flex items-center gap-2 min-w-0">
@@ -791,11 +799,18 @@ export const LocalMonitorTab: React.FC<Props> = ({
                 <i style={{ width: `${Math.min(100, gpu.deviceUtilPct)}%` }} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--mut)] mono num">
-                <span>
-                  Renderer {gpu.rendererUtilPct.toFixed(0)}% · Tiler {gpu.tilerUtilPct.toFixed(0)}%
-                </span>
+                {gpu.rendererUtilPct > 0 || gpu.tilerUtilPct > 0 ? (
+                  <span>
+                    Renderer {gpu.rendererUtilPct.toFixed(0)}% · Tiler {gpu.tilerUtilPct.toFixed(0)}%
+                  </span>
+                ) : (
+                  <span>算力占用 {gpu.deviceUtilPct.toFixed(0)}%</span>
+                )}
                 {gpu.inUseMemBytes > 0 && (
-                  <span>显存 {formatBytes(gpu.inUseMemBytes)}</span>
+                  <span>
+                    显存 {formatBytes(gpu.inUseMemBytes)}
+                    {gpu.allocMemBytes > 0 ? ` / ${formatBytes(gpu.allocMemBytes)}` : ''}
+                  </span>
                 )}
               </div>
             </section>

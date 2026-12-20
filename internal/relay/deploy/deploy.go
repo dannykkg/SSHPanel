@@ -80,6 +80,7 @@ func FindOrBuildGzippedBinary(binName, goarch string) ([]byte, error) {
 				_ = os.MkdirAll(outDir, 0o755)
 				tmpBin := filepath.Join(outDir, fmt.Sprintf(".%s-linux-%s.tmp", binName, goarch))
 				cmd := exec.Command(goBin, "build", "-trimpath", "-ldflags=-s -w", "-o", tmpBin, "./cmd/"+binName)
+				hideDeployConsoleWindow(cmd)
 				cmd.Dir = wd
 				cmd.Env = append(os.Environ(),
 					"GOOS=linux",

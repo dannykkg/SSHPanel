@@ -692,7 +692,10 @@ func (c *Collector) readWindowsNVIDIA(ctx context.Context) (GPUSnapshot, Thermal
 		"--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
 		"--format=csv,noheader,nounits",
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		return GPUSnapshot{}, thermal

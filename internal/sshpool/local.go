@@ -49,7 +49,9 @@ func buildLocalWindowsPowerShellCmd(workdir, cmdStr string) *exec.Cmd {
 	}
 	script.WriteString(cmdStr)
 	b64 := encodePowerShellBase64(script.String())
-	return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64)
+	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64)
+	setProcessGroup(cmd)
+	return cmd
 }
 
 func (p *Pool) execLocalWithStdin(ctx context.Context, workdir, cmdStr string, stdinData []byte) (string, error) {

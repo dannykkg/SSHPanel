@@ -444,7 +444,9 @@ func (a *App) OpenLocalSSHSettings() error {
 	case "darwin":
 		return exec.Command("open", "x-apple.systempreferences:com.apple.Sharing-Settings.extension").Start()
 	case "windows":
-		return exec.Command("cmd", "/c", "start", "ms-settings:optionalfeatures").Start()
+		cmd := exec.Command("cmd", "/c", "start", "", "ms-settings:optionalfeatures")
+		hideConsoleWindow(cmd)
+		return cmd.Start()
 	default:
 		if a.ctx != nil {
 			wailsRuntime.EventsEmit(a.ctx, "relay:toast", "请在终端执行 sudo systemctl enable --now sshd")

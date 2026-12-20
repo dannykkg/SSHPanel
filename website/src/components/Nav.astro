@@ -1,0 +1,206 @@
+---
+import Icon from './Icon.astro';
+import { dicts, locales, localePath, withBase, type Locale } from '../i18n';
+import { REPO_URL } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+const { locale } = Astro.props;
+const t = dicts[locale];
+const links = [
+  ['#features', t.nav.features],
+  ['#security', t.nav.security],
+  ['#agent', t.nav.agent],
+  ['#network', t.nav.network],
+  ['#faq', t.nav.faq],
+];
+---
+
+<header class="nav-wrap">
+  <nav class="nav glass container-ish">
+    <a href={localePath(locale)} class="brand" aria-label="SSHPanel">
+      <img src={withBase('appicon.png')} alt="" width="30" height="30" />
+      <span>SSHPanel</span>
+    </a>
+    <ul class="links">
+      {links.map(([href, label]) => <li><a href={href}>{label}</a></li>)}
+    </ul>
+    <div class="right">
+      <a
+        href={REPO_URL}
+        target="_blank"
+        rel="noopener noreferrer"
+        class="gh-btn"
+        aria-label="GitHub"
+        title="GitHub"
+      >
+        <Icon name="github" size={18} />
+      </a>
+      <details class="lang">
+        <summary aria-label={t.footer.language}>
+          <Icon name="globe" size={17} />
+          <span class="lang-cur">{locale.toUpperCase()}</span>
+          <Icon name="chevron" size={14} />
+        </summary>
+        <ul class="lang-menu glass">
+          {
+            locales.map((l) => (
+              <li>
+                <a href={localePath(l)} hreflang={dicts[l].htmlLang} class:list={{ active: l === locale }}>
+                  {dicts[l].langName}
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </details>
+      <a href="#download" class="btn btn-primary nav-dl">
+        <Icon name="download" size={16} />
+        {t.nav.download}
+      </a>
+    </div>
+  </nav>
+</header>
+
+<script>
+  // 点击外部关闭语言菜单
+  document.addEventListener('click', (e) => {
+    document.querySelectorAll<HTMLDetailsElement>('details.lang[open]').forEach((d) => {
+      if (!d.contains(e.target as Node)) d.open = false;
+    });
+  });
+</script>
+
+<style>
+  .nav-wrap {
+    position: sticky;
+    top: 14px;
+    z-index: 50;
+    padding: 0 16px;
+  }
+  .nav {
+    max-width: var(--maxw);
+    margin: 0 auto;
+    height: 60px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px 0 16px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.68);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 17px;
+    letter-spacing: -0.01em;
+  }
+  .brand img {
+    border-radius: 8px;
+  }
+  .links {
+    display: flex;
+    gap: 4px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .links a {
+    display: block;
+    padding: 8px 14px;
+    border-radius: 999px;
+    font-size: 14.5px;
+    color: var(--ink-2);
+    font-weight: 500;
+    transition: background 0.2s, color 0.2s;
+  }
+  .links a:hover {
+    background: rgba(108, 92, 246, 0.08);
+    color: var(--ink);
+  }
+  .right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .gh-btn {
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 999px;
+    color: var(--ink-2);
+    transition: background 0.2s, color 0.2s;
+  }
+  .gh-btn:hover {
+    background: rgba(108, 92, 246, 0.08);
+    color: var(--ink);
+  }
+  .nav-dl {
+    height: 40px;
+    padding: 0 18px;
+    font-size: 14.5px;
+  }
+  .lang {
+    position: relative;
+  }
+  .lang summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 40px;
+    padding: 0 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    color: var(--ink-2);
+    font-size: 13.5px;
+    font-weight: 600;
+    user-select: none;
+  }
+  .lang summary::-webkit-details-marker {
+    display: none;
+  }
+  .lang summary:hover {
+    background: rgba(108, 92, 246, 0.08);
+  }
+  .lang-menu {
+    position: absolute;
+    right: 0;
+    top: 48px;
+    list-style: none;
+    margin: 0;
+    padding: 6px;
+    min-width: 160px;
+    border-radius: 18px;
+    background: rgba(255, 255, 255, 0.92);
+  }
+  .lang-menu a {
+    display: block;
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-size: 14px;
+    color: var(--ink-2);
+  }
+  .lang-menu a:hover,
+  .lang-menu a.active {
+    background: rgba(108, 92, 246, 0.1);
+    color: var(--indigo);
+  }
+  @media (max-width: 920px) {
+    .links {
+      display: none;
+    }
+  }
+  @media (max-width: 480px) {
+    .nav-dl {
+      padding: 0 14px;
+    }
+    .brand span {
+      display: none;
+    }
+  }
+</style>

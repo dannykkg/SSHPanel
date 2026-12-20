@@ -1,0 +1,397 @@
+---
+import Icon from './Icon.astro';
+import type { Dict } from '../i18n';
+
+interface Props {
+  t: Dict;
+}
+const { t } = Astro.props;
+const a = t.agent;
+const icons = ['timer', 'shield', 'terminal'];
+---
+
+<section id="agent">
+  <div class="container grid">
+    <div class="demo reveal">
+      <div class="term" data-term>
+        <div class="term-bar">
+          <div class="lights"><i></i><i></i><i></i></div>
+          <span class="mono">~/projects/blog — zsh</span>
+        </div>
+        <div class="term-body mono">
+          <div class="ln" data-type><span class="ps">$</span> claude</div>
+          <div class="ln user"><span class="ps">&gt;</span> {a.term.prompt}</div>
+          <div class="ln" data-type data-approve>
+            <span class="tool">⏺ Bash</span>(sp ssh prod-sh "tail -n 3 /var/log/nginx/error.log")
+          </div>
+          <div class="ln ok">&nbsp;&nbsp;✓ {a.term.authorized}</div>
+          <div class="ln dim">&nbsp;&nbsp;[error] upstream timed out (110) while reading /api/feed</div>
+          <div class="ln dim">&nbsp;&nbsp;[error] upstream timed out (110) while reading /api/feed</div>
+          <div class="ln dim">&nbsp;&nbsp;[warn] 1024 worker_connections are not enough</div>
+          <div class="ln"><span class="ps">&gt;</span> <span class="cursor"></span></div>
+        </div>
+      </div>
+
+      <div class="approve glass" data-modal>
+        <div class="ap-head">
+          <span class="ap-icon"><Icon name="bot" size={20} /></span>
+          <div>
+            <b>{a.approve.title}</b>
+            <span>{a.approve.desc}</span>
+          </div>
+        </div>
+        <div class="ap-target mono"><span class="dot"></span>root@prod-sh · 10.0.8.12:22</div>
+        <div class="ap-btns">
+          <span class="ap-deny">{a.approve.deny}</span>
+          <span class="ap-allow" data-allow>{a.approve.allow}</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="copy">
+      <div class="reveal">
+        <span class="eyebrow"><Icon name="bot" size={14} />{a.eyebrow}</span>
+        <h2>{a.title}</h2>
+        <p class="lead">{a.subtitle}</p>
+      </div>
+      <ul class="points">
+        {
+          a.points.map((p, i) => (
+            <li class="reveal" style={`--d:${i * 0.07}s`}>
+              <span class="pi">
+                <Icon name={icons[i]} size={18} />
+              </span>
+              <div>
+                <h4>{p.t}</h4>
+                <p>{p.d}</p>
+              </div>
+            </li>
+          ))
+        }
+      </ul>
+      <div class="agents reveal">
+        {['Claude Code', 'Cursor', 'Codex', 'Gemini CLI', 'Antigravity'].map((x) => <span class="chip">{x}</span>)}
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  document.querySelectorAll<HTMLElement>('[data-term]').forEach((term) => {
+    const root = term.parentElement!;
+    const lines = Array.from(term.querySelectorAll<HTMLElement>('.ln'));
+    const modal = root.querySelector<HTMLElement>('[data-modal]')!;
+    const allow = root.querySelector<HTMLElement>('[data-allow]')!;
+    const originals = lines.map((l) => l.innerHTML);
+
+    if (reduce) {
+      lines.forEach((l) => l.classList.add('show'));
+      return;
+    }
+
+    async function typeLine(el: HTMLElement, html: string) {
+      // 按纯文本逐字敲出，完成后还原带样式的 HTML
+      const text = el.textContent ?? '';
+      el.textContent = '';
+      el.classList.add('show');
+      for (let i = 1; i <= text.length; i++) {
+        el.textContent = text.slice(0, i);
+        await sleep(18 + Math.random() * 30);
+      }
+      el.innerHTML = html;
+    }
+
+    async function run() {
+      while (true) {
+        lines.forEach((l, i) => {
+          l.classList.remove('show');
+          l.innerHTML = originals[i];
+        });
+        modal.classList.remove('show');
+        allow.classList.remove('press');
+        await sleep(600);
+        for (let i = 0; i < lines.length; i++) {
+          const el = lines[i];
+          if (el.hasAttribute('data-type')) await typeLine(el, originals[i]);
+          else el.classList.add('show');
+          if (el.hasAttribute('data-approve')) {
+            await sleep(500);
+            modal.classList.add('show');
+            await sleep(1700);
+            allow.classList.add('press');
+            await sleep(350);
+            modal.classList.remove('show');
+            await sleep(300);
+          } else {
+            await sleep(i < 2 ? 500 : 260);
+          }
+        }
+        await sleep(5000);
+      }
+    }
+
+    const io = new IntersectionObserver((es) => {
+      if (es.some((e) => e.isIntersecting)) {
+        io.disconnect();
+        run();
+      }
+    });
+    io.observe(term);
+  });
+</script>
+
+<style>
+  .grid {
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 72px;
+    align-items: center;
+  }
+  h2 {
+    font-size: clamp(32px, 4.4vw, 50px);
+    line-height: 1.12;
+    letter-spacing: -0.025em;
+    margin: 20px 0 16px;
+  }
+  .lead {
+    font-size: 18px;
+    color: var(--ink-2);
+    margin: 0 0 36px;
+  }
+  .points {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+  }
+  .points li {
+    display: flex;
+    gap: 14px;
+  }
+  .pi {
+    flex: none;
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    color: #2f7cf6;
+    background: rgba(255, 255, 255, 0.85);
+    box-shadow: var(--shadow-sm);
+  }
+  .points h4 {
+    margin: 4px 0 6px;
+    font-size: 16.5px;
+  }
+  .points p {
+    margin: 0;
+    font-size: 14.5px;
+    color: var(--ink-2);
+  }
+  .agents {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 32px;
+  }
+
+  .demo {
+    position: relative;
+  }
+  .demo::before {
+    content: '';
+    position: absolute;
+    inset: 8% 4%;
+    background: linear-gradient(135deg, #55aef5, #62d8c0);
+    filter: blur(70px);
+    opacity: 0.35;
+    z-index: -1;
+  }
+  .term {
+    border-radius: 22px;
+    background: rgba(22, 26, 40, 0.94);
+    box-shadow: 0 40px 90px -30px rgba(30, 40, 100, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .term-bar {
+    height: 42px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 16px;
+    background: rgba(255, 255, 255, 0.04);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    color: #7c869f;
+    font-size: 12px;
+  }
+  .lights {
+    display: flex;
+    gap: 8px;
+  }
+  .lights i {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ff5f57;
+  }
+  .lights i:nth-child(2) {
+    background: #febc2e;
+  }
+  .lights i:nth-child(3) {
+    background: #28c840;
+  }
+  .term-body {
+    padding: 20px 22px 26px;
+    min-height: 330px;
+    font-size: 13px;
+    line-height: 1.85;
+    color: #d6dcef;
+  }
+  .ln {
+    visibility: hidden;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .ln:global(.show) {
+    visibility: visible;
+  }
+  .ps {
+    color: #a594ff;
+  }
+  .user {
+    color: #fff;
+  }
+  .tool {
+    color: #7dd3fc;
+  }
+  .ok {
+    color: #6ee7b7;
+  }
+  .dim {
+    color: #7c869f;
+  }
+  .cursor {
+    display: inline-block;
+    width: 8px;
+    height: 15px;
+    vertical-align: -2px;
+    background: #d6dcef;
+    animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink {
+    50% {
+      opacity: 0;
+    }
+  }
+  .approve {
+    position: absolute;
+    right: -28px;
+    top: 44%;
+    width: 320px;
+    padding: 18px;
+    border-radius: 22px;
+    background: rgba(255, 255, 255, 0.92);
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+    pointer-events: none;
+    transition: opacity 0.35s, transform 0.45s cubic-bezier(0.2, 0.8, 0.2, 1.2);
+  }
+  .approve:global(.show) {
+    opacity: 1;
+    transform: none;
+  }
+  .ap-head {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+  }
+  .ap-head div {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.35;
+  }
+  .ap-head b {
+    font-size: 15px;
+  }
+  .ap-head span {
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+  .ap-icon {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: linear-gradient(135deg, #60a5fa, #6c5cf6);
+  }
+  .ap-target {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 14px 0;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: rgba(19, 26, 46, 0.04);
+    font-size: 12px;
+  }
+  .ap-target .dot {
+    width: 7px;
+    height: 7px;
+  }
+  .ap-btns {
+    display: flex;
+    gap: 8px;
+  }
+  .ap-btns span {
+    flex: 1;
+    text-align: center;
+    padding: 9px;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: 600;
+    transition: transform 0.15s;
+  }
+  .ap-deny {
+    background: rgba(19, 26, 46, 0.06);
+    color: var(--ink-2);
+  }
+  .ap-allow {
+    color: #fff;
+    background: linear-gradient(120deg, #7c6af8, #5a9df5);
+  }
+  .ap-allow:global(.press) {
+    transform: scale(0.94);
+    filter: brightness(1.1);
+  }
+  @media (max-width: 980px) {
+    .grid {
+      grid-template-columns: 1fr;
+      gap: 56px;
+    }
+    .copy {
+      order: -1;
+    }
+    .approve {
+      right: 12px;
+    }
+  }
+  @media (max-width: 520px) {
+    .approve {
+      left: 12px;
+      right: 12px;
+      width: auto;
+    }
+    .term-body {
+      font-size: 12px;
+    }
+  }
+</style>

@@ -1,0 +1,245 @@
+---
+import Icon from './Icon.astro';
+import type { Dict } from '../i18n';
+
+interface Props {
+  t: Dict;
+}
+const { t } = Astro.props;
+const n = t.network;
+const p = t.platforms;
+---
+
+<section id="network">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="eyebrow"><Icon name="globe" size={14} />{n.eyebrow}</span>
+      <h2>{n.title}</h2>
+      <p>{n.subtitle}</p>
+    </div>
+
+    <div class="two">
+      <article class="tile glass reveal">
+        <div class="dg">
+          <div class="node"><span class="nb"><Icon name="laptop" size={22} /></span><em>Mac</em></div>
+          <div class="paths">
+            <div class="path bad">
+              <span class="tag"><Icon name="x" size={12} stroke={2.6} />{n.tun.proxy}</span>
+            </div>
+            <div class="path good">
+              <span class="tag ok"><Icon name="wifi" size={12} stroke={2.2} />en0 · {n.tun.direct}</span>
+            </div>
+          </div>
+          <div class="node"><span class="nb"><Icon name="server" size={22} /></span><em>prod-sh</em></div>
+        </div>
+        <h3>{n.tun.t}</h3>
+        <p>{n.tun.d}</p>
+      </article>
+
+      <article class="tile glass reveal" style="--d:.08s">
+        <div class="dg relay">
+          <div class="node"><span class="nb"><Icon name="laptop" size={22} /></span><em>{n.relay.you}</em></div>
+          <div class="path good short"><span class="lk"><Icon name="lock" size={11} stroke={2.4} /></span></div>
+          <div class="node"><span class="nb grad"><Icon name="cloud" size={22} /></span><em>{n.relay.relay}</em></div>
+          <div class="path good short rev"><span class="lk"><Icon name="lock" size={11} stroke={2.4} /></span></div>
+          <div class="node"><span class="nb"><Icon name="home" size={22} /></span><em>{n.relay.home}</em></div>
+        </div>
+        <h3>{n.relay.t}</h3>
+        <p>{n.relay.d}</p>
+      </article>
+    </div>
+
+    <div class="platforms reveal">
+      <h3 class="pf-title">{p.title}</h3>
+      <div class="pf-row">
+        <div class="pf glass"><Icon name="apple" size={30} /><div><b>{p.mac.t}</b><span>{p.mac.d}</span></div></div>
+        <div class="pf glass"><Icon name="windows" size={28} /><div><b>{p.win.t}</b><span>{p.win.d}</span></div></div>
+        <div class="pf glass"><Icon name="linux" size={28} /><div><b>{p.wsl.t}</b><span>{p.wsl.d}</span></div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+  }
+  .tile {
+    padding: 32px;
+    transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  .tile:hover {
+    transform: translateY(-4px);
+  }
+  .tile h3 {
+    font-size: 22px;
+    margin: 30px 0 8px;
+    letter-spacing: -0.015em;
+  }
+  .tile p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 15px;
+  }
+  .dg {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 28px 22px;
+    border-radius: 22px;
+    background: var(--grad-soft);
+    border: 1px solid rgba(255, 255, 255, 0.85);
+    min-height: 168px;
+  }
+  .node {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .node em {
+    font-style: normal;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .nb {
+    width: 54px;
+    height: 54px;
+    border-radius: 16px;
+    display: grid;
+    place-items: center;
+    background: #fff;
+    color: var(--ink);
+    box-shadow: var(--shadow);
+  }
+  .nb.grad {
+    color: #fff;
+    background: linear-gradient(135deg, #a28fff, #55aef5);
+  }
+  .paths {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+  }
+  .paths .path {
+    flex: none;
+  }
+  .path {
+    position: relative;
+    flex: 1;
+    height: 3px;
+    border-radius: 3px;
+  }
+  .path.bad {
+    background: repeating-linear-gradient(90deg, rgba(239, 68, 68, 0.45) 0 6px, transparent 6px 12px);
+  }
+  .path.good {
+    background: repeating-linear-gradient(90deg, #7c6af8 0 10px, #55aef5 10px 20px);
+    background-size: 40px 3px;
+    animation: flow 1.2s linear infinite;
+  }
+  .path.rev {
+    animation-direction: reverse;
+  }
+  @keyframes flow {
+    to {
+      background-position: 40px 0;
+    }
+  }
+  .tag {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    white-space: nowrap;
+    background: #fff;
+    color: #dc2626;
+    box-shadow: var(--shadow-sm);
+  }
+  .tag.ok {
+    color: #059669;
+  }
+  .short {
+    min-width: 24px;
+  }
+  .lk {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: #fff;
+    color: var(--indigo);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .platforms {
+    margin-top: 100px;
+    text-align: center;
+  }
+  .pf-title {
+    font-size: clamp(24px, 3vw, 32px);
+    letter-spacing: -0.02em;
+    margin: 0 0 32px;
+  }
+  .pf-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+  }
+  .pf {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 24px 28px;
+    border-radius: 24px;
+    text-align: left;
+  }
+  .pf div {
+    display: flex;
+    flex-direction: column;
+  }
+  .pf b {
+    font-size: 17px;
+  }
+  .pf span {
+    font-size: 13.5px;
+    color: var(--ink-3);
+  }
+  @media (max-width: 900px) {
+    .two,
+    .pf-row {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 480px) {
+    .tile {
+      padding: 20px;
+    }
+    .dg {
+      padding: 22px 12px;
+      gap: 6px;
+    }
+    .nb {
+      width: 44px;
+      height: 44px;
+    }
+  }
+</style>

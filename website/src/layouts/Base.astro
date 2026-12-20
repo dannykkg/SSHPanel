@@ -1,0 +1,53 @@
+---
+import '../styles/global.css';
+import { dicts, locales, defaultLocale, localePath, withBase, type Locale } from '../i18n';
+
+interface Props {
+  locale: Locale;
+}
+const { locale } = Astro.props;
+const t = dicts[locale];
+const siteOrigin = Astro.site?.origin ?? (Astro.site?.toString().replace(/\/$/, '') ?? '');
+const canonical = siteOrigin + localePath(locale);
+const iconPath = withBase('appicon.png');
+---
+
+<!doctype html>
+<html lang={t.htmlLang}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{t.meta.title}</title>
+    <meta name="description" content={t.meta.description} />
+    <meta name="theme-color" content="#f4f6fc" />
+    <link rel="icon" type="image/png" href={iconPath} />
+    <link rel="apple-touch-icon" href={iconPath} />
+    <link rel="canonical" href={canonical} />
+    {locales.map((l) => <link rel="alternate" hreflang={dicts[l].htmlLang} href={siteOrigin + localePath(l)} />)}
+    <link rel="alternate" hreflang="x-default" href={siteOrigin + localePath(defaultLocale)} />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content={t.meta.title} />
+    <meta property="og:description" content={t.meta.description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={siteOrigin + iconPath} />
+    <meta name="twitter:card" content="summary" />
+  </head>
+  <body>
+    <div class="bg-aura" aria-hidden="true"></div>
+    <slot />
+    <script>
+      const io = new IntersectionObserver(
+        (entries) => {
+          for (const e of entries) {
+            if (e.isIntersecting) {
+              e.target.classList.add('in');
+              io.unobserve(e.target);
+            }
+          }
+        },
+        { threshold: 0.12, rootMargin: '0px 0px -40px 0px' },
+      );
+      document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+    </script>
+  </body>
+</html>

@@ -1,0 +1,31 @@
+---
+import Base from '../layouts/Base.astro';
+import Nav from './Nav.astro';
+import Hero from './Hero.astro';
+import Features from './Features.astro';
+import Security from './Security.astro';
+import Agent from './Agent.astro';
+import Network from './Network.astro';
+import Closing from './Closing.astro';
+import Footer from './Footer.astro';
+import { dicts, type Locale } from '../i18n';
+
+interface Props {
+  locale: Locale;
+}
+const { locale } = Astro.props;
+const t = dicts[locale];
+---
+
+<Base locale={locale}>
+  <Nav locale={locale} />
+  <main>
+    <Hero t={t} />
+    <Features t={t} />
+    <Security t={t} />
+    <Agent t={t} />
+    <Network t={t} />
+    <Closing t={t} />
+  </main>
+  <Footer locale={locale} />
+</Base>

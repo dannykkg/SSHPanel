@@ -1,0 +1,532 @@
+---
+import Icon from './Icon.astro';
+import type { Dict } from '../i18n';
+
+interface Props {
+  t: Dict;
+}
+const { t } = Astro.props;
+const f = t.features;
+const m = t.mock;
+---
+
+<section id="features">
+  <div class="container">
+    <div class="section-head reveal">
+      <span class="eyebrow"><Icon name="layout" size={14} />{f.eyebrow}</span>
+      <h2>{f.title}</h2>
+      <p>{f.subtitle}</p>
+    </div>
+
+    <div class="bento">
+      <!-- 工作台 -->
+      <article class="tile glass span4 row2 reveal">
+        <div class="tile-head">
+          <span class="ti g1"><Icon name="layout" size={18} /></span>
+          <h3>{f.workbench.t}</h3>
+          <p>{f.workbench.d}</p>
+        </div>
+        <div class="vis wb">
+          <div class="wb-col">
+            <div class="wb-group"><Icon name="folder" size={14} />{m.groupBlog}</div>
+            <div class="wb-row"><span class="dot pulse"></span><b>blog.conf</b><em>nginx · prod-sh</em><span class="toggle"></span></div>
+            <div class="wb-row"><span class="dot pulse"></span><b>api-server</b><em>pm2 · prod-sh</em><span class="toggle"></span></div>
+            <div class="wb-row"><span class="dot"></span><b>blog</b><em>git · main</em><span class="toggle"></span></div>
+          </div>
+          <div class="wb-col">
+            <div class="wb-group"><Icon name="folder" size={14} />{m.groupCrawler}</div>
+            <div class="wb-row"><span class="dot amber pulse"></span><b>crawler-worker</b><em>pm2 · home-nas</em><span class="toggle"></span></div>
+            <div class="wb-row"><span class="dot"></span><b>postgres:16</b><em>docker · home-nas</em><span class="toggle"></span></div>
+            <div class="wb-row"><span class="dot gray"></span><b>celery-beat</b><em>systemd · home-nas</em><span class="toggle off"></span></div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Nginx -->
+      <article class="tile glass span2 row2 reveal" style="--d:.06s">
+        <div class="tile-head">
+          <span class="ti g2"><Icon name="sliders" size={18} /></span>
+          <h3>{f.nginx.t}</h3>
+          <p>{f.nginx.d}</p>
+        </div>
+        <div class="vis ngx mono">
+          <div class="blk"><span>server <i>:443</i></span><span class="toggle"></span></div>
+          <div class="blk"><span>ssl_certificate</span><span class="toggle"></span></div>
+          <div class="blk"><span>location <i>/api</i></span><span class="toggle"></span></div>
+          <div class="blk anim"><span>location <i>/ws</i></span><span class="toggle"></span></div>
+          <div class="blk"><span>gzip</span><span class="toggle off"></span></div>
+          <div class="ngx-ok"><Icon name="check" size={13} stroke={2.6} />nginx -t · reload</div>
+        </div>
+      </article>
+
+      <!-- SFTP -->
+      <article class="tile glass span2 reveal">
+        <div class="tile-head sm">
+          <span class="ti g3"><Icon name="folder" size={18} /></span>
+          <h3>{f.sftp.t}</h3>
+          <p>{f.sftp.d}</p>
+        </div>
+        <div class="vis list mono">
+          <div><Icon name="folder" size={14} />www/</div>
+          <div><Icon name="file" size={14} />nginx.conf<em>4 KB</em></div>
+          <div><Icon name="file" size={14} />error.log<em>2.1 GB · tail</em></div>
+        </div>
+      </article>
+
+      <!-- Systemd / PM2 -->
+      <article class="tile glass span2 reveal" style="--d:.06s">
+        <div class="tile-head sm">
+          <span class="ti g4"><Icon name="cog" size={18} /></span>
+          <h3>{f.services.t}</h3>
+          <p>{f.services.d}</p>
+        </div>
+        <div class="vis list mono">
+          <div><span class="dot pulse"></span>nginx.service<em>active</em></div>
+          <div><span class="dot pulse"></span>api-server<em>pm2 · 128 MB</em></div>
+          <div><span class="dot red"></span>worker.service<em>failed</em></div>
+        </div>
+      </article>
+
+      <!-- Git -->
+      <article class="tile glass span2 reveal" style="--d:.12s">
+        <div class="tile-head sm">
+          <span class="ti g5"><Icon name="git" size={18} /></span>
+          <h3>{f.git.t}</h3>
+          <p>{f.git.d}</p>
+        </div>
+        <div class="vis list mono">
+          <div><Icon name="key" size={14} />vault:github-deploy</div>
+          <div><Icon name="git" size={14} />git pull --ff-only<em>main</em></div>
+          <div><Icon name="refresh" size={14} />pm2 reload api-server</div>
+        </div>
+      </article>
+
+      <!-- DB -->
+      <article class="tile glass span2 reveal">
+        <div class="tile-head sm">
+          <span class="ti g6"><Icon name="database" size={18} /></span>
+          <h3>{f.db.t}</h3>
+          <p>{f.db.d}</p>
+        </div>
+        <div class="vis chips">
+          <span class="chip">MySQL</span><span class="chip">PostgreSQL</span><span class="chip">MongoDB</span><span class="chip">Redis</span>
+        </div>
+      </article>
+
+      <!-- Docker -->
+      <article class="tile glass span2 reveal" style="--d:.06s">
+        <div class="tile-head sm">
+          <span class="ti g7"><Icon name="box" size={18} /></span>
+          <h3>{f.docker.t}</h3>
+          <p>{f.docker.d}</p>
+        </div>
+        <div class="vis chips">
+          <span class="chip"><span class="dot"></span>postgres:16</span>
+          <span class="chip"><span class="dot"></span>redis:7</span>
+          <span class="chip"><span class="dot gray"></span>minio</span>
+        </div>
+      </article>
+
+      <!-- Monitor -->
+      <article class="tile glass span2 reveal" style="--d:.12s">
+        <div class="tile-head sm">
+          <span class="ti g8"><Icon name="cpu" size={18} /></span>
+          <h3>{f.monitor.t}</h3>
+          <p>{f.monitor.d}</p>
+        </div>
+        <div class="vis spark">
+          <svg viewBox="0 0 300 70" preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="sg" x1="0" x2="1">
+                <stop offset="0" stop-color="#9a86ff"></stop><stop offset=".5" stop-color="#6aa6f8"></stop><stop offset="1" stop-color="#62d8c0"></stop>
+              </linearGradient>
+              <linearGradient id="sf" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#6aa6f8" stop-opacity=".25"></stop><stop offset="1" stop-color="#6aa6f8" stop-opacity="0"></stop>
+              </linearGradient>
+            </defs>
+            <path d="M0 52 C20 48 30 30 50 34 S80 56 100 44 S130 14 150 22 S180 48 200 38 S230 10 250 18 S280 36 300 26 V70 H0Z" fill="url(#sf)"></path>
+            <path class="line" d="M0 52 C20 48 30 30 50 34 S80 56 100 44 S130 14 150 22 S180 48 200 38 S230 10 250 18 S280 36 300 26" fill="none" stroke="url(#sg)" stroke-width="2.5"></path>
+          </svg>
+          <div class="spark-lbl mono"><span>CPU 23%</span><span>GPU 61%</span><span>MEM 4.2G</span></div>
+        </div>
+      </article>
+
+      <!-- 命令面板 -->
+      <article class="tile glass span6 wide reveal">
+        <div class="tile-head">
+          <span class="ti g1"><Icon name="command" size={18} /></span>
+          <h3>{f.palette.t}</h3>
+          <p>{f.palette.d}</p>
+        </div>
+        <div class="vis pal">
+          <div class="pal-box">
+            <div class="pal-in"><Icon name="search" size={15} /><span class="typed">restart api</span><kbd>⌘K</kbd></div>
+            <div class="pal-item on"><Icon name="refresh" size={14} /><b>pm2 restart api-server</b><em>prod-sh</em></div>
+            <div class="pal-item"><Icon name="terminal" size={14} /><b>{m.files} · /var/www/api</b><em>prod-sh</em></div>
+            <div class="pal-item"><Icon name="logs" size={14} /><b>{m.logs} · api-server</b><em>pm2</em></div>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <div class="more reveal">
+      <span>{f.more}</span>
+      {['Caddy', 'Crontab', 'UFW / Firewalld', 'Supervisor', 'Docker Compose', 'WSL 2'].map((x) => <span class="chip">{x}</span>)}
+    </div>
+  </div>
+</section>
+
+<style>
+  .bento {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 20px;
+  }
+  .tile {
+    position: relative;
+    padding: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    overflow: hidden;
+    transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.35s;
+  }
+  .tile:hover {
+    transform: translateY(-4px);
+    box-shadow: var(--shadow-lg);
+  }
+  .span2 {
+    grid-column: span 2;
+  }
+  .span4 {
+    grid-column: span 4;
+  }
+  .span6 {
+    grid-column: span 6;
+  }
+  .row2 {
+    grid-row: span 2;
+  }
+  .tile-head h3 {
+    font-size: 21px;
+    letter-spacing: -0.015em;
+    margin: 16px 0 8px;
+    font-weight: 700;
+  }
+  .tile-head p {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: 15px;
+  }
+  .tile-head.sm h3 {
+    font-size: 18px;
+    margin-top: 14px;
+  }
+  .tile-head.sm p {
+    font-size: 14px;
+  }
+  .ti {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 16px -6px rgba(80, 80, 180, 0.5);
+  }
+  .g1 { background: linear-gradient(135deg, #a28fff, #6c5cf6); }
+  .g2 { background: linear-gradient(135deg, #34d399, #0ea5a0); }
+  .g3 { background: linear-gradient(135deg, #7dd3fc, #3b9cf5); }
+  .g4 { background: linear-gradient(135deg, #a5b4fc, #6366f1); }
+  .g5 { background: linear-gradient(135deg, #fdba74, #f97316); }
+  .g6 { background: linear-gradient(135deg, #f9a8d4, #db5fa8); }
+  .g7 { background: linear-gradient(135deg, #93c5fd, #2f7cf6); }
+  .g8 { background: linear-gradient(135deg, #6ee7d0, #14b8a6); }
+
+  .vis {
+    margin-top: auto;
+  }
+
+  /* 工作台 */
+  .wb {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  .wb-col {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px;
+    border-radius: 20px;
+    background: var(--grad-soft);
+    border: 1px solid rgba(255, 255, 255, 0.8);
+  }
+  .wb-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--ink-2);
+    margin: 0 4px 4px;
+  }
+  .wb-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 12px;
+    border-radius: 14px;
+    background: rgba(255, 255, 255, 0.88);
+    box-shadow: var(--shadow-sm);
+    font-size: 13.5px;
+  }
+  .wb-col {
+    min-width: 0;
+  }
+  .wb-row b {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .wb-row em {
+    flex: 1;
+    min-width: 0;
+    font-style: normal;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Nginx */
+  .ngx {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  .blk {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.85);
+    box-shadow: var(--shadow-sm);
+  }
+  .blk i {
+    font-style: normal;
+    color: var(--indigo);
+  }
+  .blk.anim .toggle {
+    animation: tg 4s ease-in-out infinite;
+  }
+  .blk.anim .toggle::after {
+    animation: tgk 4s ease-in-out infinite;
+  }
+  @keyframes tg {
+    0%, 45% { background: linear-gradient(120deg, #7c6af8, #55aef5); }
+    50%, 95% { background: #d5d9e4; }
+  }
+  @keyframes tgk {
+    0%, 45% { left: 16px; }
+    50%, 95% { left: 2px; }
+  }
+  .ngx-ok {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    font-size: 12px;
+    color: #059669;
+  }
+
+  /* 列表 */
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+  .list > div {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.78);
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .list :global(svg) {
+    color: var(--ink-3);
+    flex: none;
+  }
+  .list .dot {
+    width: 7px;
+    height: 7px;
+  }
+  .list em {
+    margin-left: auto;
+    font-style: normal;
+    color: var(--ink-3);
+    font-size: 11.5px;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .chips .dot {
+    width: 7px;
+    height: 7px;
+  }
+
+  /* 监控曲线 */
+  .spark svg {
+    width: 100%;
+    height: 70px;
+  }
+  .spark .line {
+    stroke-dasharray: 600;
+    stroke-dashoffset: 600;
+    animation: draw 2.4s ease forwards 0.4s;
+  }
+  @keyframes draw {
+    to { stroke-dashoffset: 0; }
+  }
+  .spark-lbl {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 8px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+
+  /* 命令面板 */
+  .wide {
+    flex-direction: row;
+    align-items: center;
+    gap: 48px;
+  }
+  .wide .tile-head {
+    flex: 1;
+  }
+  .wide .vis {
+    flex: 1.2;
+    margin-top: 0;
+  }
+  .pal-box {
+    padding: 10px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.9);
+    box-shadow: var(--shadow);
+  }
+  .pal-in {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 6px;
+    color: var(--ink-3);
+  }
+  .typed {
+    flex: 1;
+    color: var(--ink);
+    font-size: 15px;
+    font-family: var(--mono);
+    overflow: hidden;
+    white-space: nowrap;
+    width: 0;
+    max-width: 11ch;
+    animation: type 3.5s steps(11) infinite;
+    border-right: 2px solid var(--indigo);
+  }
+  @keyframes type {
+    0% { width: 0; }
+    45%, 100% { width: 11ch; }
+  }
+  .pal-in kbd {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--line-2);
+  }
+  .pal-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    font-size: 13.5px;
+    color: var(--ink-2);
+  }
+  .pal-item b {
+    font-weight: 500;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pal-item em {
+    font-style: normal;
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .pal-item.on {
+    background: linear-gradient(120deg, rgba(124, 106, 248, 0.12), rgba(85, 174, 245, 0.12));
+    color: var(--indigo);
+  }
+
+  .more {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 36px;
+    color: var(--ink-3);
+    font-size: 14px;
+  }
+
+  @media (max-width: 1000px) {
+    .bento {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .span2, .span4, .span6 {
+      grid-column: span 1;
+    }
+    .span4, .span6 {
+      grid-column: span 2;
+    }
+    .row2 {
+      grid-row: auto;
+    }
+    .span2.row2 {
+      grid-column: span 2;
+    }
+  }
+  @media (max-width: 680px) {
+    .bento {
+      grid-template-columns: 1fr;
+    }
+    .span2, .span4, .span6, .span2.row2 {
+      grid-column: span 1;
+    }
+    .wb {
+      grid-template-columns: 1fr;
+    }
+    .wide {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 22px;
+    }
+  }
+</style>

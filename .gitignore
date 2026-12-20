@@ -22,3 +22,6 @@ coverage.*
 .env
 .env.*
 *.log
+website/node_modules/
+website/dist/
+website/.astro/

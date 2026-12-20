@@ -1,0 +1,105 @@
+---
+import Icon from './Icon.astro';
+import { dicts, locales, localePath, withBase, type Locale } from '../i18n';
+import { REPO_URL } from '../config';
+
+interface Props {
+  locale: Locale;
+}
+const { locale } = Astro.props;
+const t = dicts[locale];
+const year = new Date().getFullYear();
+---
+
+<footer>
+  <div class="container foot">
+    <div class="brand">
+      <img src={withBase('appicon.png')} alt="" width="28" height="28" />
+      <div>
+        <b>SSHPanel</b>
+        <span>{t.footer.tagline}</span>
+      </div>
+    </div>
+    <nav class="langs" aria-label={t.footer.language}>
+      {
+        locales.map((l) => (
+          <a href={localePath(l)} hreflang={dicts[l].htmlLang} class:list={{ on: l === locale }}>
+            {dicts[l].langName}
+          </a>
+        ))
+      }
+    </nav>
+    <div class="meta">
+      <a class="repo-link" href={REPO_URL} target="_blank" rel="noopener noreferrer">
+        <Icon name="github" size={15} />
+        <span>GitHub</span>
+      </a>
+      <small>© {year} SSHPanel. {t.footer.rights}</small>
+    </div>
+  </div>
+</footer>
+
+<style>
+  footer {
+    padding: 56px 0 48px;
+    border-top: 1px solid var(--line);
+    margin-top: 40px;
+  }
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px 32px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .brand img {
+    border-radius: 8px;
+  }
+  .brand div {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.3;
+  }
+  .brand span {
+    font-size: 13px;
+    color: var(--ink-3);
+  }
+  .langs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 13.5px;
+  }
+  .langs a {
+    color: var(--ink-3);
+  }
+  .langs a:hover,
+  .langs a.on {
+    color: var(--indigo);
+  }
+  .meta {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+  .repo-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+  }
+  .repo-link:hover {
+    color: var(--indigo);
+  }
+  small {
+    color: var(--ink-3);
+    font-size: 13px;
+  }
+</style>

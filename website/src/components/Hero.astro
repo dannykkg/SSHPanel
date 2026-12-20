@@ -1,0 +1,223 @@
+---
+import Icon from './Icon.astro';
+import WorkbenchMock from './WorkbenchMock.astro';
+import type { Dict } from '../i18n';
+import { DOWNLOADS } from '../config';
+
+interface Props {
+  t: Dict;
+}
+const { t } = Astro.props;
+---
+
+<section class="hero">
+  <div class="container">
+    <div class="copy">
+      <a href="#network" class="badge reveal">
+        <span class="spark"><Icon name="sparkles" size={13} /></span>
+        {t.hero.badge}
+        <Icon name="arrowRight" size={14} />
+      </a>
+      <h1 class="reveal" style="--d:.06s">
+        {t.hero.titleA}<br /><span class="grad-text">{t.hero.titleB}</span>
+      </h1>
+      <p class="sub reveal" style="--d:.12s">{t.hero.subtitle}</p>
+      <div class="ctas reveal" style="--d:.18s">
+        <a class="btn btn-primary" href={DOWNLOADS.mac} target="_blank" rel="noopener noreferrer"><Icon name="apple" />{t.hero.dlMac}</a>
+        <a class="btn btn-glass" href={DOWNLOADS.win} target="_blank" rel="noopener noreferrer"><Icon name="windows" />{t.hero.dlWin}</a>
+      </div>
+      <p class="note reveal" style="--d:.24s">{t.hero.note}</p>
+    </div>
+
+    <div class="stage reveal" style="--d:.2s">
+      <div class="halo" aria-hidden="true"></div>
+      <WorkbenchMock t={t} />
+      <div class="float f1 glass">
+        <span class="fi ok"><Icon name="check" size={14} stroke={2.6} /></span>
+        <span class="mono">{t.mock.reloaded}</span>
+      </div>
+      <div class="float f2 glass">
+        <span class="fi lock"><Icon name="lock" size={14} stroke={2.2} /></span>
+        <span>{t.security.mock.autoLock}</span>
+        <b class="mono">14:58</b>
+        <span class="toggle"></span>
+      </div>
+      <div class="float f3 glass">
+        <span class="fi bot"><Icon name="bot" size={14} stroke={2.2} /></span>
+        <span class="mono">{t.mock.agentOk}</span>
+      </div>
+    </div>
+
+    <ul class="trust reveal">
+      {
+        t.trust.map((item) => (
+          <li>
+            <Icon name="check" size={15} stroke={2.4} />
+            {item}
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</section>
+
+<style>
+  .hero {
+    padding: 72px 0 90px;
+    text-align: center;
+  }
+  .copy {
+    max-width: 860px;
+    margin: 0 auto;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px 6px 6px;
+    border-radius: 999px;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink-2);
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.95);
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.2s;
+  }
+  .badge:hover {
+    transform: translateY(-1px);
+  }
+  .spark {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    color: #fff;
+    background: var(--grad);
+  }
+  h1 {
+    font-size: clamp(42px, 7.4vw, 88px);
+    line-height: 1.04;
+    letter-spacing: -0.04em;
+    font-weight: 800;
+    margin: 28px 0 24px;
+  }
+  .sub {
+    font-size: clamp(17px, 1.8vw, 20px);
+    color: var(--ink-2);
+    max-width: 680px;
+    margin: 0 auto;
+  }
+  .ctas {
+    display: flex;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 36px;
+  }
+  .note {
+    margin-top: 18px;
+    font-size: 14px;
+    color: var(--ink-3);
+  }
+  .stage {
+    position: relative;
+    margin: 72px auto 0;
+    max-width: 1080px;
+  }
+  .halo {
+    position: absolute;
+    inset: -8% -6% -10%;
+    z-index: -1;
+    background: var(--grad);
+    filter: blur(80px);
+    opacity: 0.35;
+    border-radius: 50%;
+  }
+  .float {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px 10px 10px;
+    border-radius: 16px;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: rgba(255, 255, 255, 0.82);
+    animation: float 6s ease-in-out infinite;
+  }
+  .f1 {
+    bottom: -22px;
+    left: -56px;
+  }
+  .f2 {
+    top: -22px;
+    right: -40px;
+    animation-delay: -2s;
+  }
+  .f3 {
+    bottom: 16%;
+    right: -92px;
+    animation-delay: -4s;
+  }
+  @keyframes float {
+    50% {
+      transform: translateY(-10px);
+    }
+  }
+  .fi {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    color: #fff;
+  }
+  .fi.ok {
+    background: linear-gradient(135deg, #34d399, #10b981);
+  }
+  .fi.lock {
+    background: linear-gradient(135deg, #a78bfa, #7c6af8);
+  }
+  .fi.bot {
+    background: linear-gradient(135deg, #60a5fa, #55aef5);
+  }
+  .trust {
+    list-style: none;
+    padding: 0;
+    margin: 64px auto 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 12px 32px;
+    color: var(--ink-2);
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .trust li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .trust :global(svg) {
+    color: var(--indigo);
+  }
+  @media (max-width: 1360px) {
+    .float {
+      display: none;
+    }
+  }
+  @media (max-width: 760px) {
+    .hero {
+      padding: 48px 0 24px;
+    }
+    .trust {
+      margin-top: 44px;
+    }
+    .stage {
+      margin-top: 48px;
+    }
+  }
+</style>

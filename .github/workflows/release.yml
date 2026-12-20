@@ -57,7 +57,7 @@ jobs:
       - name: Build SSHPanel.app (darwin/${{ matrix.arch }})
         run: |
           wails build -clean -platform "darwin/${{ matrix.arch }}"
-          GOOS=darwin GOARCH="${{ matrix.arch }}" CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+          GOOS=darwin GOARCH="${{ matrix.arch }}" CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" \
             -o build/bin/SSHPanel.app/Contents/MacOS/sp ./cmd/sp
           chmod +x build/bin/SSHPanel.app/Contents/MacOS/sp
           mkdir -p build/bin/SSHPanel.app/Contents/Resources/relay

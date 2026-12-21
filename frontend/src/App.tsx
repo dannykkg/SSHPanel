@@ -5,11 +5,13 @@ import type {
   AgentLog,
   FileLogChunk,
   GitCredMeta,
+  HostGroup,
   HostMeta,
   HostMetrics,
   LocalNetStatus,
   LocalNodeAgentStatus,
   LocalNodeSetupResult,
+  RecentItem,
   RelayProfile,
   RelayRuntimeState,
   ServiceGroup,
@@ -20,7 +22,7 @@ import type {
   WorkbenchItem,
   WorkbenchLiveStatus,
 } from './types';
-import { Icon, Tile } from './components/Icons';
+import { Icon, KIND_META, Tile } from './components/Icons';
 import { VaultLockScreen } from './components/VaultLockScreen';
 import { TerminalDrawer } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
@@ -40,7 +42,19 @@ import {
   SystemdBlocksModal,
   WorkbenchEditModal,
 } from './components/Modals';
-import { WorkbenchView } from './views/WorkbenchView';
+import { OverviewView } from './views/OverviewView';
+import { ServicesView } from './views/ServicesView';
+import { HostsView } from './views/HostsView';
+import type { ServiceCardActions } from './components/ServiceCard';
+import {
+  ALL_HOSTS,
+  EMPTY_HOST_FILTER,
+  EMPTY_SERVICE_FILTER,
+  hostNeedsAttention,
+  serviceStatus,
+  type HostFilter,
+  type ServiceFilter,
+} from './utils/scope';
 import { HostDetailView, type HostTab } from './views/HostDetailView';
 import { AgentVaultView } from './views/AgentVaultView';
 import { RelayView } from './views/RelayView';
@@ -50,6 +64,7 @@ type ModalState =
   | { type: 'host'; host?: HostMeta | null; prefill?: HostModalPrefill | null }
   | { type: 'wizard' }
   | { type: 'new_group' }
+  | { type: 'host_group'; group?: HostGroup | null }
   | { type: 'new_folder'; cwd: string; onDone: () => void }
   | {
       type: 'config_editor';
@@ -72,9 +87,41 @@ type ModalState =
   | { type: 'git_creds' }
   | { type: 'bind_git'; hostId: string };
 
+const RECENT_OPEN_KEY = 'sshpanel.sidebar.recentOpen';
+
+const loadRecentOpen = (): boolean => {
+  try {
+    return localStorage.getItem(RECENT_OPEN_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
+
+const formatAgo = (unix: number): string => {
+  const sec = Math.max(0, Math.floor(Date.now() / 1000) - unix);
+  if (sec < 60) return '刚刚';
+  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
+  if (sec < 2 * 86400) return '昨天';
+  return `${Math.floor(sec / 86400)} 天前`;
+};
+
+type View = 'workbench' | 'services' | 'hosts' | 'host' | 'agent' | 'relay';
+
+interface RecentRow {
+  kind: RecentItem['kind'];
+  id: string;
+  at: number;
+  title: string;
+  sub: string;
+  icon: string;
+  hue: string;
+  open: () => void;
+}
+
 export const App: React.FC = () => {
   const [vaultState, setVaultState] = useState<VaultState>('locked');
-  const [view, setView] = useState<'workbench' | 'host' | 'agent' | 'relay'>('workbench');
+  const [view, setView] = useState<View>('workbench');
   const [activeHostId, setActiveHostId] = useState('');
   const [activeHostTab, setActiveHostTab] = useState<HostTab>('files');
   const [hostInitDir, setHostInitDir] = useState<string | undefined>(undefined);
@@ -89,6 +136,12 @@ export const App: React.FC = () => {
   });
   const [hosts, setHosts] = useState<HostMeta[]>([]);
   const [groups, setGroups] = useState<ServiceGroup[]>([]);
+  const [hostGroups, setHostGroups] = useState<HostGroup[]>([]);
+  const [hostFilter, setHostFilter] = useState<HostFilter>(EMPTY_HOST_FILTER);
+  const [svcFilter, setSvcFilter] = useState<ServiceFilter>(EMPTY_SERVICE_FILTER);
+  const [focusSvcId, setFocusSvcId] = useState<string | null>(null);
+  const [recent, setRecent] = useState<RecentItem[]>([]);
+  const [recentOpen, setRecentOpen] = useState<boolean>(loadRecentOpen);
   const [workbench, setWorkbench] = useState<WorkbenchItem[]>([]);
   const [gitCreds, setGitCreds] = useState<GitCredMeta[]>([]);
   const [agentLogs, setAgentLogs] = useState<AgentLog[]>([]);
@@ -154,6 +207,14 @@ export const App: React.FC = () => {
       ]);
       setHosts(hList || []);
       setGroups(gList || []);
+      api
+        .listHostGroups()
+        .then((hg) => setHostGroups(hg || []))
+        .catch(() => setHostGroups([]));
+      api
+        .listRecent()
+        .then((r) => setRecent(r || []))
+        .catch(() => setRecent([]));
       setWorkbench(wbList || []);
       setGitCreds(gcList || []);
       if (cfg) {
@@ -390,6 +451,7 @@ export const App: React.FC = () => {
     setActiveHostId(hostId);
     setActiveHostTab(nextTab);
     setView('host');
+    recordRecent('host', hostId);
   };
 
   const jumpToHostDir = (hostId: string, dir: string) => {
@@ -576,6 +638,205 @@ export const App: React.FC = () => {
     });
   };
 
+  // Optimistic update so the sidebar reacts at once; the backend reply is authoritative.
+  const recordRecent = (kind: 'host' | 'service', id: string) => {
+    const now = Math.floor(Date.now() / 1000);
+    setRecent((prev) => [{ kind, id, at: now }, ...prev.filter((r) => !(r.kind === kind && r.id === id))].slice(0, 8));
+    api
+      .touchRecent(kind, id)
+      .then((list) => list && setRecent(list))
+      .catch(() => {});
+  };
+
+  const toggleRecentOpen = () =>
+    setRecentOpen((v) => {
+      try {
+        localStorage.setItem(RECENT_OPEN_KEY, v ? '0' : '1');
+      } catch {
+        /* storage unavailable */
+      }
+      return !v;
+    });
+
+  /** Show one service card on the services page: clear filters so it is visible, then flash it. */
+  const focusService = (itemId: string) => {
+    setActiveGroupId('all');
+    setSvcFilter(EMPTY_SERVICE_FILTER);
+    setFocusSvcId(itemId);
+    setView('services');
+  };
+
+  const moveHostToGroup = async (hostId: string, groupId: string) => {
+    const h = hosts.find((x) => x.id === hostId);
+    if (!h || h.isLocal || (h.groupId || '') === groupId) return;
+    try {
+      const updated = await api.setHostGroup(hostId, groupId);
+      setHosts((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      const g = hostGroups.find((x) => x.id === groupId);
+      showToast(g ? `已将「${h.name}」移入「${g.name}」` : `已将「${h.name}」移出分组`);
+    } catch (err: any) {
+      showToast(String(err?.message || err));
+    }
+  };
+
+  const confirmDeleteHostGroup = (g: HostGroup) => {
+    const n = hosts.filter((h) => h.groupId === g.id).length;
+    setConfirmSpec({
+      title: `确认删除主机分组「${g.name}」？`,
+      description:
+        n > 0
+          ? `组内 ${n} 台主机不会被删除，会移到「未分组」。`
+          : '这是一个空分组，删除后不影响任何主机。',
+      risk: 'danger',
+      targetLabel: g.name,
+      confirmLabel: '确认删除分组',
+      onConfirm: async () => {
+        await api.deleteHostGroup(g.id);
+        const [hg, hl] = await Promise.all([api.listHostGroups(), api.listHosts()]);
+        setHostGroups(hg || []);
+        setHosts(hl || []);
+        showToast('主机分组已删除，组内主机已移到「未分组」');
+      },
+    });
+  };
+
+  // Shared by the services page and the host detail 服务 tab.
+  const serviceActions: ServiceCardActions = {
+    onSelectHost: (hid, t) => selectHost(hid, t as HostTab | undefined),
+    onWorkbenchAction: handleWorkbenchAction,
+    onEditItem: (item) => setModal({ type: 'wb_edit', item }),
+    onOpenConfig: (item) => {
+      if (!item.configPath) return;
+      setModal({
+        type: 'config_editor',
+        hostId: item.hostId,
+        path: item.configPath,
+        itemId: item.id,
+        readOnly: false,
+      });
+    },
+    onOpenWebURL: async (url) => {
+      try {
+        await api.openExternalURL(url);
+      } catch (err: any) {
+        showToast(String(err?.message || err));
+      }
+    },
+    onRunQuickAction: (item, actionId, label) => {
+      const qa = (item.quickActions || []).find((q) => q.id === actionId);
+      setConfirmSpec({
+        title: `确认执行快捷动作「${label}」？`,
+        description: '该命令将在远程主机的服务工作目录下直接执行。',
+        risk: 'warning',
+        hostLabel: getHostLabel(item.hostId),
+        targetLabel: item.title,
+        commandPreview: qa?.cmd || label,
+        confirmLabel: '确认执行',
+        onConfirm: async () => {
+          showToast(`正在执行「${label}」…`);
+          try {
+            const out = await api.runWorkbenchQuickAction(item.id, actionId);
+            setModal({
+              type: 'logs',
+              title: `${item.title} · ${label}`,
+              content: out || '（执行完成，无标准输出）',
+            });
+          } catch (err: any) {
+            setModal({
+              type: 'logs',
+              title: `${item.title} · ${label}（失败）`,
+              content: String(err?.message || err),
+            });
+          }
+        },
+      });
+    },
+    onRemoveItem: (id) => {
+      const item = workbench.find((w) => w.id === id);
+      setConfirmSpec({
+        title: `从工作台移除「${item?.title || id}」？`,
+        description: '仅移除工作台卡片，不会影响服务器上运行中的服务。',
+        risk: 'warning',
+        hostLabel: item ? getHostLabel(item.hostId) : undefined,
+        targetLabel: item?.title || id,
+        confirmLabel: '确认移除',
+        onConfirm: async () => {
+          await api.removeWorkbenchItem(id);
+          setWorkbench(await api.listWorkbench());
+          showToast('已从工作台移除');
+        },
+      });
+    },
+    onJumpDir: jumpToHostDir,
+    onOpenTerminal: openContextualTerminal,
+    onUsed: (item) => recordRecent('service', item.id),
+  };
+
+  const deleteServiceGroup = (gid: string) => {
+      const grp = groups.find((g) => g.id === gid);
+      setConfirmSpec({
+        title: `确认删除分组「${grp?.name || gid}」？`,
+        description: '删除分组不会停止远程服务，组内卡片将保留在「全部」视图中。',
+        risk: 'danger',
+        targetLabel: grp?.name || gid,
+        confirmLabel: '确认删除分组',
+        onConfirm: async () => {
+          await api.deleteGroup(gid);
+          setGroups(await api.listGroups());
+          setWorkbench(await api.listWorkbench());
+          setActiveGroupId('all');
+          showToast('分组已删除，服务保留在「全部」中');
+        },
+      });
+    };
+
+  const refreshAllStatus = () => {
+      api.refreshAllStatus().catch(() => {});
+      showToast('正在刷新各主机与服务状态…');
+    };
+
+  const hostsNeedingAttention = hosts.filter((h) => hostNeedsAttention(h, metricsMap[h.id])).length;
+  const servicesNeedingAttention = workbench.filter((w) => {
+    const st = serviceStatus(wbStatusMap[w.id]);
+    return st === 'attention' || st === 'offline';
+  }).length;
+
+  // Recent rows resolved against live data; entries whose target is gone are skipped.
+  const recentRows = recent.flatMap((r): RecentRow[] => {
+    if (r.kind === 'host') {
+      const h = hosts.find((x) => x.id === r.id);
+      if (!h) return [];
+      const g = hostGroups.find((x) => x.id === h.groupId);
+      return [
+        {
+          kind: r.kind,
+          id: r.id,
+          at: r.at,
+          title: h.name,
+          sub: h.isLocal ? '主机 · 本机' : `主机 · ${g?.name || '未分组'}`,
+          icon: h.isLocal ? 'laptop' : 'server',
+          hue: h.hue,
+          open: () => selectHost(h.id),
+        },
+      ];
+    }
+    const w = workbench.find((x) => x.id === r.id);
+    if (!w) return [];
+    const km = KIND_META[w.kind];
+    return [
+      {
+        kind: r.kind,
+        id: r.id,
+        at: r.at,
+        title: w.title,
+        sub: `服务 · ${hosts.find((x) => x.id === w.hostId)?.name || '未知主机'}`,
+        icon: km.icon,
+        hue: km.hue,
+        open: () => focusService(w.id),
+      },
+    ];
+  });
+
   const activeHost = hosts.find((h) => h.id === activeHostId) || hosts[0];
   const physName = netStatus?.physIface || '物理网卡';
 
@@ -606,7 +867,6 @@ export const App: React.FC = () => {
           >
             <Icon name="grid" />
             <span className="flex-1">工作台</span>
-            <span className="text-[12px] num opacity-60">{workbench.length}</span>
           </button>
           <button
             onClick={() => setView('agent')}
@@ -636,54 +896,72 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        <div className="px-4 pt-7 pb-1.5 flex items-center justify-between">
-          <span className="text-[12px] font-medium text-[var(--mut)]">主机</span>
+        <div className="px-4 pt-6 pb-1.5 text-[12px] font-medium text-[var(--mut)]">资源</div>
+        <div className="px-2.5 space-y-0.5">
           <button
-            onClick={() => setModal({ type: 'host', host: null })}
-            className="btn btn-ghost btn-sm btn-icon"
-            title="添加主机"
+            onClick={() => setView('hosts')}
+            className={`nav ${view === 'hosts' || view === 'host' ? 'on' : ''}`}
           >
-            <Icon name="plus" className="w-3.5 h-3.5" />
+            <Icon name="server" />
+            <span className="flex-1">主机</span>
+            {hostsNeedingAttention > 0 && (
+              <span
+                className="min-w-[18px] h-[18px] px-1 rounded-full grid place-items-center text-[11px] font-semibold num bg-[var(--error)]/15 text-[var(--error)]"
+                title={`${hostsNeedingAttention} 台主机离线或占用过高`}
+              >
+                {hostsNeedingAttention}
+              </span>
+            )}
+            <span className="text-[12px] num opacity-60">{hosts.length}</span>
+          </button>
+          <button
+            onClick={() => setView('services')}
+            className={`nav ${view === 'services' ? 'on' : ''}`}
+          >
+            <Icon name="layers" />
+            <span className="flex-1">服务</span>
+            {servicesNeedingAttention > 0 && (
+              <span
+                className="min-w-[18px] h-[18px] px-1 rounded-full grid place-items-center text-[11px] font-semibold num bg-[var(--warning)]/15 text-[var(--warning)]"
+                title={`${servicesNeedingAttention} 个服务需关注或离线`}
+              >
+                {servicesNeedingAttention}
+              </span>
+            )}
+            <span className="text-[12px] num opacity-60">{workbench.length}</span>
           </button>
         </div>
 
-        <div className="px-2.5 space-y-0.5 flex-1 overflow-y-auto scroll">
-          {hosts.map((h) => {
-            const m = metricsMap[h.id];
-            return (
-              <button
-                key={h.id}
-                onClick={() => selectHost(h.id, h.isLocal ? 'database' : 'files')}
-                className={`nav nav-host ${
-                  view === 'host' && activeHostId === h.id ? 'on' : ''
-                }`}
-              >
-                <span
-                  className={`dot dot-still ${
-                    h.isLocal ? 'dot-ok' : !m ? 'dot-off' : m.online ? 'dot-ok' : 'dot-err'
-                  }`}
-                />
-                <span className="flex-1 min-w-0 truncate">{h.name}</span>
-                {h.isLocal ? (
-                  <span className="text-[11px] opacity-55">本机</span>
-                ) : (
-                  <span className="flex items-center gap-1 shrink-0">
-                    {h.connMode === 'relay' && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400">
-                        Relay
-                      </span>
-                    )}
-                    {h.connMode === 'jump' && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
-                        跳板
-                      </span>
-                    )}
-                    {m?.online && <span className="text-[12px] num opacity-50">{m.latencyMs}ms</span>}
+        <button
+          onClick={toggleRecentOpen}
+          className="mx-4 mt-6 mb-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[var(--mut)] hover:text-[var(--foreground)] cursor-pointer text-left"
+          title={recentOpen ? '收起最近使用' : '展开最近使用'}
+        >
+          <Icon name="chevronRight" className={`w-3 h-3 transition-transform ${recentOpen ? 'rotate-90' : ''}`} />
+          <span className="flex-1">最近使用</span>
+          {recentRows.length > 0 && <span className="num opacity-60">{recentRows.length}</span>}
+        </button>
+        <div className="px-2.5 space-y-0.5 flex-1 overflow-y-auto scroll pb-2">
+          {recentOpen &&
+            (recentRows.length === 0 ? (
+              <div className="px-2.5 py-1.5 text-[12px] text-[var(--mut)] opacity-80">打开主机或操作服务后会显示在这里</div>
+            ) : (
+              recentRows.map((r) => (
+                <button
+                  key={`${r.kind}-${r.id}`}
+                  onClick={r.open}
+                  className="w-full flex items-center gap-2 min-h-[36px] px-2 py-1 rounded-[9px] text-left cursor-pointer hover:bg-[var(--s2)] transition-colors"
+                  title={r.title}
+                >
+                  <Tile icon={r.icon} hue={r.hue} size={22} />
+                  <span className="flex-1 min-w-0 leading-tight">
+                    <span className="block text-[12.5px] font-medium truncate">{r.title}</span>
+                    <span className="block text-[11px] text-[var(--mut)] truncate">{r.sub}</span>
                   </span>
-                )}
-              </button>
-            );
-          })}
+                  <span className="text-[11px] text-[var(--mut)] whitespace-nowrap">{formatAgo(r.at)}</span>
+                </button>
+              ))
+            ))}
         </div>
 
         {/* Vault Status Footer */}
@@ -718,18 +996,21 @@ export const App: React.FC = () => {
             >
               <Icon name="menu" className="w-4 h-4" />
             </button>
-            {view === 'workbench' ? (
-              <span className="font-medium">工作台</span>
-            ) : view === 'agent' ? (
-              <span className="font-medium">AI 鉴权</span>
-            ) : view === 'relay' ? (
-              <span className="font-medium">中转网络</span>
-            ) : (
+            {view === 'host' ? (
               <>
-                <span className="text-[var(--mut)]">主机</span>
+                <button
+                  onClick={() => setView('hosts')}
+                  className="text-[var(--mut)] hover:text-[var(--foreground)] cursor-pointer"
+                >
+                  主机
+                </button>
                 <Icon name="chevronRight" className="w-3.5 h-3.5 text-[var(--mut)]" />
                 <span className="font-medium truncate">{activeHost?.name || ''}</span>
               </>
+            ) : (
+              <span className="font-medium">
+                {{ workbench: '工作台', services: '服务', hosts: '主机', agent: 'AI 鉴权', relay: '中转网络' }[view]}
+              </span>
             )}
           </div>
 
@@ -768,125 +1049,89 @@ export const App: React.FC = () => {
             >
               <Icon name="terminal" />
             </button>
-            <button
-              onClick={() => setModal({ type: 'wizard' })}
-              className="btn btn-primary btn-sm"
-            >
-              <Icon name="plus" className="w-3.5 h-3.5" />
-              <span>添加服务</span>
-            </button>
           </div>
         </header>
 
         {/* Scrollable Content */}
         <main className="canvas flex-1 overflow-y-auto scroll min-w-0">
           {view === 'workbench' && (
-            <WorkbenchView
+            <OverviewView
               hosts={hosts}
+              hostGroups={hostGroups}
+              metricsMap={metricsMap}
+              groups={groups}
+              workbench={workbench}
+              wbStatusMap={wbStatusMap}
+              onOpenServices={({ status, groupId }) => {
+                setActiveGroupId(groupId || 'all');
+                setSvcFilter({ ...EMPTY_SERVICE_FILTER, status: status || 'all' });
+                setView('services');
+              }}
+              onOpenHosts={({ status, groupId }) => {
+                setHostFilter({
+                  ...EMPTY_HOST_FILTER,
+                  status: status || 'all',
+                  scope: groupId !== undefined ? { kind: 'group', id: groupId } : ALL_HOSTS,
+                });
+                setView('hosts');
+              }}
+              onSelectHost={(hid) => selectHost(hid)}
+              onFocusService={focusService}
+              onWorkbenchAction={(item, action) => {
+                recordRecent('service', item.id);
+                handleWorkbenchAction(item, action);
+              }}
+              onAddHost={() => setModal({ type: 'host', host: null })}
+              onAddService={() => setModal({ type: 'wizard' })}
+              onRefreshAll={refreshAllStatus}
+            />
+          )}
+
+          {view === 'services' && (
+            <ServicesView
+              hosts={hosts}
+              hostGroups={hostGroups}
               metricsMap={metricsMap}
               groups={groups}
               activeGroupId={activeGroupId}
               workbench={workbench}
               wbStatusMap={wbStatusMap}
-              netStatus={netStatus}
+              filter={svcFilter}
+              onFilterChange={setSvcFilter}
+              focusId={focusSvcId}
+              onFocusDone={() => setFocusSvcId(null)}
+              actions={serviceActions}
               onSelectGroup={setActiveGroupId}
               onNewGroup={() => setModal({ type: 'new_group' })}
-              onDeleteGroup={(gid) => {
-                const grp = groups.find((g) => g.id === gid);
-                setConfirmSpec({
-                  title: `确认删除分组「${grp?.name || gid}」？`,
-                  description: '删除分组不会停止远程服务，组内卡片将保留在「全部」视图中。',
-                  risk: 'danger',
-                  targetLabel: grp?.name || gid,
-                  confirmLabel: '确认删除分组',
-                  onConfirm: async () => {
-                    await api.deleteGroup(gid);
-                    setGroups(await api.listGroups());
-                    setWorkbench(await api.listWorkbench());
-                    setActiveGroupId('all');
-                    showToast('分组已删除，服务保留在「全部」中');
-                  },
-                });
-              }}
-              onAddHost={() => setModal({ type: 'host', host: null })}
+              onDeleteGroup={deleteServiceGroup}
               onAddService={() => setModal({ type: 'wizard' })}
-              onSelectHost={(hid, t) => selectHost(hid, t as HostTab | undefined)}
-              onWorkbenchAction={handleWorkbenchAction}
-              onEditItem={(item) => setModal({ type: 'wb_edit', item })}
-              onOpenConfig={(item) => {
-                if (!item.configPath) return;
-                setModal({
-                  type: 'config_editor',
-                  hostId: item.hostId,
-                  path: item.configPath,
-                  itemId: item.id,
-                  readOnly: false,
-                });
-              }}
-              onOpenWebURL={async (url) => {
-                try {
-                  await api.openExternalURL(url);
-                } catch (err: any) {
-                  showToast(String(err?.message || err));
-                }
-              }}
-              onRunQuickAction={(item, actionId, label) => {
-                const qa = (item.quickActions || []).find((q) => q.id === actionId);
-                setConfirmSpec({
-                  title: `确认执行快捷动作「${label}」？`,
-                  description: '该命令将在远程主机的服务工作目录下直接执行。',
-                  risk: 'warning',
-                  hostLabel: getHostLabel(item.hostId),
-                  targetLabel: item.title,
-                  commandPreview: qa?.cmd || label,
-                  confirmLabel: '确认执行',
-                  onConfirm: async () => {
-                    showToast(`正在执行「${label}」…`);
-                    try {
-                      const out = await api.runWorkbenchQuickAction(item.id, actionId);
-                      setModal({
-                        type: 'logs',
-                        title: `${item.title} · ${label}`,
-                        content: out || '（执行完成，无标准输出）',
-                      });
-                    } catch (err: any) {
-                      setModal({
-                        type: 'logs',
-                        title: `${item.title} · ${label}（失败）`,
-                        content: String(err?.message || err),
-                      });
-                    }
-                  },
-                });
-              }}
-              onRemoveItem={(id) => {
-                const item = workbench.find((w) => w.id === id);
-                setConfirmSpec({
-                  title: `从工作台移除「${item?.title || id}」？`,
-                  description: '仅移除工作台卡片，不会影响服务器上运行中的服务。',
-                  risk: 'warning',
-                  hostLabel: item ? getHostLabel(item.hostId) : undefined,
-                  targetLabel: item?.title || id,
-                  confirmLabel: '确认移除',
-                  onConfirm: async () => {
-                    await api.removeWorkbenchItem(id);
-                    setWorkbench(await api.listWorkbench());
-                    showToast('已从工作台移除');
-                  },
-                });
-              }}
-              onJumpDir={jumpToHostDir}
-              onOpenTerminal={openContextualTerminal}
-              onRefreshAll={() => {
-                api.refreshAllStatus().catch(() => {});
-                showToast('正在刷新各主机与服务状态…');
-              }}
+            />
+          )}
+
+          {view === 'hosts' && (
+            <HostsView
+              hosts={hosts}
+              hostGroups={hostGroups}
+              metricsMap={metricsMap}
+              netStatus={netStatus}
+              filter={hostFilter}
+              onFilterChange={setHostFilter}
+              onSelectHost={(hid) => selectHost(hid)}
+              onAddHost={() => setModal({ type: 'host', host: null })}
+              onNewGroup={() => setModal({ type: 'host_group', group: null })}
+              onRenameGroup={(g) => setModal({ type: 'host_group', group: g })}
+              onDeleteGroup={confirmDeleteHostGroup}
+              onMoveHost={moveHostToGroup}
             />
           )}
 
           {vaultState === 'unlocked' && view === 'host' && activeHost && (
             <HostDetailView
               host={activeHost}
+              services={workbench.filter((w) => w.hostId === activeHost.id)}
+              wbStatusMap={wbStatusMap}
+              serviceActions={serviceActions}
+              onAddService={() => setModal({ type: 'wizard' })}
               metrics={metricsMap[activeHost.id]}
               netStatus={netStatus}
               activeTab={activeHostTab}
@@ -1105,6 +1350,7 @@ export const App: React.FC = () => {
           editHost={modal.host}
           prefill={modal.prefill}
           allHosts={hosts}
+          hostGroups={hostGroups}
           relays={relays}
           relayStates={relayStates}
           onClose={() => setModal(null)}
@@ -1128,7 +1374,7 @@ export const App: React.FC = () => {
                 setHosts(list);
                 setWorkbench(await api.listWorkbench());
                 setModal(null);
-                setView('workbench');
+                setView('hosts');
                 showToast('已删除主机');
               },
             });
@@ -1147,7 +1393,7 @@ export const App: React.FC = () => {
           onAdded={async () => {
             setWorkbench(await api.listWorkbench());
             setModal(null);
-            setView('workbench');
+            setView('services');
             api.refreshAllStatus().catch(() => {});
           }}
           onToast={showToast}
@@ -1167,6 +1413,24 @@ export const App: React.FC = () => {
             setActiveGroupId(g.id);
             setModal(null);
             showToast(`已创建分组「${name}」`);
+          }}
+        />
+      )}
+
+      {modal?.type === 'host_group' && (
+        <PromptInputModal
+          title={modal.group ? '重命名主机分组' : '新建主机分组'}
+          sub="在左侧边栏收纳主机，例如按项目、环境或云厂商归类。"
+          label="分组名称"
+          placeholder="例如：生产环境、个人项目"
+          initialValue={modal.group?.name || ''}
+          submitLabel={modal.group ? '保存' : '创建'}
+          onClose={() => setModal(null)}
+          onSubmit={async (name) => {
+            await api.saveHostGroup({ id: modal.group?.id || '', name });
+            setHostGroups(await api.listHostGroups());
+            setModal(null);
+            showToast(modal.group ? `分组已重命名为「${name}」` : `已创建主机分组「${name}」`);
           }}
         />
       )}

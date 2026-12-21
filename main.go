@@ -23,10 +23,10 @@ func main() {
 
 	err := wails.Run(&options.App{
 		Title:     "SSHPanel",
-		Width:     1340,
-		Height:    860,
-		MinWidth:  1040,
-		MinHeight: 680,
+		Width:     defaultWindowWidth,
+		Height:    defaultWindowHeight,
+		MinWidth:  minWindowWidth,
+		MinHeight: minWindowHeight,
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -36,6 +36,7 @@ func main() {
 			setDockIcon(appIcon)
 			app.startup(ctx)
 		},
+		OnDomReady:    app.fitWindowToScreen,
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,
 		SingleInstanceLock: &options.SingleInstanceLock{

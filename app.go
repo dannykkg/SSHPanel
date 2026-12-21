@@ -531,6 +531,47 @@ func (a *App) DeleteGroup(id string) error {
 	return a.store.DeleteGroup(id)
 }
 
+func (a *App) ListHostGroups() []store.HostGroup {
+	return a.store.ListHostGroups()
+}
+
+func (a *App) SaveHostGroup(g store.HostGroup) (store.HostGroup, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostGroup{}, err
+	}
+	return a.store.SaveHostGroup(g)
+}
+
+func (a *App) DeleteHostGroup(id string) error {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return err
+	}
+	return a.store.DeleteHostGroup(id)
+}
+
+func (a *App) ListRecent() []store.RecentItem {
+	if a.vault.RequireUnlocked() != nil {
+		return []store.RecentItem{}
+	}
+	return a.store.ListRecent()
+}
+
+// TouchRecent records that the user opened a host or used a service card.
+func (a *App) TouchRecent(kind, id string) ([]store.RecentItem, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return nil, err
+	}
+	return a.store.TouchRecent(kind, id, time.Now().Unix())
+}
+
+// SetHostGroup only changes sidebar grouping, so the pooled SSH connection is kept.
+func (a *App) SetHostGroup(hostID, groupID string) (store.HostMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostMeta{}, err
+	}
+	return a.store.SetHostGroup(hostID, groupID)
+}
+
 func (a *App) ListWorkbench() []store.WorkbenchItem {
 	return a.store.ListWorkbench()
 }

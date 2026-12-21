@@ -6,6 +6,7 @@ import type {
   DiscoveredItem,
   GitCredMeta,
   GitRepoBinding,
+  HostGroup,
   HostMeta,
   QuickAction,
   RelayProfile,
@@ -16,6 +17,7 @@ import type {
 } from '../types';
 import { HOST_HUES, Icon, KIND_META, Tile } from './Icons';
 import { RemoteFilePickerModal } from './RemoteFilePickerModal';
+import { CLOUD_PROVIDERS } from '../utils/cloudProviders';
 
 export const ModalShell: React.FC<{
   title: string;
@@ -71,13 +73,14 @@ export const HostModal: React.FC<{
   editHost?: HostMeta | null;
   prefill?: HostModalPrefill | null;
   allHosts?: HostMeta[];
+  hostGroups?: HostGroup[];
   relays?: RelayProfile[];
   relayStates?: Record<string, RelayRuntimeState>;
   onClose: () => void;
   onSaved: (h: HostMeta) => void;
   onDelete?: (id: string) => void;
   onToast: (msg: string) => void;
-}> = ({ editHost, prefill, allHosts = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onToast }) => {
+}> = ({ editHost, prefill, allHosts = [], hostGroups = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onToast }) => {
   const initConnMode: 'direct' | 'relay' | 'jump' =
     editHost?.connMode === 'relay' || (!editHost && prefill?.connMode === 'relay')
       ? 'relay'
@@ -89,6 +92,8 @@ export const HostModal: React.FC<{
   const [relayId, setRelayId] = useState(editHost?.relayId || prefill?.relayId || relays[0]?.id || '');
   const [relayNodeId, setRelayNodeId] = useState(editHost?.relayNodeId || prefill?.relayNodeId || '');
   const [jumpHostId, setJumpHostId] = useState(editHost?.jumpHostId || '');
+  const [cloudProvider, setCloudProvider] = useState(editHost?.cloudProvider || '');
+  const [groupId, setGroupId] = useState(editHost?.groupId || '');
 
   const [name, setName] = useState(editHost?.name || prefill?.name || '');
   const [alias, setAlias] = useState(editHost?.alias || prefill?.alias || '');
@@ -151,6 +156,8 @@ export const HostModal: React.FC<{
     relayId: connMode === 'relay' ? relayId : '',
     relayNodeId: connMode === 'relay' ? relayNodeId.trim() : '',
     jumpHostId: connMode === 'jump' ? jumpHostId : '',
+    cloudProvider,
+    groupId,
   });
 
   const handleSelectOSFamily = (next: 'linux' | 'windows' | 'darwin') => {
@@ -335,6 +342,34 @@ export const HostModal: React.FC<{
               placeholder="aliyun-main"
             />
           </div>
+          <div className={hostGroups.length > 0 ? '' : 'sm:col-span-2'}>
+            <label className="label">云厂商（可选，用于工作台筛选）</label>
+            <select
+              className="field"
+              value={cloudProvider}
+              onChange={(e) => setCloudProvider(e.target.value)}
+            >
+              <option value="">未标记</option>
+              {CLOUD_PROVIDERS.map((p) => (
+                <option key={p.key} value={p.key}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          {hostGroups.length > 0 && (
+            <div>
+              <label className="label">主机分组</label>
+              <select className="field" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
+                <option value="">未分组</option>
+                {hostGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           {connMode === 'relay' ? (
             <>
               <div>
@@ -1584,10 +1619,11 @@ export const PromptInputModal: React.FC<{
   placeholder?: string;
   mono?: boolean;
   submitLabel?: string;
+  initialValue?: string;
   onClose: () => void;
   onSubmit: (val: string) => Promise<void>;
-}> = ({ title, sub, label, placeholder, mono, submitLabel = '创建', onClose, onSubmit }) => {
-  const [val, setVal] = useState('');
+}> = ({ title, sub, label, placeholder, mono, submitLabel = '创建', initialValue = '', onClose, onSubmit }) => {
+  const [val, setVal] = useState(initialValue);
   const [busy, setBusy] = useState(false);
   const [submitErr, setSubmitErr] = useState('');
 

@@ -38,6 +38,10 @@ export interface HostMeta {
   relayId?: string;
   relayNodeId?: string;
   jumpHostId?: string;
+  /** Optional user-tagged cloud provider key, see utils/cloudProviders.ts */
+  cloudProvider?: string;
+  /** Optional HostGroup.id for sidebar grouping; empty = ungrouped */
+  groupId?: string;
 }
 
 export interface RelayProfile {
@@ -209,6 +213,20 @@ export interface HostMetrics {
 }
 
 export interface ServiceGroup {
+  id: string;
+  name: string;
+}
+
+/** A host opened or a workbench service used recently, newest first. */
+export interface RecentItem {
+  kind: 'host' | 'service';
+  id: string;
+  /** unix seconds */
+  at: number;
+}
+
+/** Sidebar folder for hosts (separate from workbench ServiceGroup). */
+export interface HostGroup {
   id: string;
   name: string;
 }

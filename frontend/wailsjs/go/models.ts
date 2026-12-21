@@ -3277,6 +3277,20 @@ export namespace store {
 	        this.wslDistro = source["wslDistro"];
 	    }
 	}
+	export class HostGroup {
+	    id: string;
+	    name: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HostGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	    }
+	}
 	export class HostMeta {
 	    id: string;
 	    alias: string;
@@ -3300,6 +3314,8 @@ export namespace store {
 	    relayId?: string;
 	    relayNodeId?: string;
 	    jumpHostId?: string;
+	    cloudProvider?: string;
+	    groupId?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new HostMeta(source);
@@ -3329,6 +3345,8 @@ export namespace store {
 	        this.relayId = source["relayId"];
 	        this.relayNodeId = source["relayNodeId"];
 	        this.jumpHostId = source["jumpHostId"];
+	        this.cloudProvider = source["cloudProvider"];
+	        this.groupId = source["groupId"];
 	    }
 	}
 	export class QuickAction {
@@ -3345,6 +3363,22 @@ export namespace store {
 	        this.id = source["id"];
 	        this.label = source["label"];
 	        this.cmd = source["cmd"];
+	    }
+	}
+	export class RecentItem {
+	    kind: string;
+	    id: string;
+	    at: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new RecentItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.id = source["id"];
+	        this.at = source["at"];
 	    }
 	}
 	export class RelayProfile {

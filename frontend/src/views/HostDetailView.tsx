@@ -20,6 +20,8 @@ import type {
   ServiceKind,
   SystemdUnit,
   SystemdUnitBlock,
+  WorkbenchItem,
+  WorkbenchLiveStatus,
 } from '../types';
 import { Icon, Tile } from '../components/Icons';
 import { NginxEditorPanel } from '../components/NginxEditorPanel';
@@ -31,6 +33,7 @@ import { ContainersTab } from './ContainersTab';
 import { SysToolsTab } from './SysToolsTab';
 import { LocalMonitorTab } from './LocalMonitorTab';
 import { WindowsDevTab } from './WindowsDevTab';
+import { ServiceCard, ServiceGrid, type ServiceCardActions } from '../components/ServiceCard';
 
 export type HostTab =
   | 'files'
@@ -42,7 +45,8 @@ export type HostTab =
   | 'git'
   | 'database'
   | 'containers'
-  | 'systools';
+  | 'systools'
+  | 'services';
 
 interface Props {
   host: HostMeta;
@@ -74,6 +78,11 @@ interface Props {
   onOpenNewFolder: (cwd: string, onDone: () => void) => void;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
   onToast: (msg: string) => void;
+  /** Workbench services on this host, for the 服务 tab. */
+  services: WorkbenchItem[];
+  wbStatusMap: Record<string, WorkbenchLiveStatus>;
+  serviceActions: ServiceCardActions;
+  onAddService: () => void;
 }
 
 const BLOCK_META: Record<string, [string, string]> = {
@@ -150,6 +159,10 @@ export const HostDetailView: React.FC<Props> = ({
   onOpenNewFolder,
   onRequestConfirm,
   onToast,
+  services,
+  wbStatusMap,
+  serviceActions,
+  onAddService,
 }) => {
   const [latencyHist, setLatencyHist] = useState<number[]>([]);
   const [localLive, setLocalLive] = useState<LocalMonitorSnapshot | null>(null);
@@ -789,7 +802,7 @@ export const HostDetailView: React.FC<Props> = ({
 
   const physName = netStatus?.physIface || '物理网卡';
   const online = metrics?.online ?? false;
-  const tabs: [HostTab, string, string][] = host.isLocal
+  const baseTabs: [HostTab, string, string][] = host.isLocal
     ? [
         ['database', 'db', '数据库'],
         ['monitor', 'activity', '性能监控'],
@@ -818,6 +831,8 @@ export const HostDetailView: React.FC<Props> = ({
           ['containers', 'box', '容器'],
           ['systools', 'shield', '系统工具'],
         ];
+  // 服务 is appended last on every host type; opening a host still lands on its usual default tab.
+  const tabs: [HostTab, string, string][] = [...baseTabs, ['services', 'layers', '服务']];
 
   const filteredUnits = units.filter(
     (u) =>
@@ -828,7 +843,7 @@ export const HostDetailView: React.FC<Props> = ({
   const crumbs = cwd === '/' ? [] : cwd.split('/').filter(Boolean);
 
   return (
-    <div className="max-w-[1200px] mx-auto px-8 py-8 space-y-6 fade-in">
+    <div className="max-w-[1720px] mx-auto px-8 py-8 space-y-6 fade-in">
       {/* Host Header */}
       <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-4 min-w-0">
@@ -1123,6 +1138,9 @@ export const HostDetailView: React.FC<Props> = ({
           >
             <Icon name={ic} className="w-3.5 h-3.5" />
             {lb}
+            {id === 'services' && services.length > 0 && (
+              <span className="text-[12px] text-[var(--mut)] num">{services.length}</span>
+            )}
           </button>
         ))}
       </nav>
@@ -2193,6 +2211,34 @@ export const HostDetailView: React.FC<Props> = ({
           onRequestConfirm={onRequestConfirm}
           onToast={onToast}
         />
+      )}
+
+      {/* TAB 9: WORKBENCH SERVICES ON THIS HOST (same cards as the services page) */}
+      {activeTab === 'services' && (
+        <div className="@container space-y-3">
+          {services.length > 0 ? (
+            <ServiceGrid>
+              {services.map((item) => (
+                <ServiceCard
+                  key={item.id}
+                  item={item}
+                  host={host}
+                  live={wbStatusMap[item.id]}
+                  actions={serviceActions}
+                />
+              ))}
+            </ServiceGrid>
+          ) : (
+            <div className="panel p-10 text-center">
+              <div className="text-[14px] font-semibold">这台主机上还没有关注的服务</div>
+              <div className="mt-1 text-[13px] text-[var(--mut)]">添加后可以在这里和服务页统一管理。</div>
+              <button onClick={onAddService} className="btn btn-primary btn-sm mt-4">
+                <Icon name="plus" className="w-3.5 h-3.5" />
+                <span>添加服务</span>
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

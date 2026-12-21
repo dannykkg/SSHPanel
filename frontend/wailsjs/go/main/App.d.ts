@@ -68,6 +68,8 @@ export function DeleteGroup(arg1:string):Promise<void>;
 
 export function DeleteHost(arg1:string):Promise<void>;
 
+export function DeleteHostGroup(arg1:string):Promise<void>;
+
 export function DeletePath(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteRelayProfile(arg1:string):Promise<void>;
@@ -158,6 +160,8 @@ export function ListGitRepos(arg1:string):Promise<Array<store.GitRepoBinding>>;
 
 export function ListGroups():Promise<Array<store.ServiceGroup>>;
 
+export function ListHostGroups():Promise<Array<store.HostGroup>>;
+
 export function ListHosts():Promise<Array<store.HostMeta>>;
 
 export function ListLocalForwards(arg1:string):Promise<Array<sshpool.TunnelInfo>>;
@@ -165,6 +169,8 @@ export function ListLocalForwards(arg1:string):Promise<Array<sshpool.TunnelInfo>
 export function ListNginxConfs(arg1:string,arg2:string):Promise<Array<services.NginxConfSummary>>;
 
 export function ListPm2(arg1:string):Promise<Array<services.Pm2Process>>;
+
+export function ListRecent():Promise<Array<store.RecentItem>>;
 
 export function ListRelayRuntimeStates():Promise<Array<client.RelayRuntimeState>>;
 
@@ -344,6 +350,8 @@ export function SaveGroup(arg1:store.ServiceGroup):Promise<store.ServiceGroup>;
 
 export function SaveHost(arg1:store.HostMeta,arg2:main.HostSecretInput):Promise<store.HostMeta>;
 
+export function SaveHostGroup(arg1:store.HostGroup):Promise<store.HostGroup>;
+
 export function SaveINIConfig(arg1:string,arg2:string,arg3:Array<services.SystemdUnitBlock>):Promise<void>;
 
 export function SaveRelayProfile(arg1:main.RelayProfileInput):Promise<store.RelayProfile>;
@@ -357,6 +365,8 @@ export function ScanDirScripts(arg1:string,arg2:string):Promise<services.DirScan
 export function SetAgentGlobal(arg1:boolean):Promise<void>;
 
 export function SetHostAllowAgent(arg1:string,arg2:boolean):Promise<store.HostMeta>;
+
+export function SetHostGroup(arg1:string,arg2:string):Promise<store.HostMeta>;
 
 export function SetHostSudoPassword(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
@@ -405,6 +415,8 @@ export function ToggleFirewall(arg1:string,arg2:string,arg3:boolean):Promise<str
 export function ToggleHostBypassTun(arg1:string):Promise<store.HostMeta>;
 
 export function TouchActivity():Promise<void>;
+
+export function TouchRecent(arg1:string,arg2:string):Promise<Array<store.RecentItem>>;
 
 export function UnlockVault(arg1:string):Promise<void>;
 

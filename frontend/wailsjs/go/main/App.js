@@ -114,6 +114,10 @@ export function DeleteHost(arg1) {
   return window['go']['main']['App']['DeleteHost'](arg1);
 }
 
+export function DeleteHostGroup(arg1) {
+  return window['go']['main']['App']['DeleteHostGroup'](arg1);
+}
+
 export function DeletePath(arg1, arg2) {
   return window['go']['main']['App']['DeletePath'](arg1, arg2);
 }
@@ -294,6 +298,10 @@ export function ListGroups() {
   return window['go']['main']['App']['ListGroups']();
 }
 
+export function ListHostGroups() {
+  return window['go']['main']['App']['ListHostGroups']();
+}
+
 export function ListHosts() {
   return window['go']['main']['App']['ListHosts']();
 }
@@ -308,6 +316,10 @@ export function ListNginxConfs(arg1, arg2) {
 
 export function ListPm2(arg1) {
   return window['go']['main']['App']['ListPm2'](arg1);
+}
+
+export function ListRecent() {
+  return window['go']['main']['App']['ListRecent']();
 }
 
 export function ListRelayRuntimeStates() {
@@ -666,6 +678,10 @@ export function SaveHost(arg1, arg2) {
   return window['go']['main']['App']['SaveHost'](arg1, arg2);
 }
 
+export function SaveHostGroup(arg1) {
+  return window['go']['main']['App']['SaveHostGroup'](arg1);
+}
+
 export function SaveINIConfig(arg1, arg2, arg3) {
   return window['go']['main']['App']['SaveINIConfig'](arg1, arg2, arg3);
 }
@@ -692,6 +708,10 @@ export function SetAgentGlobal(arg1) {
 
 export function SetHostAllowAgent(arg1, arg2) {
   return window['go']['main']['App']['SetHostAllowAgent'](arg1, arg2);
+}
+
+export function SetHostGroup(arg1, arg2) {
+  return window['go']['main']['App']['SetHostGroup'](arg1, arg2);
 }
 
 export function SetHostSudoPassword(arg1, arg2, arg3) {
@@ -788,6 +808,10 @@ export function ToggleHostBypassTun(arg1) {
 
 export function TouchActivity() {
   return window['go']['main']['App']['TouchActivity']();
+}
+
+export function TouchRecent(arg1, arg2) {
+  return window['go']['main']['App']['TouchRecent'](arg1, arg2);
 }
 
 export function UnlockVault(arg1) {

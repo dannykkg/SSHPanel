@@ -25,28 +25,30 @@ func IsLocalHostID(id string) bool {
 var aliasRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,48}$`)
 
 type HostMeta struct {
-	ID         string   `json:"id"`
-	Alias      string   `json:"alias"`
-	Name       string   `json:"name"`
-	Host       string   `json:"host"`
-	Port       int      `json:"port"`
-	Username   string   `json:"username"`
-	AuthType   string   `json:"authType"` // "ssh_key" | "password" | "local"
-	IsLocal    bool     `json:"isLocal,omitempty"`
-	BypassTun  bool     `json:"bypassTun"`
-	AllowAgent bool     `json:"allowAgent"`
-	Hue        string   `json:"hue"`
-	Bookmarks  []string `json:"bookmarks"`
+	ID               string   `json:"id"`
+	Alias            string   `json:"alias"`
+	Name             string   `json:"name"`
+	Host             string   `json:"host"`
+	Port             int      `json:"port"`
+	Username         string   `json:"username"`
+	AuthType         string   `json:"authType"` // "ssh_key" | "password" | "local"
+	IsLocal          bool     `json:"isLocal,omitempty"`
+	BypassTun        bool     `json:"bypassTun"`
+	AllowAgent       bool     `json:"allowAgent"`
+	Hue              string   `json:"hue"`
+	Bookmarks        []string `json:"bookmarks"`
 	HostKeyPub       string   `json:"hostKeyPub"` // "<key-type> <base64>"
 	OSName           string   `json:"osName"`
 	OSFamily         string   `json:"osFamily,omitempty"`         // "linux" | "windows" | "darwin"
 	ShellType        string   `json:"shellType,omitempty"`        // "sh" | "powershell" | "cmd" | "wsl"
 	DefaultWSLDistro string   `json:"defaultWslDistro,omitempty"` // optional default WSL distro
 	NginxDir         string   `json:"nginxDir"`
-	ConnMode         string   `json:"connMode,omitempty"`    // "" | "direct" | "relay" | "jump"
-	RelayID          string   `json:"relayId,omitempty"`     // RelayProfile.ID when ConnMode == "relay"
-	RelayNodeID      string   `json:"relayNodeId,omitempty"` // Target nodeId on Relay when ConnMode == "relay"
-	JumpHostID       string   `json:"jumpHostId,omitempty"`  // Optional bastion HostMeta.ID when ConnMode == "jump"
+	ConnMode         string   `json:"connMode,omitempty"`      // "" | "direct" | "relay" | "jump"
+	RelayID          string   `json:"relayId,omitempty"`       // RelayProfile.ID when ConnMode == "relay"
+	RelayNodeID      string   `json:"relayNodeId,omitempty"`   // Target nodeId on Relay when ConnMode == "relay"
+	JumpHostID       string   `json:"jumpHostId,omitempty"`    // Optional bastion HostMeta.ID when ConnMode == "jump"
+	CloudProvider    string   `json:"cloudProvider,omitempty"` // Optional user-tagged provider key, e.g. "aliyun" | "tencent" | "aws" | "other"
+	GroupID          string   `json:"groupId,omitempty"`       // Optional HostGroup.ID for sidebar grouping
 }
 
 type RelayProfile struct {
@@ -59,6 +61,21 @@ type RelayProfile struct {
 	ListenPort      int    `json:"listenPort,omitempty"`
 	BypassTun       bool   `json:"bypassTun"`
 	Enabled         bool   `json:"enabled"`
+}
+
+// normalizeCloudProvider trims and lowercases a provider tag and drops values
+// that are not a short [a-z0-9_-] key, so the field stays usable as a filter key.
+func normalizeCloudProvider(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v == "" || len(v) > 32 {
+		return ""
+	}
+	for _, r := range v {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return ""
+		}
+	}
+	return v
 }
 
 func (h HostMeta) EffectiveOSFamily() string {
@@ -88,6 +105,24 @@ func (h HostMeta) IsWindows() bool {
 }
 
 type ServiceGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// RecentItem records the last time the user opened a host or acted on a
+// workbench service, for the sidebar's recent list.
+type RecentItem struct {
+	Kind string `json:"kind"` // "host" | "service"
+	ID   string `json:"id"`
+	At   int64  `json:"at"` // unix seconds
+}
+
+// MaxRecentItems caps the recent list; older entries fall off.
+const MaxRecentItems = 8
+
+// HostGroup is a sidebar folder for hosts. It is separate from ServiceGroup,
+// which groups workbench service cards.
+type HostGroup struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
@@ -176,6 +211,8 @@ type Settings struct {
 type AppState struct {
 	Hosts           []HostMeta           `json:"hosts"`
 	Groups          []ServiceGroup       `json:"groups"`
+	HostGroups      []HostGroup          `json:"hostGroups,omitempty"`
+	Recent          []RecentItem         `json:"recent,omitempty"`
 	Workbench       []WorkbenchItem      `json:"workbench"`
 	GitRepos        []GitRepoBinding     `json:"gitRepos"`
 	GitCredMetas    []GitCredMeta        `json:"gitCredMetas"`
@@ -276,6 +313,7 @@ func NewStore(dataDir string) (*Store, error) {
 		state: AppState{
 			Hosts:           []HostMeta{},
 			Groups:          []ServiceGroup{},
+			HostGroups:      []HostGroup{},
 			Workbench:       []WorkbenchItem{},
 			GitRepos:        []GitRepoBinding{},
 			GitCredMetas:    []GitCredMeta{},
@@ -320,6 +358,8 @@ func (s *Store) ClearSensitiveInMemory() {
 func (s *Store) clearSensitiveLocked() {
 	s.state.Hosts = []HostMeta{}
 	s.state.Groups = []ServiceGroup{}
+	s.state.HostGroups = []HostGroup{}
+	s.state.Recent = nil
 	s.state.Workbench = []WorkbenchItem{}
 	s.state.GitRepos = []GitRepoBinding{}
 	s.state.GitCredMetas = []GitCredMeta{}
@@ -372,6 +412,9 @@ func normalizeAppState(st *AppState) {
 	}
 	if st.Groups == nil {
 		st.Groups = []ServiceGroup{}
+	}
+	if st.HostGroups == nil {
+		st.HostGroups = []HostGroup{}
 	}
 	if st.Workbench == nil {
 		st.Workbench = []WorkbenchItem{}
@@ -673,6 +716,8 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 		h.Username = def.Username
 		h.AuthType = "local"
 		h.IsLocal = true
+		h.CloudProvider = ""
+		h.GroupID = ""
 		h.BypassTun = false
 		h.AllowAgent = false
 		if h.Hue == "" {
@@ -721,6 +766,7 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 		if h.Hue == "" {
 			h.Hue = "#7c6cff"
 		}
+		h.CloudProvider = normalizeCloudProvider(h.CloudProvider)
 		if h.IsWindows() {
 			if h.ShellType == "" {
 				h.ShellType = "powershell"
@@ -740,6 +786,9 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if h.GroupID != "" && !s.hostGroupExistsLocked(h.GroupID) {
+		h.GroupID = ""
+	}
 	for _, existing := range s.state.Hosts {
 		if existing.Alias == h.Alias && existing.ID != h.ID {
 			return HostMeta{}, fmt.Errorf("别名 %q 已被其他主机使用", h.Alias)
@@ -953,6 +1002,160 @@ func (s *Store) DeleteGroup(id string) error {
 		}
 	}
 	return s.saveLocked()
+}
+
+// --- Host Groups ---
+
+func (s *Store) hostGroupExistsLocked(id string) bool {
+	for _, g := range s.state.HostGroups {
+		if g.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) ListHostGroups() []HostGroup {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]HostGroup, len(s.state.HostGroups))
+	copy(out, s.state.HostGroups)
+	return out
+}
+
+// SaveHostGroup creates a group when ID is empty, otherwise renames it.
+func (s *Store) SaveHostGroup(g HostGroup) (HostGroup, error) {
+	g.Name = strings.TrimSpace(g.Name)
+	if g.Name == "" {
+		return HostGroup{}, errors.New("分组名称不能为空")
+	}
+	if len([]rune(g.Name)) > 40 {
+		return HostGroup{}, errors.New("分组名称不能超过 40 个字符")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, existing := range s.state.HostGroups {
+		if existing.Name == g.Name && existing.ID != g.ID {
+			return HostGroup{}, fmt.Errorf("已存在名为「%s」的主机分组", g.Name)
+		}
+	}
+	if g.ID == "" {
+		g.ID = NewID("hgrp")
+		s.state.HostGroups = append(s.state.HostGroups, g)
+		return g, s.saveLocked()
+	}
+	for i := range s.state.HostGroups {
+		if s.state.HostGroups[i].ID == g.ID {
+			s.state.HostGroups[i].Name = g.Name
+			return g, s.saveLocked()
+		}
+	}
+	return HostGroup{}, errors.New("主机分组不存在")
+}
+
+// DeleteHostGroup removes the group and moves its hosts back to ungrouped.
+// Hosts themselves are never deleted here.
+func (s *Store) DeleteHostGroup(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.state.HostGroups[:0]
+	for _, g := range s.state.HostGroups {
+		if g.ID != id {
+			next = append(next, g)
+		}
+	}
+	s.state.HostGroups = next
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].GroupID == id {
+			s.state.Hosts[i].GroupID = ""
+		}
+	}
+	return s.saveLocked()
+}
+
+// SetHostGroup moves one host into a group ("" = ungrouped) without touching
+// any other host field.
+func (s *Store) SetHostGroup(hostID, groupID string) (HostMeta, error) {
+	if IsLocalHostID(hostID) {
+		return HostMeta{}, errors.New("内置本机节点固定显示在顶部，不参与分组")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if groupID != "" && !s.hostGroupExistsLocked(groupID) {
+		return HostMeta{}, errors.New("主机分组不存在")
+	}
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].ID == hostID {
+			s.state.Hosts[i].GroupID = groupID
+			return s.state.Hosts[i], s.saveLocked()
+		}
+	}
+	return HostMeta{}, errors.New("主机不存在")
+}
+
+// --- Recent ---
+
+func (s *Store) recentTargetExistsLocked(kind, id string) bool {
+	switch kind {
+	case "host":
+		for _, h := range s.state.Hosts {
+			if h.ID == id {
+				return true
+			}
+		}
+	case "service":
+		for _, w := range s.state.Workbench {
+			if w.ID == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// liveRecentLocked drops entries whose host or service no longer exists, so
+// deletes elsewhere never need to cascade into the recent list.
+func (s *Store) liveRecentLocked() []RecentItem {
+	out := make([]RecentItem, 0, len(s.state.Recent))
+	for _, r := range s.state.Recent {
+		if s.recentTargetExistsLocked(r.Kind, r.ID) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// ListRecent returns the recent list, newest first.
+func (s *Store) ListRecent() []RecentItem {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.liveRecentLocked()
+}
+
+// TouchRecent moves (or adds) an entry to the front and returns the new list.
+func (s *Store) TouchRecent(kind, id string, at int64) ([]RecentItem, error) {
+	if kind != "host" && kind != "service" {
+		return nil, fmt.Errorf("未知的最近使用类型 %q", kind)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.recentTargetExistsLocked(kind, id) {
+		return nil, errors.New("主机或服务不存在")
+	}
+	next := []RecentItem{{Kind: kind, ID: id, At: at}}
+	for _, r := range s.liveRecentLocked() {
+		if r.Kind == kind && r.ID == id {
+			continue
+		}
+		if len(next) >= MaxRecentItems {
+			break
+		}
+		next = append(next, r)
+	}
+	s.state.Recent = next
+	out := make([]RecentItem, len(next))
+	copy(out, next)
+	return out, s.saveLocked()
 }
 
 // --- Workbench ---

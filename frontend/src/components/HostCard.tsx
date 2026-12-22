@@ -1,6 +1,6 @@
 import React from 'react';
 import type { HostMeta, HostMetrics } from '../types';
-import { Tile } from './Icons';
+import { Icon, Tile } from './Icons';
 import { cloudProviderLabel } from '../utils/cloudProviders';
 
 const Meter: React.FC<{ label: string; pct: number }> = ({ label, pct }) => (
@@ -21,17 +21,33 @@ export const HostCard: React.FC<{
   metrics?: HostMetrics;
   physName: string;
   onOpen: () => void;
+  /** Omitted for the built-in local host, which cannot be edited or deleted. */
+  onEdit?: () => void;
+  onDelete?: () => void;
   draggable?: boolean;
   dragging?: boolean;
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
-}> = ({ host: h, metrics: m, physName, onOpen, draggable, dragging, onDragStart, onDragEnd }) => {
+}> = ({ host: h, metrics: m, physName, onOpen, onEdit, onDelete, draggable, dragging, onDragStart, onDragEnd }) => {
   const online = m?.online ?? false;
   const hasMetrics = Boolean(m);
+  // The card is a div (not a <button>) so it can hold the edit/delete buttons.
+  const stop = (fn: () => void) => (e: React.MouseEvent) => {
+    e.stopPropagation();
+    fn();
+  };
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen();
+        }
+      }}
       draggable={draggable}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -53,13 +69,32 @@ export const HostCard: React.FC<{
           <span className={`dot ${h.isLocal ? 'dot-ok' : !hasMetrics ? 'dot-off' : online ? 'dot-ok' : 'dot-err'}`} />
           {h.isLocal ? '本机' : !hasMetrics ? '待测' : online ? `${m!.latencyMs} ms` : '离线'}
         </span>
+        {(onEdit || onDelete) && (
+          <span className="flex items-center -mr-1.5 shrink-0">
+            {onEdit && (
+              <button type="button" onClick={stop(onEdit)} className="btn btn-ghost btn-sm btn-icon" title="编辑主机">
+                <Icon name="edit" className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onDelete && (
+              <button
+                type="button"
+                onClick={stop(onDelete)}
+                className="btn btn-ghost btn-sm btn-icon hover:!text-[var(--error)]"
+                title="删除主机"
+              >
+                <Icon name="trash" className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </span>
+        )}
       </div>
       <div className="mt-5 grid grid-cols-3 gap-4">
         <Meter label="CPU" pct={online ? m!.cpu : 0} />
         <Meter label="内存" pct={online ? m!.memPct : 0} />
         <Meter label="磁盘" pct={online ? m!.diskPct : 0} />
       </div>
-    </button>
+    </div>
   );
 };
 

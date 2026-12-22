@@ -58,6 +58,8 @@ export const HostsView: React.FC<{
   onRenameGroup: (g: HostGroup) => void;
   onDeleteGroup: (g: HostGroup) => void;
   onMoveHost: (hostId: string, groupId: string) => void;
+  onEditHost: (h: HostMeta) => void;
+  onDeleteHost: (h: HostMeta) => void;
 }> = ({
   hosts,
   hostGroups,
@@ -71,6 +73,8 @@ export const HostsView: React.FC<{
   onRenameGroup,
   onDeleteGroup,
   onMoveHost,
+  onEditHost,
+  onDeleteHost,
 }) => {
   const physName = netStatus?.physIface || '物理网卡';
   const knownGroupIds = useMemo(() => new Set(hostGroups.map((g) => g.id)), [hostGroups]);
@@ -158,6 +162,8 @@ export const HostsView: React.FC<{
       metrics={metricsMap[h.id]}
       physName={physName}
       onOpen={() => onSelectHost(h.id)}
+      onEdit={h.isLocal ? undefined : () => onEditHost(h)}
+      onDelete={h.isLocal ? undefined : () => onDeleteHost(h)}
       draggable={canDrag && !h.isLocal}
       dragging={dragHostId === h.id}
       onDragStart={(e) => {

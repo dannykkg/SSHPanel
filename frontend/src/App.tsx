@@ -712,6 +712,31 @@ export const App: React.FC = () => {
     });
   };
 
+  // Shared by the host cards, the host detail header and the edit-host modal.
+  const confirmDeleteHost = (id: string) => {
+    const h = hosts.find((x) => x.id === id);
+    if (!h || h.isLocal) return;
+    const n = workbench.filter((w) => w.hostId === id).length;
+    setConfirmSpec({
+      title: `确认删除主机「${h.name}」？`,
+      description: `将删除该主机配置、本地加密凭据，以及绑定在此主机上的${
+        n > 0 ? ` ${n} 张` : ''
+      }服务卡片、Git 仓库、数据库连接与 Compose 项目记录。不会改动服务器本身。`,
+      risk: 'danger',
+      hostLabel: `${h.name} (${h.host})`,
+      confirmLabel: '确认删除主机',
+      onConfirm: async () => {
+        await api.deleteHost(id);
+        const [hl, wb] = await Promise.all([api.listHosts(), api.listWorkbench()]);
+        setHosts(hl || []);
+        setWorkbench(wb || []);
+        setModal(null);
+        if (view === 'host' && activeHost?.id === id) setView('hosts');
+        showToast(`已删除主机「${h.name}」`);
+      },
+    });
+  };
+
   // Shared by the services page and the host detail 服务 tab.
   const serviceActions: ServiceCardActions = {
     onSelectHost: (hid, t) => selectHost(hid, t as HostTab | undefined),
@@ -766,16 +791,16 @@ export const App: React.FC = () => {
     onRemoveItem: (id) => {
       const item = workbench.find((w) => w.id === id);
       setConfirmSpec({
-        title: `从工作台移除「${item?.title || id}」？`,
-        description: '仅移除工作台卡片，不会影响服务器上运行中的服务。',
+        title: `删除服务卡片「${item?.title || id}」？`,
+        description: '只删除 SSHPanel 里的这张卡片，不会停止或改动服务器上运行中的服务。',
         risk: 'warning',
         hostLabel: item ? getHostLabel(item.hostId) : undefined,
         targetLabel: item?.title || id,
-        confirmLabel: '确认移除',
+        confirmLabel: '确认删除',
         onConfirm: async () => {
           await api.removeWorkbenchItem(id);
           setWorkbench(await api.listWorkbench());
-          showToast('已从工作台移除');
+          showToast('已删除服务卡片');
         },
       });
     },
@@ -1141,6 +1166,8 @@ export const App: React.FC = () => {
               onRenameGroup={(g) => setModal({ type: 'host_group', group: g })}
               onDeleteGroup={confirmDeleteHostGroup}
               onMoveHost={moveHostToGroup}
+              onEditHost={(h) => setModal({ type: 'host', host: h })}
+              onDeleteHost={(h) => confirmDeleteHost(h.id)}
             />
           )}
 
@@ -1169,6 +1196,7 @@ export const App: React.FC = () => {
                 api.collectHostMetrics(updated.id).catch(() => {});
               }}
               onEditHost={() => setModal({ type: 'host', host: activeHost })}
+              onDeleteHost={() => confirmDeleteHost(activeHost.id)}
               onHostUpdated={(updated) =>
                 setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)))
               }
@@ -1380,25 +1408,7 @@ export const App: React.FC = () => {
             setModal(null);
             selectHost(saved.id, 'files');
           }}
-          onDelete={(id) => {
-            const h = hosts.find((x) => x.id === id);
-            setConfirmSpec({
-              title: `确认删除主机「${h?.name || id}」？`,
-              description: '将删除该主机配置、本地加密凭据以及绑定在此主机上的工作台卡片与 Git 仓库记录。',
-              risk: 'danger',
-              hostLabel: h ? `${h.name} (${h.host})` : id,
-              confirmLabel: '确认删除主机',
-              onConfirm: async () => {
-                await api.deleteHost(id);
-                const list = await api.listHosts();
-                setHosts(list);
-                setWorkbench(await api.listWorkbench());
-                setModal(null);
-                setView('hosts');
-                showToast('已删除主机');
-              },
-            });
-          }}
+          onDelete={confirmDeleteHost}
           onToast={showToast}
         />
       )}

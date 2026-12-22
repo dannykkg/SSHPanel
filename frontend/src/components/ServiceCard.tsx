@@ -65,7 +65,7 @@ export const ServiceCard: React.FC<{
           </h3>
           <div className="mt-0.5 text-[12px] text-[var(--mut)] truncate">{host?.name || '未知主机'}</div>
         </div>
-        <div className="reveal flex items-center">
+        <div className="flex items-center -mr-1.5">
           <button
             onClick={use(() => a.onEditItem(item))}
             className="btn btn-ghost btn-sm btn-icon"
@@ -73,8 +73,12 @@ export const ServiceCard: React.FC<{
           >
             <Icon name="edit" className="w-3.5 h-3.5" />
           </button>
-          <button onClick={() => a.onRemoveItem(item.id)} className="btn btn-ghost btn-sm btn-icon" title="从工作台移除">
-            <Icon name="x" className="w-3.5 h-3.5" />
+          <button
+            onClick={() => a.onRemoveItem(item.id)}
+            className="btn btn-ghost btn-sm btn-icon hover:!text-[var(--error)]"
+            title="删除服务卡片（不影响服务器上的服务）"
+          >
+            <Icon name="trash" className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>

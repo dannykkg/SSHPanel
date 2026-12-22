@@ -59,6 +59,7 @@ interface Props {
   onChangeTab: (tab: HostTab) => void;
   onToggleBypassTun: () => void;
   onEditHost: () => void;
+  onDeleteHost: () => void;
   onHostUpdated: (h: HostMeta) => void;
   onOpenTerminal: (hostId: string, cwd: string) => void;
   onOpenExecTerminal: (hostId: string, cwd: string, initCmd: string, badge: string) => void;
@@ -145,6 +146,7 @@ export const HostDetailView: React.FC<Props> = ({
   onChangeTab,
   onToggleBypassTun,
   onEditHost,
+  onDeleteHost,
   onHostUpdated,
   onOpenTerminal,
   onOpenExecTerminal,
@@ -911,6 +913,9 @@ export const HostDetailView: React.FC<Props> = ({
               </label>
               <button onClick={onEditHost} className="btn btn-secondary btn-icon" title="编辑主机">
                 <Icon name="edit" className="w-4 h-4" />
+              </button>
+              <button onClick={onDeleteHost} className="btn btn-secondary btn-danger btn-icon" title="删除主机">
+                <Icon name="trash" className="w-4 h-4" />
               </button>
               {isWindows && (
                 <>

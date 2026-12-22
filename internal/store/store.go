@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"os/user"
 	"path"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"strings"
@@ -478,6 +480,22 @@ func (s *Store) saveLocked() error {
 	data, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return err
+	}
+	// Keep fields written by other (e.g. newer) builds that this build does not know about,
+	// so saving here never silently deletes their data.
+	var prev []byte
+	if s.secure != nil {
+		prev, _ = s.secure.GetEncryptedState()
+	} else {
+		prev, _ = os.ReadFile(s.path)
+	}
+	if merged, merr := PreserveUnknownJSON(prev, data, reflect.TypeOf(AppState{})); merr == nil && !bytes.Equal(merged, data) {
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, merged, "", "  "); err == nil {
+			data = buf.Bytes()
+		} else {
+			data = merged
+		}
 	}
 	if s.secure != nil {
 		if err := s.secure.SetEncryptedState(data); err != nil {

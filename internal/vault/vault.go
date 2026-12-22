@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -214,6 +215,10 @@ type Vault struct {
 	unlockBlockedUntil time.Time
 	onLock             []func(reason string)
 	stopWatch          chan struct{}
+
+	// lastPlain is the decrypted JSON as last read or written. It may hold fields from newer
+	// builds that VaultSecrets does not know; persistLocked carries them over. Zeroed on lock.
+	lastPlain []byte
 }
 
 func NewVault(dataDir string, autoLockMinutes int) *Vault {
@@ -424,6 +429,7 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	v.params = vf.Argon2
 	v.masterKey = key
 	v.secrets = sec
+	v.lastPlain = cloneBytes(plain)
 	v.state = StateUnlocked
 	v.lastActivity = time.Now()
 	return nil
@@ -688,6 +694,8 @@ func (v *Vault) SetEncryptedState(raw []byte) error {
 func (v *Vault) zeroLocked() {
 	clear(v.masterKey)
 	v.masterKey = nil
+	clear(v.lastPlain)
+	v.lastPlain = nil
 	if v.secrets != nil {
 		v.secrets.Zero()
 		v.secrets = nil
@@ -699,7 +707,17 @@ func (v *Vault) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	defer clear(plain)
+	// Keep top-level and nested fields written by other (e.g. newer) builds.
+	if merged, merr := store.PreserveUnknownJSON(v.lastPlain, plain, reflect.TypeOf(VaultSecrets{})); merr == nil && len(merged) > 0 && &merged[0] != &plain[0] {
+		clear(plain)
+		plain = merged
+	}
+	written := false
+	defer func() {
+		if !written {
+			clear(plain)
+		}
+	}()
 
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
@@ -721,7 +739,13 @@ func (v *Vault) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return store.WriteFileAtomic(v.path, raw, 0o600)
+	if err := store.WriteFileAtomic(v.path, raw, 0o600); err != nil {
+		return err
+	}
+	clear(v.lastPlain)
+	v.lastPlain = plain
+	written = true
+	return nil
 }
 
 func validateArgon2Params(p Argon2Params) error {

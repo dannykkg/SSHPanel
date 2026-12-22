@@ -38,6 +38,7 @@ import {
   HostModal,
   type HostModalPrefill,
   PromptInputModal,
+  SettingsModal,
   SmartServiceWizardModal,
   SystemdBlocksModal,
   WorkbenchEditModal,
@@ -46,6 +47,7 @@ import { OverviewView } from './views/OverviewView';
 import { ServicesView } from './views/ServicesView';
 import { HostsView } from './views/HostsView';
 import type { ServiceCardActions } from './components/ServiceCard';
+import { applyTheme } from './utils/theme';
 import {
   ALL_HOSTS,
   EMPTY_HOST_FILTER,
@@ -64,6 +66,7 @@ type ModalState =
   | { type: 'host'; host?: HostMeta | null; prefill?: HostModalPrefill | null }
   | { type: 'wizard' }
   | { type: 'new_group' }
+  | { type: 'settings' }
   | { type: 'host_group'; group?: HostGroup | null }
   | { type: 'new_folder'; cwd: string; onDone: () => void }
   | {
@@ -219,7 +222,7 @@ export const App: React.FC = () => {
       setGitCreds(gcList || []);
       if (cfg) {
         setSettings(cfg);
-        document.documentElement.setAttribute('data-theme', cfg.theme || 'system');
+        applyTheme(cfg.theme);
       }
       setAgentLogs(aLogs || []);
       setApprovedAgentHostIds(approvedIds || []);
@@ -242,7 +245,12 @@ export const App: React.FC = () => {
 
   // Initial startup check
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', 'system');
+    applyTheme('system');
+    // Theme lives in the plain-text prefs, so it applies on the lock screen too.
+    api
+      .getSettings()
+      .then((cfg) => cfg && applyTheme(cfg.theme))
+      .catch(() => {});
     api
       .getVaultState()
       .then((st) => {
@@ -386,7 +394,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (vaultState !== 'unlocked') return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        setPaletteOpen(false);
+        setModal((cur) => cur || { type: 'settings' });
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPaletteOpen((p) => !p);
       } else if (e.ctrlKey && e.key === '`') {
@@ -1049,6 +1061,13 @@ export const App: React.FC = () => {
             >
               <Icon name="terminal" />
             </button>
+            <button
+              onClick={() => setModal({ type: 'settings' })}
+              className="btn btn-ghost btn-icon"
+              title="设置  ⌘,"
+            >
+              <Icon name="cog" />
+            </button>
           </div>
         </header>
 
@@ -1339,6 +1358,7 @@ export const App: React.FC = () => {
         onAddHost={() => setModal({ type: 'host', host: null })}
         onOpenTerminal={openContextualTerminal}
         onOpenAgent={() => setView('agent')}
+        onOpenSettings={() => setModal({ type: 'settings' })}
         onLockVault={() => api.lockVault()}
         onSelectHost={(hid, tab) => selectHost(hid, (tab as HostTab) || 'files')}
         onOpenWorkbenchItem={handleOpenWorkbenchItem}
@@ -1417,10 +1437,24 @@ export const App: React.FC = () => {
         />
       )}
 
+      {modal?.type === 'settings' && (
+        <SettingsModal
+          settings={settings}
+          onClose={() => setModal(null)}
+          onSave={async (next) => {
+            await api.saveSettings(next);
+            setSettings(next);
+            applyTheme(next.theme);
+            setModal(null);
+            showToast('设置已保存');
+          }}
+        />
+      )}
+
       {modal?.type === 'host_group' && (
         <PromptInputModal
           title={modal.group ? '重命名主机分组' : '新建主机分组'}
-          sub="在左侧边栏收纳主机，例如按项目、环境或云厂商归类。"
+          sub="在主机页按分组分段显示，例如按项目、环境或云厂商归类。"
           label="分组名称"
           placeholder="例如：生产环境、个人项目"
           initialValue={modal.group?.name || ''}

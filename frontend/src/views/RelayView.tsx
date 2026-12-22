@@ -466,79 +466,70 @@ export const RelayView: React.FC<Props> = ({
   };
 
   return (
-    <div className="max-w-[1040px] mx-auto px-8 py-9 space-y-6 fade-in">
-      {/* Hero Banner */}
-      <section className="panel relative overflow-hidden p-7">
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            background:
-              'radial-gradient(520px 220px at 88% -10%, color-mix(in srgb, #10b981 18%, transparent), transparent 70%), radial-gradient(380px 200px at 60% 120%, color-mix(in srgb, var(--acc) 14%, transparent), transparent 70%)',
-          }}
-        />
-        <div className="relative flex flex-wrap items-center justify-between gap-6">
-          <div className="max-w-[560px]">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="pill pill-acc">
-                <Icon name="route" className="w-3.5 h-3.5" />
-                端到端 SSH 加密 · 全双工互控
+    <div className="@container max-w-[1720px] mx-auto px-8 py-8 space-y-5 fade-in">
+      {/* Page header: title + live badges, one-line summary, entry actions */}
+      <section className="flex flex-wrap items-center justify-between gap-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-[22px] font-semibold tracking-tight m-0">中转网络</h1>
+            <span className="pill pill-acc">
+              <Icon name="route" className="w-3.5 h-3.5" />
+              端到端 SSH 加密 · 全双工互控
+            </span>
+            {totalOnlineNodes > 0 && (
+              <span className="pill">
+                <span className="dot dot-ok dot-still" />
+                {totalOnlineNodes} 台在线设备
               </span>
-              {totalOnlineNodes > 0 && (
-                <span className="pill">
-                  <span className="dot dot-ok dot-still" />
-                  {totalOnlineNodes} 台在线设备
-                </span>
-              )}
-              {localPaired && (
-                <span
-                  className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] border font-medium"
-                  style={toneBadgeStyle(localStatusMeta.tone)}
-                >
-                  <span className={`dot ${localStatusMeta.dot}`} />
-                  本机：{localStatusMeta.text}
-                </span>
-              )}
-            </div>
-            <h1 className="mt-4 text-[26px] leading-tight font-semibold tracking-tight m-0">
-              中转网络（Relay）
-            </h1>
-            <p className="mt-2 text-[14px] text-[var(--mut)] m-0 leading-relaxed">
-              同一台设备连入 Relay 后，可作为<b>主控</b>管理所有内网机器、作为<b>被控</b>被其他电脑安全接入，也可<b>双向同时开启</b>。所有关联的 Relay 均统一以卡片展示。
-            </p>
+            )}
+            {localPaired && (
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] border font-medium"
+                style={toneBadgeStyle(localStatusMeta.tone)}
+              >
+                <span className={`dot ${localStatusMeta.dot}`} />
+                本机：{localStatusMeta.text}
+              </span>
+            )}
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={openDeployModal}
-              className="btn btn-primary"
-              disabled={deployableHosts.length === 0}
-              title={
-                deployableHosts.length === 0
-                  ? '请先在左侧添加一台公网 Linux 主机'
-                  : '将已有公网 Linux 主机一键安装为自建 Relay'
-              }
-            >
-              <Icon name="sparkles" className="w-4 h-4" />
-              <span>一键部署自建 Relay</span>
-            </button>
-            <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary">
-              <Icon name="globe" className="w-4 h-4" />
-              <span>以主控连接 (spm1.)</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowJoinAsNode(true)}
-              className="btn btn-secondary"
-            >
-              <Icon name="laptop" className="w-4 h-4" />
-              <span>{localPaired ? '更换被控 Relay' : '以被控加入 (spr1.)'}</span>
-            </button>
-          </div>
+          <p className="mt-1.5 text-[13px] text-[var(--mut)] m-0 max-w-[72ch] leading-relaxed">
+            连入 Relay 后，这台设备可作为<b>主控</b>管理内网机器、作为<b>被控</b>被其他电脑安全接入，也可<b>双向同时开启</b>。
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={openDeployModal}
+            className="btn btn-primary btn-sm"
+            disabled={deployableHosts.length === 0}
+            title={
+              deployableHosts.length === 0
+                ? '请先在「主机」页添加一台公网 Linux 主机'
+                : '将已有公网 Linux 主机一键安装为自建 Relay'
+            }
+          >
+            <Icon name="sparkles" className="w-3.5 h-3.5" />
+            <span>一键部署自建 Relay</span>
+          </button>
+          <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary btn-sm">
+            <Icon name="globe" className="w-3.5 h-3.5" />
+            <span>以主控连接 (spm1.)</span>
+          </button>
+          <button type="button" onClick={() => setShowJoinAsNode(true)} className="btn btn-secondary btn-sm">
+            <Icon name="laptop" className="w-3.5 h-3.5" />
+            <span>{localPaired ? '更换被控 Relay' : '以被控加入 (spr1.)'}</span>
+          </button>
         </div>
       </section>
 
-      {/* Unified Relay Cards List */}
-      <div className="space-y-5">
+      {/* Unified Relay Cards List: two columns once each card can keep ~690px */}
+      <div
+        className={
+          unifiedCards.length >= 2
+            ? 'grid grid-cols-1 @[1400px]:grid-cols-2 gap-5 items-start'
+            : 'space-y-5'
+        }
+      >
         {unifiedCards.length === 0 ? (
           <div className="panel p-10 text-center space-y-4">
             <div className="inline-flex">

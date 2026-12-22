@@ -20,6 +20,7 @@ interface Props {
   onAddHost: () => void;
   onOpenTerminal: (hostId?: string, cwd?: string) => void;
   onOpenAgent: () => void;
+  onOpenSettings: () => void;
   onLockVault: () => void;
   onSelectHost: (hostId: string, tab?: string) => void;
   onOpenWorkbenchItem: (item: WorkbenchItem) => void;
@@ -34,6 +35,7 @@ export const CommandPalette: React.FC<Props> = ({
   onAddHost,
   onOpenTerminal,
   onOpenAgent,
+  onOpenSettings,
   onLockVault,
   onSelectHost,
   onOpenWorkbenchItem,
@@ -58,6 +60,7 @@ export const CommandPalette: React.FC<Props> = ({
       { group: '操作', label: '添加云主机', icon: 'server', run: onAddHost },
       { group: '操作', label: '打开终端', hint: '⌃`', icon: 'terminal', run: () => onOpenTerminal() },
       { group: '操作', label: 'AI 鉴权设置', icon: 'bot', run: onOpenAgent },
+      { group: '操作', label: '设置（外观、自动锁定）', hint: '⌘,', icon: 'cog', run: onOpenSettings },
       { group: '操作', label: '锁定 Vault', icon: 'lock', run: onLockVault },
       ...hosts.map((h) => ({
         group: '主机',

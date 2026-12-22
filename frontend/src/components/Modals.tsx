@@ -12,12 +12,14 @@ import type {
   RelayProfile,
   RelayRuntimeState,
   ServiceGroup,
+  Settings,
   SystemdUnitBlock,
   WorkbenchItem,
 } from '../types';
 import { HOST_HUES, Icon, KIND_META, Tile } from './Icons';
 import { RemoteFilePickerModal } from './RemoteFilePickerModal';
 import { CLOUD_PROVIDERS } from '../utils/cloudProviders';
+import { applyTheme, normalizeTheme, type ThemePref } from '../utils/theme';
 
 export const ModalShell: React.FC<{
   title: string;
@@ -2070,5 +2072,109 @@ export const WorkbenchEditModal: React.FC<{
         )}
       </ModalShell>
     </form>
+  );
+};
+
+// ==================== SETTINGS ====================
+const AUTO_LOCK_OPTIONS = [5, 10, 15, 30, 60];
+
+export const SettingsModal: React.FC<{
+  settings: Settings;
+  onClose: () => void;
+  onSave: (next: Settings) => Promise<void>;
+}> = ({ settings, onClose, onSave }) => {
+  const initialTheme = normalizeTheme(settings.theme);
+  const [theme, setTheme] = useState<ThemePref>(initialTheme);
+  const [autoLock, setAutoLock] = useState(
+    AUTO_LOCK_OPTIONS.includes(settings.autoLockMinutes) ? settings.autoLockMinutes : 15,
+  );
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState('');
+
+  // Preview the theme immediately; cancelling restores the saved one.
+  const pickTheme = (t: ThemePref) => {
+    setTheme(t);
+    applyTheme(t);
+  };
+  const cancel = () => {
+    applyTheme(initialTheme);
+    onClose();
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setErr('');
+    try {
+      await onSave({ ...settings, theme, autoLockMinutes: autoLock });
+    } catch (e: any) {
+      setErr(String(e?.message || e || '保存失败'));
+      setSaving(false);
+    }
+  };
+
+  const themes: [ThemePref, string, string, string][] = [
+    ['system', 'laptop', '跟随系统', '随 macOS / Windows 外观自动切换'],
+    ['light', 'sun', '浅色', '始终使用浅色界面'],
+    ['dark', 'moon', '深色', '始终使用深色界面'],
+  ];
+
+  return (
+    <ModalShell
+      title="设置"
+      sub="外观立即生效，点「保存」后记住。"
+      onClose={cancel}
+      footer={
+        <>
+          <button type="button" onClick={cancel} className="btn btn-ghost">
+            取消
+          </button>
+          <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
+            {saving ? '保存中…' : '保存'}
+          </button>
+        </>
+      }
+    >
+      <div>
+        <label className="label">外观</label>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          {themes.map(([k, ic, name, desc]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => pickTheme(k)}
+              className={`opt ${theme === k ? 'on' : ''}`}
+              aria-pressed={theme === k}
+            >
+              <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                <Icon name={ic} className="w-3.5 h-3.5" />
+                {name}
+              </div>
+              <div className="mt-1 text-[12px] text-[var(--mut)] leading-snug">{desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <label className="label" htmlFor="settings-autolock">
+          Vault 自动锁定
+        </label>
+        <select
+          id="settings-autolock"
+          className="field"
+          value={autoLock}
+          onChange={(e) => setAutoLock(Number(e.target.value))}
+        >
+          {AUTO_LOCK_OPTIONS.map((m) => (
+            <option key={m} value={m}>
+              无操作 {m} 分钟后锁定
+            </option>
+          ))}
+        </select>
+        <div className="mt-1.5 text-[12px] text-[var(--mut)]">锁定后需要重新输入主密码，AI 鉴权通道也会一并断开。</div>
+      </div>
+
+      {err && <div className="bn-err rounded-[10px] px-3 py-2 text-[12.5px]">{err}</div>}
+    </ModalShell>
   );
 };

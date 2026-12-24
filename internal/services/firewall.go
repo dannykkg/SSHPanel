@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -10,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -409,7 +409,7 @@ var fwServiceNameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,31}$`)
 func validateFirewallPort(port string) error {
 	if p, err := strconv.Atoi(port); err == nil {
 		if p < 1 || p > 65535 {
-			return fmt.Errorf("端口号 %d 超出有效范围 (1-65535)", p)
+			return apperr.New("services.port_out_of_range", "port {port} is out of range (1-65535)", "port", p)
 		}
 		return nil
 	}
@@ -428,12 +428,12 @@ func validateFirewallPort(port string) error {
 				return nil
 			}
 		}
-		return fmt.Errorf("非法的端口范围: %q", port)
+		return apperr.New("services.invalid_port_range", "invalid port range: {port}", "port", strconv.Quote(port))
 	}
 	if fwServiceNameRe.MatchString(port) {
 		return nil
 	}
-	return fmt.Errorf("非法的端口或服务名: %q", port)
+	return apperr.New("services.invalid_port", "invalid port or service name: {port}", "port", strconv.Quote(port))
 }
 
 func validateFirewallSource(from string) (family string, err error) {
@@ -449,13 +449,13 @@ func validateFirewallSource(from string) (family string, err error) {
 		}
 		return "ipv6", nil
 	}
-	return "", fmt.Errorf("非法的来源 IP 或 CIDR: %q", from)
+	return "", apperr.New("services.invalid_source", "invalid source IP or CIDR: {from}", "from", strconv.Quote(from))
 }
 
 func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in FirewallRuleInput) (string, error) {
 	port := strings.TrimSpace(in.Port)
 	if port == "" {
-		return "", errors.New("端口不能为空")
+		return "", apperr.New("services.port_required", "port is required")
 	}
 	if err := validateFirewallPort(port); err != nil {
 		return "", err
@@ -467,7 +467,7 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 	switch proto {
 	case "tcp", "udp", "any":
 	default:
-		return "", fmt.Errorf("不支持的协议类型: %q（仅支持 tcp / udp / any）", in.Proto)
+		return "", apperr.New("services.unsupported_protocol", "unsupported protocol {proto} (only tcp / udp / any)", "proto", strconv.Quote(in.Proto))
 	}
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	switch action {
@@ -475,7 +475,7 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 		action = "allow"
 	case "deny", "reject":
 	default:
-		return "", fmt.Errorf("不支持的防火墙动作: %q", in.Action)
+		return "", apperr.New("services.unsupported_firewall_action", "unsupported firewall action: {action}", "action", strconv.Quote(in.Action))
 	}
 	from := strings.TrimSpace(in.From)
 	fromFamily := ""
@@ -546,7 +546,7 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 		cmds = append(cmds, "firewall-cmd --reload 2>&1")
 		cmd = strings.Join(cmds, " && ")
 	default:
-		return "", errors.New("未检测到受支持的防火墙 (ufw / firewalld)")
+		return "", apperr.New("services.firewall_not_detected", "no supported firewall detected (ufw / firewalld)")
 	}
 
 	out, err := pool.ExecSudo(ctx, hostID, "", cmd)
@@ -559,13 +559,13 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 func DeleteFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID, backend, ruleID string) (string, error) {
 	ruleID = strings.TrimSpace(ruleID)
 	if ruleID == "" {
-		return "", errors.New("规则标识不能为空")
+		return "", apperr.New("services.firewall_rule_id_required", "rule ID is required")
 	}
 	var cmd string
 	switch backend {
 	case "ufw":
 		if _, err := strconv.Atoi(ruleID); err != nil {
-			return "", errors.New("无效的 UFW 规则编号")
+			return "", apperr.New("services.invalid_ufw_rule_number", "invalid UFW rule number")
 		}
 		cmd = fmt.Sprintf("ufw --force delete %s 2>&1", ruleID)
 	case "firewalld":
@@ -580,10 +580,10 @@ func DeleteFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID, backend
 			spec := strings.TrimPrefix(ruleID, "rich:")
 			cmd = fmt.Sprintf("firewall-cmd --permanent --remove-rich-rule=%s && firewall-cmd --reload 2>&1", sshpool.ShellQuote(spec))
 		default:
-			return "", errors.New("无法识别的 firewalld 规则")
+			return "", apperr.New("services.unknown_firewalld_rule", "unrecognized firewalld rule")
 		}
 	default:
-		return "", errors.New("不支持的防火墙后端")
+		return "", apperr.New("services.unsupported_firewall_backend", "unsupported firewall backend")
 	}
 	out, err := pool.ExecSudo(ctx, hostID, "", cmd)
 	return strings.TrimSpace(out), err
@@ -611,7 +611,7 @@ func ToggleFirewall(ctx context.Context, st *store.Store, pool *sshpool.Pool, ho
 			cmd = "systemctl stop firewalld 2>&1"
 		}
 	default:
-		return "", errors.New("未检测到受支持的防火墙")
+		return "", apperr.New("services.firewall_not_detected", "no supported firewall detected (ufw / firewalld)")
 	}
 	out, err := pool.ExecSudo(ctx, hostID, "", cmd)
 	return strings.TrimSpace(out), err

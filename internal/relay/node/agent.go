@@ -16,25 +16,29 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/relay/wsconn"
 )
 
+var errNodeRevoked = apperr.New("relay.node_revoked", "this device was revoked by the controller; pair it again")
+
 type AgentStatus struct {
-	Running        bool   `json:"running"`
-	State          string `json:"state"` // "stopped" | "connecting" | "connected" | "reconnecting" | "revoked" | "external" | "error"
-	NodeID         string `json:"nodeId"`
-	NamespaceID    string `json:"namespaceId"`
-	NodeName       string `json:"nodeName"`
-	RelayEndpoint  string `json:"relayEndpoint"`
-	LocalSSHPort   int    `json:"localSshPort"`
-	LocalSSHReady  bool   `json:"localSshReady"`
-	ActiveStreams  int    `json:"activeStreams"`
-	LastError      string `json:"lastError,omitempty"`
-	ConnectedSince int64  `json:"connectedSince,omitempty"`
-	ExternalOwner  string `json:"externalOwner,omitempty"`
-	ExternalPID    int    `json:"externalPid,omitempty"`
-	OSFamily       string `json:"osFamily"`
+	Running        bool            `json:"running"`
+	State          string          `json:"state"` // "stopped" | "connecting" | "connected" | "reconnecting" | "revoked" | "external" | "error"
+	NodeID         string          `json:"nodeId"`
+	NamespaceID    string          `json:"namespaceId"`
+	NodeName       string          `json:"nodeName"`
+	RelayEndpoint  string          `json:"relayEndpoint"`
+	LocalSSHPort   int             `json:"localSshPort"`
+	LocalSSHReady  bool            `json:"localSshReady"`
+	ActiveStreams  int             `json:"activeStreams"`
+	LastError      string          `json:"lastError,omitempty"`
+	LastErrorInfo  *apperr.Payload `json:"lastErrorInfo,omitempty"`
+	ConnectedSince int64           `json:"connectedSince,omitempty"`
+	ExternalOwner  string          `json:"externalOwner,omitempty"`
+	ExternalPID    int             `json:"externalPid,omitempty"`
+	OSFamily       string          `json:"osFamily"`
 }
 
 // Agent runs the controlled-node lifecycle (shared identically by SSHPanel Desktop and sp-node CLI).
@@ -91,6 +95,7 @@ func (a *Agent) Status() AgentStatus {
 			st.ExternalOwner = holder.Owner
 			st.ExternalPID = holder.PID
 			st.LastError = ""
+			st.LastErrorInfo = nil
 		} else if st.State == "external" {
 			st.Running = false
 			st.State = "stopped"
@@ -121,7 +126,7 @@ func (a *Agent) updateStatus(fn func(*AgentStatus)) {
 // Safe to call repeatedly; any previous session is cleanly stopped first.
 func (a *Agent) Start(cfg NodeConfig) error {
 	if cfg.RelayEndpoint == "" || cfg.NodeToken == "" {
-		return errors.New("节点尚未配对 Relay（缺少地址或 NodeToken）")
+		return apperr.New("relay.node_not_paired", "node is not paired with a Relay (missing address or NodeToken)")
 	}
 	if cfg.LocalSSHPort <= 0 || cfg.LocalSSHPort > 65535 {
 		cfg.LocalSSHPort = proto.DefaultSSHPort
@@ -151,11 +156,12 @@ func (a *Agent) Start(cfg NodeConfig) error {
 				s.ExternalOwner = holder.Owner
 				s.ExternalPID = holder.PID
 				s.LastError = ""
+				s.LastErrorInfo = nil
 			})
 			return ErrAlreadyRunning
 		}
 		if lerr != nil {
-			return fmt.Errorf("获取节点单实例锁失败: %w", lerr)
+			return apperr.Wrap(lerr, "relay.node_lock_failed", "failed to acquire node single-instance lock")
 		}
 		instLock = lk
 	}
@@ -234,6 +240,7 @@ func (a *Agent) stopLocked() {
 		s.ExternalOwner = ""
 		s.ExternalPID = 0
 		s.LastError = ""
+		s.LastErrorInfo = nil
 	})
 }
 
@@ -253,19 +260,21 @@ func (a *Agent) runLoop(ctx context.Context, cfg NodeConfig) {
 				s.Running = false
 				s.State = "revoked"
 				s.ConnectedSince = 0
-				s.LastError = "该设备已被主控端吊销，请重新配对"
+				s.LastError, s.LastErrorInfo = errNodeRevoked.Error(), apperr.ToPayload(errNodeRevoked)
 			})
 			return
 		}
 
 		errMsg := ""
+		var errInfo *apperr.Payload
 		if err != nil {
-			errMsg = err.Error()
+			errMsg, errInfo = err.Error(), apperr.ToPayload(err)
 		}
 		a.updateStatus(func(s *AgentStatus) {
 			s.State = "reconnecting"
 			s.ConnectedSince = 0
 			s.LastError = errMsg
+			s.LastErrorInfo = errInfo
 			s.LocalSSHReady = ProbeLocalSSH(cfg.LocalSSHPort)
 		})
 
@@ -293,7 +302,7 @@ func (a *Agent) connectAndServeOnce(ctx context.Context, cfg NodeConfig) (revoke
 	ws, resp, err := wsconn.DialWebSocket(ctx, dialCfg, "/ws/node")
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return true, errors.New("节点凭证无效或已被吊销")
+			return true, apperr.New("relay.node_token_invalid", "node credentials are invalid or have been revoked")
 		}
 		return false, err
 	}
@@ -343,6 +352,7 @@ func (a *Agent) connectAndServeOnce(ctx context.Context, cfg NodeConfig) (revoke
 	a.updateStatus(func(s *AgentStatus) {
 		s.State = "connected"
 		s.LastError = ""
+		s.LastErrorInfo = nil
 		s.LocalSSHReady = sshReady
 		s.ConnectedSince = time.Now().Unix()
 	})
@@ -423,7 +433,7 @@ func (a *Agent) handleOpenStream(
 			Type:     proto.MsgStreamError,
 			StreamID: streamID,
 			Code:     "local_ssh_unreachable",
-			Message:  fmt.Sprintf("被控机本机 SSH 端口 %s 未开启或拒绝连接（%v）", localAddr, err),
+			Message:  fmt.Sprintf("local SSH port %s on the node is closed or refused the connection (%v)", localAddr, err),
 		})
 		return
 	}
@@ -449,7 +459,7 @@ func (a *Agent) handleOpenStream(
 			Type:     proto.MsgStreamError,
 			StreamID: streamID,
 			Code:     "local_not_ssh",
-			Message:  fmt.Sprintf("被控机本地端口 %s 未返回有效的 SSH 协议头，已拒绝透传", localAddr),
+			Message:  fmt.Sprintf("local port %s on the node did not return a valid SSH banner; forwarding refused", localAddr),
 		})
 		return
 	}
@@ -463,7 +473,7 @@ func (a *Agent) handleOpenStream(
 			Type:     proto.MsgStreamError,
 			StreamID: streamID,
 			Code:     "stream_dial_failed",
-			Message:  fmt.Sprintf("被控机连接 Relay 数据通道失败: %v", err),
+			Message:  fmt.Sprintf("node failed to open the Relay data stream: %v", err),
 		})
 		return
 	}

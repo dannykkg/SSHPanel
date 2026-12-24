@@ -11,6 +11,8 @@ import type {
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
 import { Icon } from '../Icons';
 import { TableSchemaDesigner } from './TableSchemaDesigner';
+import { t as tr, useI18n } from '../../i18n';
+import { errorText } from '../../i18n/errors';
 
 interface Props {
   conn: DBConnMeta;
@@ -25,14 +27,15 @@ function formatUptime(sec: number): string {
   const d = Math.floor(sec / 86400);
   const h = Math.floor((sec % 86400) / 3600);
   const m = Math.floor((sec % 3600) / 60);
-  if (d > 0) return `${d}天 ${h}小时`;
-  if (h > 0) return `${h}小时 ${m}分`;
-  return `${m}分`;
+  if (d > 0) return tr('db.sql.uptimeDH', { d, h });
+  if (h > 0) return tr('db.sql.uptimeHM', { h, m });
+  return tr('db.sql.uptimeM', { m });
 }
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100, 200] as const;
 
 export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast }) => {
+  const { t } = useI18n();
   const isPG = conn.engine === 'postgres';
   const [subTab, setSubTab] = useState<SubTab>('data');
   const [overview, setOverview] = useState<SQLOverview | null>(null);
@@ -86,7 +89,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         setSelectedDB(preferred.name);
       }
     } catch (e: any) {
-      if (connEpochRef.current === epoch) onToast(`连接失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch) onToast(t('db.sql.connectFailed', { err: errorText(e) }));
     } finally {
       if (connEpochRef.current === epoch) setLoadingOv(false);
     }
@@ -141,7 +144,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
           setRowsRes(null);
         }
       } catch (e: any) {
-        if (active) onToast(`加载表列表失败：${e?.message || e}`);
+        if (active) onToast(t('db.sql.loadTablesFailed', { err: errorText(e) }));
       }
     })();
     return () => {
@@ -176,7 +179,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       setRowsRes(qr);
     } catch (e: any) {
       if (connEpochRef.current === epoch && tableReqRef.current === reqId) {
-        onToast(`查询表失败：${e?.message || e}`);
+        onToast(t('db.sql.queryTableFailed', { err: errorText(e) }));
       }
     } finally {
       if (connEpochRef.current === epoch && tableReqRef.current === reqId) {
@@ -209,7 +212,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     const col = rowsRes.columns[editingCell.colIdx];
     const keys = buildPKKeys(row);
     if (!keys) {
-      onToast('该表没有主键，无法直接行内修改，请使用 SQL 控制台');
+      onToast(t('db.sql.noPKEdit'));
       setEditingCell(null);
       return;
     }
@@ -224,11 +227,11 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       } else {
         await api.mysqlMutateRow(conn.id, selectedDB, selectedTable, mut);
       }
-      onToast(`已更新 ${col.name}`);
+      onToast(t('db.sql.updated', { name: col.name }));
       setEditingCell(null);
       loadTableData();
     } catch (e: any) {
-      onToast(`更新失败：${e?.message || e}`);
+      onToast(t('db.sql.updateFailed', { err: errorText(e) }));
     }
   };
 
@@ -236,15 +239,17 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     if (!rowsRes) return;
     const keys = buildPKKeys(rowsRes.rows[rowIdx]);
     if (!keys) {
-      onToast('该表无主键，无法单行删除');
+      onToast(t('db.sql.noPKDelete'));
       return;
     }
     onRequestConfirm({
-      title: `删除数据行 (${selectedTable})`,
-      description: `将按主键 ${Object.entries(keys)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(', ')} 删除此行。`,
-      confirmLabel: '确认删除',
+      title: t('db.sql.deleteRowTitle', { table: selectedTable }),
+      description: t('db.sql.deleteRowDesc', {
+        keys: Object.entries(keys)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(', '),
+      }),
+      confirmLabel: t('db.sql.confirmDelete'),
       risk: 'danger',
       onConfirm: async () => {
         if (isPG) {
@@ -252,7 +257,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         } else {
           await api.mysqlMutateRow(conn.id, selectedDB, selectedTable, { op: 'delete', keys });
         }
-        onToast('已删除 1 行');
+        onToast(t('db.sql.rowDeleted'));
         loadTableData();
       },
     });
@@ -270,25 +275,27 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       } else {
         await api.mysqlMutateRow(conn.id, selectedDB, selectedTable, { op: 'insert', values });
       }
-      onToast('已插入新行');
+      onToast(t('db.sql.rowInserted'));
       setInsertModalOpen(false);
       setInsertValues({});
       setInsertNulls({});
       setInsertIncluded({});
       loadTableData();
     } catch (e: any) {
-      onToast(`插入失败：${e?.message || e}`);
+      onToast(t('db.sql.insertFailed', { err: errorText(e) }));
     }
   };
 
   const dropOrTruncate = (truncate: boolean) => {
     if (!selectedTable) return;
     onRequestConfirm({
-      title: truncate ? `清空表 ${selectedTable}` : `删除表 ${selectedTable}`,
+      title: truncate
+        ? t('db.sql.truncateTitle', { table: selectedTable })
+        : t('db.sql.dropTitle', { table: selectedTable }),
       description: truncate
-        ? `将执行 TRUNCATE TABLE 清空 ${selectedDB}.${selectedTable} 中的全部数据。`
-        : `将执行 DROP TABLE 永久删除 ${selectedDB}.${selectedTable} 的表结构与数据。`,
-      confirmLabel: truncate ? '确认清空' : '确认删除',
+        ? t('db.sql.truncateDesc', { db: selectedDB, table: selectedTable })
+        : t('db.sql.dropDesc', { db: selectedDB, table: selectedTable }),
+      confirmLabel: truncate ? t('db.sql.confirmTruncate') : t('db.sql.confirmDelete'),
       risk: 'danger',
       onConfirm: async () => {
         if (isPG) {
@@ -296,7 +303,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         } else {
           await api.mysqlDropTable(conn.id, selectedDB, selectedTable, truncate);
         }
-        onToast(truncate ? `已清空表 ${selectedTable}` : `已删除表 ${selectedTable}`);
+        onToast(truncate ? t('db.sql.truncated', { table: selectedTable }) : t('db.sql.dropped', { table: selectedTable }));
         const tbls = isPG
           ? await api.pgListTables(conn.id, selectedDB, selectedSchema)
           : await api.mysqlListTables(conn.id, selectedDB);
@@ -319,7 +326,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         : await api.mysqlExecSQL(conn.id, selectedDB, sqlText, 500);
       setConsoleRes(res);
     } catch (e: any) {
-      onToast(`SQL 执行失败：${e?.message || e}`);
+      onToast(t('db.sql.execFailed', { err: errorText(e) }));
     } finally {
       setRunningSQL(false);
     }
@@ -329,9 +336,9 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     if (!res || res.columns.length === 0) return;
     try {
       const saved = await api.exportQueryResultDialog(res, fmt, base);
-      if (saved) onToast(`已导出到 ${saved}`);
+      if (saved) onToast(t('db.sql.exported', { path: saved }));
     } catch (e: any) {
-      onToast(`导出失败：${e?.message || e}`);
+      onToast(t('db.sql.exportFailed', { err: errorText(e) }));
     }
   };
 
@@ -341,9 +348,9 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       const saved = isPG
         ? await api.pgBackupDialog(conn.id, targetDB)
         : await api.mysqlBackupDialog(conn.id, targetDB);
-      if (saved) onToast(`备份已保存到 ${saved}`);
+      if (saved) onToast(t('db.sql.backupSaved', { path: saved }));
     } catch (e: any) {
-      onToast(`备份失败：${e?.message || e}`);
+      onToast(t('db.sql.backupFailed', { err: errorText(e) }));
     } finally {
       setBackingUp(false);
     }
@@ -361,13 +368,13 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="seg">
           <button type="button" className={subTab === 'data' ? 'on' : ''} onClick={() => setSubTab('data')}>
-            库表与数据
+            {t('db.sql.tabData')}
           </button>
           <button type="button" className={subTab === 'console' ? 'on' : ''} onClick={() => setSubTab('console')}>
-            SQL 控制台
+            {t('db.sql.tabConsole')}
           </button>
           <button type="button" className={subTab === 'overview' ? 'on' : ''} onClick={() => setSubTab('overview')}>
-            实例概览与会话
+            {t('db.sql.tabOverview')}
           </button>
         </div>
 
@@ -412,12 +419,12 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
             className="btn btn-sm"
             disabled={backingUp}
             onClick={() => runBackup(selectedDB)}
-            title="流式导出 .sql.gz 备份到本地"
+            title={t('db.sql.backupTip')}
           >
             <Icon name="download" className="w-3.5 h-3.5" />
-            {backingUp ? '备份中…' : '导出备份'}
+            {backingUp ? t('db.sql.backingUp') : t('db.sql.backup')}
           </button>
-          <button type="button" className="btn btn-sm btn-icon" onClick={() => loadOverview()} disabled={loadingOv} title="刷新">
+          <button type="button" className="btn btn-sm btn-icon" onClick={() => loadOverview()} disabled={loadingOv} title={t('common.refresh')}>
             <Icon name="refresh" className={`w-3.5 h-3.5 ${loadingOv ? 'animate-spin' : ''}`} />
           </button>
         </div>
@@ -434,12 +441,12 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                 style={{ height: 28, fontSize: 12 }}
                 value={tableFilter}
                 onChange={(e) => setTableFilter(e.target.value)}
-                placeholder={`筛选表 (${tables.length})…`}
+                placeholder={t('db.sql.filterTables', { count: tables.length })}
               />
               <button
                 type="button"
                 className="btn btn-primary btn-sm btn-icon shrink-0"
-                title="新建表"
+                title={t('db.sql.newTable')}
                 onClick={() => setDesignerMode('create')}
               >
                 <Icon name="plus" className="w-3.5 h-3.5" />
@@ -447,7 +454,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
             </div>
             <div className="flex-1 overflow-auto scroll divide-y hair">
               {filteredTables.length === 0 ? (
-                <div className="p-6 text-center text-[12px] text-[var(--mut)]">暂无数据表</div>
+                <div className="p-6 text-center text-[12px] text-[var(--mut)]">{t('db.sql.noTables')}</div>
               ) : (
                 filteredTables.map((t) => (
                   <button
@@ -477,7 +484,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
           {/* Right Table Detail */}
           <div className="panel flex flex-col min-w-0 overflow-hidden max-h-[600px]">
             {!selectedTable ? (
-              <div className="p-12 text-center text-[13px] text-[var(--mut)]">从左侧选择一个数据表，或点击 + 新建表</div>
+              <div className="p-12 text-center text-[13px] text-[var(--mut)]">{t('db.sql.pickTable')}</div>
             ) : (
               <>
                 {/* Sub header */}
@@ -489,14 +496,14 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                       className={tableMode === 'rows' ? 'on' : ''}
                       onClick={() => setTableMode('rows')}
                     >
-                      数据浏览
+                      {t('db.sql.browse')}
                     </button>
                     <button
                       type="button"
                       className={tableMode === 'schema' ? 'on' : ''}
                       onClick={() => setTableMode('schema')}
                     >
-                      表结构 & DDL
+                      {t('db.sql.structure')}
                     </button>
                   </div>
 
@@ -515,10 +522,10 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                           style={{ height: 28, width: 180, fontSize: 12 }}
                           value={whereSQL}
                           onChange={(e) => setWhereSQL(e.target.value)}
-                          placeholder="WHERE 条件 (如 id > 10)"
+                          placeholder={t('db.sql.wherePh')}
                         />
                         <button type="submit" className="btn btn-sm">
-                          筛选
+                          {t('db.sql.filter')}
                         </button>
                       </form>
                       <button
@@ -532,7 +539,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                         }}
                       >
                         <Icon name="plus" className="w-3.5 h-3.5" />
-                        插入行
+                        {t('db.sql.insertRow')}
                       </button>
                       <button
                         type="button"
@@ -553,13 +560,13 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                     <div className="ml-auto flex items-center gap-1.5">
                       <button type="button" className="btn btn-sm" onClick={() => setDesignerMode('alter')}>
                         <Icon name="edit" className="w-3.5 h-3.5" />
-                        修改结构
+                        {t('db.sql.alter')}
                       </button>
                       <button type="button" className="btn btn-sm text-[var(--warn)]" onClick={() => dropOrTruncate(true)}>
-                        清空表
+                        {t('db.sql.truncate')}
                       </button>
                       <button type="button" className="btn btn-sm text-[var(--err)]" onClick={() => dropOrTruncate(false)}>
-                        删除表
+                        {t('db.sql.drop')}
                       </button>
                     </div>
                   )}
@@ -570,9 +577,9 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                   <>
                     <div className="flex-1 overflow-auto scroll">
                       {loadingTable ? (
-                        <div className="p-10 text-center text-[12.5px] text-[var(--mut)]">加载数据中…</div>
+                        <div className="p-10 text-center text-[12.5px] text-[var(--mut)]">{t('db.sql.loadingData')}</div>
                       ) : !rowsRes || rowsRes.columns.length === 0 ? (
-                        <div className="p-10 text-center text-[12.5px] text-[var(--mut)]">暂无数据</div>
+                        <div className="p-10 text-center text-[12.5px] text-[var(--mut)]">{t('common.empty')}</div>
                       ) : (
                         <table className="w-full text-[12px] border-collapse">
                           <thead className="sticky top-0 bg-[var(--s1)] z-10">
@@ -609,7 +616,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                   colSpan={rowsRes.columns.length + (hasPK ? 1 : 0)}
                                   className="py-10 text-center text-[12.5px] text-[var(--mut)]"
                                 >
-                                  当前条件下暂无数据行
+                                  {t('db.sql.noRows')}
                                 </td>
                               </tr>
                             ) : (
@@ -630,7 +637,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                         });
                                       }}
                                       className="py-1.5 px-3 mono max-w-[260px] truncate"
-                                      title={cell.null ? 'NULL（双击编辑）' : cell.value}
+                                      title={cell.null ? t('db.sql.nullDblClick') : cell.value}
                                     >
                                       {isEd ? (
                                         <div className="flex items-center gap-1">
@@ -652,7 +659,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                             type="button"
                                             className={`btn btn-sm ${editingCell.isNull ? 'btn-secondary' : 'btn-ghost'}`}
                                             style={{ height: 24, padding: '0 5px', fontSize: 11 }}
-                                            title="切换为 SQL NULL"
+                                            title={t('db.sql.toggleNull')}
                                             onClick={() =>
                                               setEditingCell({ ...editingCell, isNull: !editingCell.isNull })
                                             }
@@ -665,7 +672,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                             style={{ height: 24, padding: '0 6px' }}
                                             onClick={commitCellEdit}
                                           >
-                                            存
+                                            {t('db.sql.saveCell')}
                                           </button>
                                         </div>
                                       ) : cell.null ? (
@@ -682,7 +689,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                                       type="button"
                                       onClick={() => deleteRow(ri)}
                                       className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
-                                      title="删除该行"
+                                      title={t('db.sql.deleteRow')}
                                     >
                                       <Icon name="trash" className="w-3 h-3" />
                                     </button>
@@ -697,8 +704,12 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                     </div>
                     <div className="px-4 py-2 border-t hair flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--mut)] shrink-0">
                       <span className="num">
-                        本页 {rowsRes?.rows.length ?? 0} 行 / 共 {rowsRes?.totalCount ?? 0} 行 · 耗时 {rowsRes?.durationMs ?? 0} ms
-                        {hasPK ? ' · 双击单元格可直接编辑' : ' · 无主键（只读浏览）'}
+                        {t('db.sql.pageStats', {
+                          n: rowsRes?.rows.length ?? 0,
+                          total: rowsRes?.totalCount ?? 0,
+                          ms: rowsRes?.durationMs ?? 0,
+                        })}
+                        {hasPK ? t('db.sql.dblClickEdit') : t('db.sql.readOnlyNoPK')}
                       </span>
                       <div className="flex items-center gap-1.5">
                         <select
@@ -710,11 +721,11 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                             setPageSize(next);
                             setPage(1);
                           }}
-                          title="每页加载行数（上限 200 行）"
+                          title={t('db.sql.pageSizeTip')}
                         >
                           {PAGE_SIZE_OPTIONS.map((opt) => (
                             <option key={opt} value={opt}>
-                              {opt} 条/页
+                              {t('db.sql.perPage', { n: opt })}
                             </option>
                           ))}
                         </select>
@@ -724,7 +735,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                           disabled={page <= 1}
                           onClick={() => setPage((p) => Math.max(1, p - 1))}
                         >
-                          上一页
+                          {t('db.sql.prevPage')}
                         </button>
                         <span className="num px-1">
                           {page} / {totalPages}
@@ -735,7 +746,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                           disabled={page >= totalPages}
                           onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                         >
-                          下一页
+                          {t('db.sql.nextPage')}
                         </button>
                       </div>
                     </div>
@@ -745,17 +756,17 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                     {schema && (
                       <>
                         <div>
-                          <div className="text-[12.5px] font-medium mb-2">字段 ({schema.columns.length})</div>
+                          <div className="text-[12.5px] font-medium mb-2">{t('db.sql.columnsCount', { count: schema.columns.length })}</div>
                           <div className="panel overflow-x-auto">
                             <table className="w-full text-[12px] border-collapse">
                               <thead>
                                 <tr className="border-b hair text-left text-[var(--mut)]">
-                                  <th className="py-1.5 px-3">字段</th>
-                                  <th className="py-1.5 px-3">类型</th>
-                                  <th className="py-1.5 px-3">可空</th>
-                                  <th className="py-1.5 px-3">键</th>
-                                  <th className="py-1.5 px-3">默认值</th>
-                                  <th className="py-1.5 px-3">备注</th>
+                                  <th className="py-1.5 px-3">{t('db.sql.colName')}</th>
+                                  <th className="py-1.5 px-3">{t('db.sql.colType')}</th>
+                                  <th className="py-1.5 px-3">{t('db.sql.colNullable')}</th>
+                                  <th className="py-1.5 px-3">{t('db.sql.colKey')}</th>
+                                  <th className="py-1.5 px-3">{t('db.sql.colDefault')}</th>
+                                  <th className="py-1.5 px-3">{t('db.sql.colComment')}</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y hair">
@@ -778,7 +789,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
 
                         {schema.indexes.length > 0 && (
                           <div>
-                            <div className="text-[12.5px] font-medium mb-2">索引 ({schema.indexes.length})</div>
+                            <div className="text-[12.5px] font-medium mb-2">{t('db.sql.indexesCount', { count: schema.indexes.length })}</div>
                             <div className="panel divide-y hair text-[12px]">
                               {schema.indexes.map((ix) => (
                                 <div key={ix.name} className="px-3 py-2 flex items-center gap-2">
@@ -794,17 +805,17 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
 
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
-                            <span className="text-[12.5px] font-medium">建表语句 (DDL)</span>
+                            <span className="text-[12.5px] font-medium">{t('db.sql.ddl')}</span>
                             <button
                               type="button"
                               className="btn btn-sm"
                               onClick={() => {
                                 navigator.clipboard?.writeText(schema.ddl);
-                                onToast('已复制 DDL');
+                                onToast(t('db.sql.ddlCopied'));
                               }}
                             >
                               <Icon name="copy" className="w-3.5 h-3.5" />
-                              复制 DDL
+                              {t('db.sql.copyDdl')}
                             </button>
                           </div>
                           <pre className="code p-3.5 m-0 text-[12px] overflow-auto selectable">{schema.ddl}</pre>
@@ -834,11 +845,11 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                   runSQL();
                 }
               }}
-              placeholder="输入任意 SQL 语句，支持分号分隔多条语句，按 ⌘+Enter 执行…"
+              placeholder={t('db.sql.consolePh')}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                <span className="text-[var(--mut)]">当前库：{selectedDB || '(默认)'}</span>
+                <span className="text-[var(--mut)]">{t('db.sql.currentDb', { db: selectedDB || t('db.sql.defaultDb') })}</span>
                 {selectedTable && (
                   <button
                     type="button"
@@ -851,7 +862,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                       )
                     }
                   >
-                    查当前表前 50 行
+                    {t('db.sql.top50')}
                   </button>
                 )}
               </div>
@@ -859,16 +870,16 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                 {consoleRes && consoleRes.columns.length > 0 && (
                   <>
                     <button type="button" className="btn btn-sm" onClick={() => exportRes(consoleRes, 'csv', 'query')}>
-                      导出 CSV
+                      {t('db.sql.exportCsv')}
                     </button>
                     <button type="button" className="btn btn-sm" onClick={() => exportRes(consoleRes, 'json', 'query')}>
-                      导出 JSON
+                      {t('db.sql.exportJson')}
                     </button>
                   </>
                 )}
                 <button type="button" className="btn btn-primary btn-sm" disabled={runningSQL} onClick={runSQL}>
                   <Icon name="play" className="w-3.5 h-3.5" />
-                  {runningSQL ? '执行中…' : '执行 (⌘↵)'}
+                  {runningSQL ? t('db.sql.running') : t('db.sql.run')}
                 </button>
               </div>
             </div>
@@ -878,10 +889,10 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
             <div className="panel overflow-hidden">
               <div className="px-4 py-2 border-b hair text-[12px] text-[var(--mut)] flex items-center justify-between">
                 <span>
-                  {consoleRes.message || `返回 ${consoleRes.rows.length} 行`}
-                  {consoleRes.truncated ? '（已截断至前 500 行）' : ''}
+                  {consoleRes.message || t('db.sql.returnedRows', { n: consoleRes.rows.length })}
+                  {consoleRes.truncated ? t('db.sql.truncated500') : ''}
                 </span>
-                <span className="num">耗时 {consoleRes.durationMs} ms</span>
+                <span className="num">{t('db.sql.elapsed', { ms: consoleRes.durationMs })}</span>
               </div>
               {consoleRes.columns.length > 0 && (
                 <div className="overflow-auto max-h-[380px] scroll">
@@ -919,39 +930,39 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="panel p-3.5">
-              <div className="text-[11.5px] text-[var(--mut)]">版本</div>
+              <div className="text-[11.5px] text-[var(--mut)]">{t('db.sql.version')}</div>
               <div className="mono text-[14px] font-semibold mt-1 truncate">{overview.version || '-'}</div>
             </div>
             <div className="panel p-3.5">
-              <div className="text-[11.5px] text-[var(--mut)]">运行时长</div>
+              <div className="text-[11.5px] text-[var(--mut)]">{t('db.sql.uptime')}</div>
               <div className="text-[14px] font-semibold mt-1 num">{formatUptime(overview.uptimeSec)}</div>
             </div>
             <div className="panel p-3.5">
-              <div className="text-[11.5px] text-[var(--mut)]">活跃连接 / 上限</div>
+              <div className="text-[11.5px] text-[var(--mut)]">{t('db.sql.connsMax')}</div>
               <div className="text-[14px] font-semibold mt-1 num">
                 {overview.connections} / {overview.maxConns || '-'}
               </div>
             </div>
             <div className="panel p-3.5">
-              <div className="text-[11.5px] text-[var(--mut)]">数据库总数</div>
+              <div className="text-[11.5px] text-[var(--mut)]">{t('db.sql.dbCount')}</div>
               <div className="text-[14px] font-semibold mt-1 num">{overview.databases.length}</div>
             </div>
           </div>
 
           <div className="panel overflow-hidden">
             <div className="px-4 py-2.5 border-b hair text-[13px] font-medium">
-              活跃会话 ({overview.processes.length})
+              {t('db.sql.sessions', { count: overview.processes.length })}
             </div>
             <div className="overflow-auto max-h-[340px] scroll">
               <table className="w-full text-[12px] border-collapse">
                 <thead>
                   <tr className="border-b hair text-left text-[var(--mut)]">
                     <th className="py-2 px-3">ID</th>
-                    <th className="py-2 px-3">用户</th>
-                    <th className="py-2 px-3">库</th>
-                    <th className="py-2 px-3">状态</th>
-                    <th className="py-2 px-3">耗时</th>
-                    <th className="py-2 px-3">语句</th>
+                    <th className="py-2 px-3">{t('db.sql.procUser')}</th>
+                    <th className="py-2 px-3">{t('db.sql.procDb')}</th>
+                    <th className="py-2 px-3">{t('common.status')}</th>
+                    <th className="py-2 px-3">{t('db.sql.procTime')}</th>
+                    <th className="py-2 px-3">{t('db.sql.procStmt')}</th>
                     <th className="py-2 px-3 w-16"></th>
                   </tr>
                 </thead>
@@ -974,14 +985,14 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                             try {
                               if (isPG) await api.pgKillProcess(conn.id, p.id);
                               else await api.mysqlKillProcess(conn.id, p.id);
-                              onToast(`已终止会话 ${p.id}`);
+                              onToast(t('db.sql.killed', { id: p.id }));
                               loadOverview();
                             } catch (e: any) {
-                              onToast(`终止失败：${e?.message || e}`);
+                              onToast(t('db.sql.killFailed', { err: errorText(e) }));
                             }
                           }}
                         >
-                          结束
+                          {t('db.sql.kill')}
                         </button>
                       </td>
                     </tr>
@@ -1003,7 +1014,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         >
           <div className="sheet pop-in w-full max-w-[520px] max-h-[82vh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b hair flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold m-0">插入新行 · {selectedTable}</h3>
+              <h3 className="text-[15px] font-semibold m-0">{t('db.sql.insertTitle', { table: selectedTable })}</h3>
               <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setInsertModalOpen(false)}>
                 <Icon name="x" className="w-4 h-4" />
               </button>
@@ -1039,21 +1050,21 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                         <button
                           type="button"
                           className={`hover:underline cursor-pointer ${included && (insertValues[c.name] ?? '') === '' ? 'text-[var(--acc)]' : ''}`}
-                          title="显式写入空字符串 ''"
+                          title={t('db.sql.emptyStrTip')}
                           onClick={() => {
                             setInsertValues((p) => ({ ...p, [c.name]: '' }));
                             setInsertNulls((p) => ({ ...p, [c.name]: false }));
                             setInsertIncluded((p) => ({ ...p, [c.name]: true }));
                           }}
                         >
-                          空串 ""
+                          {t('db.sql.emptyStr')}
                         </button>
                       )}
                       {included && (
                         <button
                           type="button"
                           className="hover:underline cursor-pointer"
-                          title="跳过该字段（使用数据库默认值）"
+                          title={t('db.sql.skipTip')}
                           onClick={() => {
                             setInsertValues((p) => {
                               const next = { ...p };
@@ -1064,7 +1075,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                             setInsertIncluded((p) => ({ ...p, [c.name]: false }));
                           }}
                         >
-                          默认
+                          {t('db.sql.useDefault')}
                         </button>
                       )}
                     </div>
@@ -1083,12 +1094,12 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                       isNull
                         ? 'NULL'
                         : included && (insertValues[c.name] ?? '') === ''
-                          ? '空字符串 ""'
+                          ? t('db.sql.phEmptyStr')
                           : c.default
-                            ? `默认: ${c.default}（留空跳过）`
+                            ? t('db.sql.phDefault', { value: c.default })
                             : c.nullable
-                              ? '留空跳过；勾选 NULL 写入 NULL'
-                              : '必填'
+                              ? t('db.sql.phNullable')
+                              : t('db.sql.phRequired')
                     }
                   />
                 </div>
@@ -1097,10 +1108,10 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
             </div>
             <div className="px-5 py-3 border-t hair flex justify-end gap-2">
               <button type="button" className="btn btn-sm" onClick={() => setInsertModalOpen(false)}>
-                取消
+                {t('common.cancel')}
               </button>
               <button type="button" className="btn btn-primary btn-sm" onClick={submitInsertRow}>
-                插入
+                {t('db.sql.insert')}
               </button>
             </div>
           </div>

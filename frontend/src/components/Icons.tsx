@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ServiceKind } from '../types';
+import { t } from '../i18n';
 
 const PATHS: Record<string, string> = {
   grid: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>',
@@ -14,7 +15,7 @@ const PATHS: Record<string, string> = {
   key: '<circle cx="8" cy="15" r="4"/><path d="m10.8 12.2 9.2-9.2M17 6l3 3M15 8l2 2"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   git: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-4 4.5-9.5 6"/>',
-  cog: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.5M12 19v2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M2.5 12H5M19 12h2.5M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/>',
+  cog: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   zap: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   blocks: '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/>',
   code: '<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
@@ -91,8 +92,8 @@ export const KIND_META: Record<ServiceKind, { icon: string; label: string; hue: 
   nginx: { icon: 'globe', label: 'Nginx', hue: '#10b981' },
   pm2: { icon: 'zap', label: 'PM2', hue: '#6366f1' },
   systemd: { icon: 'cog', label: 'Systemd', hue: '#f59e0b' },
-  git: { icon: 'git', label: '代码仓库', hue: '#f97316' },
-  custom: { icon: 'box', label: '自定义', hue: '#a855f7' },
+  git: { icon: 'git', get label() { return t('components.kind.git'); }, hue: '#f97316' },
+  custom: { icon: 'box', get label() { return t('components.kind.custom'); }, hue: '#a855f7' },
   docker: { icon: 'box', label: 'Docker', hue: '#0ea5e9' },
   compose: { icon: 'layers', label: 'Compose', hue: '#38bdf8' },
   supervisor: { icon: 'cog', label: 'Supervisor', hue: '#ec4899' },

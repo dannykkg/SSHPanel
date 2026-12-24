@@ -718,8 +718,16 @@ export function SetHostSudoPassword(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetHostSudoPassword'](arg1, arg2, arg3);
 }
 
+export function SetLanguage(arg1) {
+  return window['go']['main']['App']['SetLanguage'](arg1);
+}
+
 export function SetLocalNodeEnabled(arg1) {
   return window['go']['main']['App']['SetLocalNodeEnabled'](arg1);
+}
+
+export function SetUILanguage(arg1) {
+  return window['go']['main']['App']['SetUILanguage'](arg1);
 }
 
 export function SimulateAgentCheck(arg1) {

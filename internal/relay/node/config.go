@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/relay/wsconn"
 	"sshpanel/internal/store"
@@ -84,7 +85,7 @@ func LoadConfig(path string, defaultMode string) (NodeConfig, error) {
 	}
 	// Reject group/world-writable node config on Unix to prevent local low-privilege tampering.
 	if runtime.GOOS != "windows" && fi.Mode().Perm()&0o022 != 0 {
-		return cfg, fmt.Errorf("节点配置文件权限过宽 (%04o)，存在被本机其他进程篡改风险，请执行 chmod 600 %s", fi.Mode().Perm(), path)
+		return cfg, apperr.New("relay.node_config_perm", "node config file permissions are too open ({mode}) and could be tampered with by other local processes; run chmod 600 {path}", "mode", fmt.Sprintf("%04o", fi.Mode().Perm()), "path", path)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -94,7 +95,7 @@ func LoadConfig(path string, defaultMode string) (NodeConfig, error) {
 		return cfg, nil
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return cfg, fmt.Errorf("解析节点配置文件失败: %w", err)
+		return cfg, apperr.Wrap(err, "relay.node_config_parse_failed", "failed to parse node config file")
 	}
 	if cfg.LocalSSHPort <= 0 || cfg.LocalSSHPort > 65535 {
 		cfg.LocalSSHPort = proto.DefaultSSHPort
@@ -270,7 +271,7 @@ func RegisterWithToken(
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return NodeConfig{}, fmt.Errorf("连接 Relay 注册失败: %w", err)
+		return NodeConfig{}, apperr.Wrap(err, "relay.register_connect_failed", "failed to connect to Relay for registration")
 	}
 	defer resp.Body.Close()
 
@@ -280,17 +281,17 @@ func RegisterWithToken(
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(body, &errObj) == nil && errObj.Error != "" {
-			return NodeConfig{}, fmt.Errorf("注册被拒绝: %s", errObj.Error)
+			return NodeConfig{}, apperr.New("relay.register_rejected", "registration rejected: {detail}", "detail", errObj.Error)
 		}
-		return NodeConfig{}, fmt.Errorf("注册失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return NodeConfig{}, apperr.New("relay.register_failed", "registration failed (HTTP {status}): {detail}", "status", resp.StatusCode, "detail", strings.TrimSpace(string(body)))
 	}
 
 	var res proto.RegisterNodeResponse
 	if err := json.Unmarshal(body, &res); err != nil {
-		return NodeConfig{}, fmt.Errorf("解析注册响应失败: %w", err)
+		return NodeConfig{}, apperr.Wrap(err, "relay.register_bad_response", "failed to parse registration response")
 	}
 	if res.NodeID == "" || res.NodeToken == "" {
-		return NodeConfig{}, errors.New("Relay 返回的节点凭证不完整")
+		return NodeConfig{}, apperr.New("relay.register_incomplete", "Relay returned incomplete node credentials")
 	}
 
 	return NodeConfig{

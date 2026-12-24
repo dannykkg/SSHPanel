@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"sshpanel/internal/apperr"
 
 	"github.com/gorilla/websocket"
 )
@@ -38,14 +39,14 @@ type DialConfig struct {
 func NormalizeEndpoint(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", errors.New("Relay 地址不能为空")
+		return "", apperr.New("relay.endpoint_empty", "Relay address is required")
 	}
 	if !strings.Contains(s, "://") {
 		s = "wss://" + s
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return "", fmt.Errorf("无效的 Relay 地址 %q: %w", raw, err)
+		return "", apperr.Wrap(err, "relay.endpoint_invalid", "invalid Relay address {endpoint}", "endpoint", strconv.Quote(raw))
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":
@@ -54,10 +55,10 @@ func NormalizeEndpoint(raw string) (string, error) {
 		u.Scheme = "ws"
 	case "wss", "ws":
 	default:
-		return "", fmt.Errorf("不支持的 Relay 协议 %q（仅支持 wss/https/ws/http）", u.Scheme)
+		return "", apperr.New("relay.endpoint_bad_scheme", "unsupported Relay scheme {scheme} (only wss/https/ws/http)", "scheme", strconv.Quote(u.Scheme))
 	}
 	if u.Host == "" {
-		return "", fmt.Errorf("Relay 地址缺少主机名: %q", raw)
+		return "", apperr.New("relay.endpoint_no_host", "Relay address is missing a host name: {endpoint}", "endpoint", strconv.Quote(raw))
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawQuery = ""
@@ -109,10 +110,10 @@ func normalizeFingerprint(fp string) (string, error) {
 		return "", nil
 	}
 	if len(s) != 64 {
-		return "", fmt.Errorf("TLS 证书指纹长度无效（需要 64 位 SHA-256 十六进制）")
+		return "", apperr.New("relay.fingerprint_bad_length", "invalid TLS certificate fingerprint length (expected 64 hex characters of SHA-256)")
 	}
 	if _, err := hex.DecodeString(s); err != nil {
-		return "", fmt.Errorf("TLS 证书指纹不是有效十六进制: %w", err)
+		return "", apperr.Wrap(err, "relay.fingerprint_bad_hex", "TLS certificate fingerprint is not valid hex")
 	}
 	return "sha256:" + s, nil
 }
@@ -135,11 +136,11 @@ func BuildTLSConfig(certFingerprint string) (*tls.Config, error) {
 		InsecureSkipVerify: true, // CA chain bypassed strictly in favor of explicit SHA-256 pin verification below
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
-				return errors.New("Relay 未提供 TLS 证书")
+				return apperr.New("relay.no_tls_cert", "Relay did not present a TLS certificate")
 			}
 			got := CertFingerprintFromDER(cs.PeerCertificates[0].Raw)
 			if subtle.ConstantTimeCompare([]byte(got), expectedBytes) != 1 {
-				return fmt.Errorf("Relay TLS 证书指纹不匹配（期望 %s，实际 %s）", expected, got)
+				return apperr.New("relay.fingerprint_mismatch", "Relay TLS certificate fingerprint mismatch (expected {expected}, got {actual})", "expected", expected, "actual", got)
 			}
 			return nil
 		},

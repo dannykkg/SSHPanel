@@ -2,10 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api/backend';
 import type { HostMeta } from '../types';
 import { Icon, Tile } from './Icons';
+import { useI18n } from '../i18n';
+import { errorText, hasErrorMarker } from '../i18n/errors';
 
 export function isSudoRequiredError(err: any): boolean {
-  const msg = String(err?.message || err || '');
-  return msg.includes('SUDO_PASSWORD_REQUIRED');
+  return hasErrorMarker(err, 'SUDO_PASSWORD_REQUIRED');
 }
 
 export interface SudoPromptState {
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast }) => {
+  const { t } = useI18n();
   const [pwd, setPwd] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
@@ -46,12 +48,12 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
     try {
       await api.setHostSudoPassword(prompt.host.id, useHostSSH ? '' : pwd, useHostSSH);
       setPwd('');
-      onToast(`已缓存 ${prompt.host.name} 的 sudo 会话授权（仅本次连接有效）`);
+      onToast(t('modals.sudo.cached', { name: prompt.host.name }));
       const cb = prompt.onSuccess;
       onClose();
       await cb();
     } catch (e: any) {
-      setErr(String(e?.message || e));
+      setErr(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -68,11 +70,11 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
         <div className="flex items-start gap-3">
           <Tile icon="shield" hue="#f59e0b" />
           <div className="min-w-0 flex-1">
-            <h3 className="text-[16px] font-semibold m-0">需要 sudo 密码</h3>
+            <h3 className="text-[16px] font-semibold m-0">{t('modals.sudo.title')}</h3>
             <p className="text-[12.5px] text-[var(--mut)] mt-1 mb-0">
-              主机 <span className="text-[var(--txt)] font-medium">{prompt.host.name}</span>（
-              <span className="mono">{prompt.host.username}</span>）
-              {prompt.actionDesc ? `执行「${prompt.actionDesc}」` : '执行当前管理操作'}需要提权。密码仅缓存在内存中，断开主机或锁定保险库后自动清零。
+              {t('modals.sudo.descHost')} <span className="text-[var(--txt)] font-medium">{prompt.host.name}</span>{t('modals.sudo.descOpen')}
+              <span className="mono">{prompt.host.username}</span>
+              {prompt.actionDesc ? t('modals.sudo.descAction', { action: prompt.actionDesc }) : t('modals.sudo.descGeneric')}
             </p>
           </div>
           <button type="button" onClick={handleClose} className="btn btn-ghost btn-sm btn-icon" disabled={busy}>
@@ -88,14 +90,14 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
           className="space-y-3"
         >
           <div>
-            <label className="block text-[12px] text-[var(--mut)] mb-1">sudo 密码</label>
+            <label className="block text-[12px] text-[var(--mut)] mb-1">{t('modals.sudo.label')}</label>
             <input
               type="password"
               autoFocus
               className="field"
               value={pwd}
               onChange={(e) => setPwd(e.target.value)}
-              placeholder={`输入 ${prompt.host.username} 的 sudo 密码`}
+              placeholder={t('modals.sudo.placeholder', { user: prompt.host.username })}
             />
           </div>
 
@@ -114,7 +116,7 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
                 onClick={() => submit(true)}
               >
                 <Icon name="key" className="w-3.5 h-3.5" />
-                使用当前 SSH 登录密码
+                {t('modals.sudo.useSsh')}
               </button>
             ) : (
               <span />
@@ -122,10 +124,10 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
 
             <div className="flex items-center gap-2">
               <button type="button" className="btn btn-sm" onClick={onClose} disabled={busy}>
-                取消
+                {t('common.cancel')}
               </button>
               <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !pwd}>
-                {busy ? '验证中…' : '验证并继续'}
+                {busy ? t('modals.sudo.verifying') : t('modals.sudo.verify')}
               </button>
             </div>
           </div>

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/services"
 	"sshpanel/internal/sshpool"
 )
@@ -78,10 +78,10 @@ func (a *App) OpenExternalRDP(hostID string) (string, error) {
 	}
 	meta, ok := a.store.GetHost(hostID)
 	if !ok {
-		return "", errors.New("主机不存在")
+		return "", apperr.New("app.host_not_found", "host not found")
 	}
 	if meta.IsLocal {
-		return "", errors.New("本机节点无需远程桌面")
+		return "", apperr.New("app.local_host_no_rdp", "the local node does not need remote desktop")
 	}
 	safeAlias := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
@@ -109,13 +109,13 @@ func (a *App) OpenExternalRDP(hostID string) (string, error) {
 		defer cancel()
 		tun, err := a.pool.StartLocalForward(ctx, hostID, "RDP · "+meta.Name, "127.0.0.1:3389", 0)
 		if err != nil {
-			return "", fmt.Errorf("为 Relay 主机建立 RDP 本地转发失败: %w", err)
+			return "", apperr.Wrap(err, "app.rdp_forward_failed", "failed to set up a local RDP forward for the relay host")
 		}
 		rdpTarget = tun.LocalAddr
 	} else {
 		cleanHost := sanitizeRDPValue(meta.Host)
 		if cleanHost == "" {
-			return "", errors.New("主机地址为空")
+			return "", apperr.New("app.host_address_empty", "host address is empty")
 		}
 		rdpTarget = net.JoinHostPort(cleanHost, "3389")
 	}
@@ -123,7 +123,7 @@ func (a *App) OpenExternalRDP(hostID string) (string, error) {
 
 	rdpDir := filepath.Join(a.store.DataDir(), "rdp")
 	if err := os.MkdirAll(rdpDir, 0o700); err != nil {
-		return "", fmt.Errorf("创建 RDP 配置目录失败: %w", err)
+		return "", apperr.Wrap(err, "app.rdp_dir_create_failed", "failed to create the RDP config directory")
 	}
 	rdpPath := filepath.Join(rdpDir, safeAlias+".rdp")
 	content := fmt.Sprintf(
@@ -131,7 +131,7 @@ func (a *App) OpenExternalRDP(hostID string) (string, error) {
 		rdpTarget, cleanUser,
 	)
 	if err := os.WriteFile(rdpPath, []byte(content), 0o600); err != nil {
-		return "", fmt.Errorf("生成 .rdp 文件失败: %w", err)
+		return "", apperr.Wrap(err, "app.rdp_file_write_failed", "failed to write the .rdp file")
 	}
 
 	var cmd *exec.Cmd
@@ -144,7 +144,7 @@ func (a *App) OpenExternalRDP(hostID string) (string, error) {
 		cmd = exec.Command("xdg-open", rdpPath)
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return rdpPath, fmt.Errorf("已生成 %s，但自动拉起外部 RDP 客户端失败（请确认已安装 Windows App / RDP 客户端）: %s", rdpPath, strings.TrimSpace(string(out)))
+		return rdpPath, apperr.New("app.rdp_client_launch_failed", "created {path}, but failed to launch an external RDP client (make sure Windows App or another RDP client is installed): {output}", "path", rdpPath, "output", strings.TrimSpace(string(out)))
 	}
 	return rdpPath, nil
 }

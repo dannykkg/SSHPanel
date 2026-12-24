@@ -3,13 +3,14 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 )
 
@@ -180,12 +181,12 @@ func parseWindowsServicesJSON(raw string) ([]WindowsService, error) {
 	var items []rawSvc
 	if strings.HasPrefix(trim, "[") {
 		if err := json.Unmarshal([]byte(trim), &items); err != nil {
-			return nil, fmt.Errorf("解析 Windows 服务列表失败: %w", err)
+			return nil, apperr.Wrap(err, "services.windows_services_parse_failed", "failed to parse the Windows service list")
 		}
 	} else if strings.HasPrefix(trim, "{") {
 		var one rawSvc
 		if err := json.Unmarshal([]byte(trim), &one); err != nil {
-			return nil, fmt.Errorf("解析 Windows 服务失败: %w", err)
+			return nil, apperr.Wrap(err, "services.windows_service_parse_failed", "failed to parse the Windows service")
 		}
 		items = []rawSvc{one}
 	} else {
@@ -219,7 +220,7 @@ func parseWindowsServicesJSON(raw string) ([]WindowsService, error) {
 func ControlWindowsService(ctx context.Context, pool *sshpool.Pool, hostID, name, action string) (string, error) {
 	name = strings.TrimSpace(name)
 	if !winSvcNameRe.MatchString(name) {
-		return "", errors.New("非法的 Windows 服务名称")
+		return "", apperr.New("services.invalid_windows_service_name", "invalid Windows service name")
 	}
 	var cmdlet string
 	switch action {
@@ -230,7 +231,7 @@ func ControlWindowsService(ctx context.Context, pool *sshpool.Pool, hostID, name
 	case "restart":
 		cmdlet = "Restart-Service"
 	default:
-		return "", fmt.Errorf("不支持的操作: %s", action)
+		return "", apperr.New("services.unsupported_action", "unsupported action: {action}", "action", action)
 	}
 	ps := fmt.Sprintf("%s -Name %s -Force -ErrorAction Stop; (Get-Service -Name %s).Status.ToString()",
 		cmdlet, sshpool.PSQuote(name), sshpool.PSQuote(name))
@@ -240,36 +241,36 @@ func ControlWindowsService(ctx context.Context, pool *sshpool.Pool, hostID, name
 // WindowsSetupScript returns an administrator PowerShell script to configure OpenSSH Server,
 // PowerShell default shell, UTF-8, firewall, no-sleep (for model training), and WSL 2 keepalive.
 func WindowsSetupScript() string {
-	return `# 请在目标 Windows 上以【管理员身份】打开 PowerShell 并粘贴执行：
+	return `# ` + i18n.T("services.winsetup.header") + `
 
-# 1. 安装并启动 Windows 原生 OpenSSH Server（开机自启）
+# ` + i18n.T("services.winsetup.step1") + `
 Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
 Start-Service sshd
 Set-Service -Name sshd -StartupType Automatic
 
-# 2. 放行防火墙 TCP 22 端口
+# ` + i18n.T("services.winsetup.step2") + `
 if (-not (Get-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -ErrorAction SilentlyContinue)) {
   New-NetFirewallRule -Name "OpenSSH-Server-In-TCP" -DisplayName "OpenSSH Server (sshd)" -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22
 }
 
-# 3. 将 SSH 默认 Shell 设为 PowerShell（优先 PowerShell 7）
+# ` + i18n.T("services.winsetup.step3") + `
 $shellPath = "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 if (Test-Path "C:\Program Files\PowerShell\7\pwsh.exe") {
   $shellPath = "C:\Program Files\PowerShell\7\pwsh.exe"
 }
 New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -Value $shellPath -PropertyType String -Force | Out-Null
 
-# 4. 避免远程跑脚本 / 模型训练时电脑自动休眠（接通电源模式下永不休眠）
+# ` + i18n.T("services.winsetup.step4") + `
 powercfg /change standby-timeout-ac 0
 
-# 5. 可选：防止 WSL 2 在无前台终端时被空闲回收（保持 tmux 训练任务常驻）
+# ` + i18n.T("services.winsetup.step5") + `
 $wslCfg = Join-Path $env:USERPROFILE ".wslconfig"
 if (-not (Test-Path $wslCfg) -or -not (Select-String -Path $wslCfg -Pattern "vmIdleTimeout" -Quiet)) {
   Add-Content -Path $wslCfg -Value "` + "`r`n[wsl2]`r`nvmIdleTimeout=-1" + `"
 }
 
-# 6. 重启 sshd 使配置生效
+# ` + i18n.T("services.winsetup.step6") + `
 Restart-Service sshd
-Write-Host "OpenSSH 配置完成！如使用管理员账号密钥登录，请将公钥写入 C:\ProgramData\ssh\administrators_authorized_keys" -ForegroundColor Green
+Write-Host "` + i18n.T("services.winsetup.done") + `" -ForegroundColor Green
 `
 }

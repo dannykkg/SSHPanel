@@ -2,7 +2,6 @@ package dbclient
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -15,6 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -147,14 +147,14 @@ func (m *Manager) MongoQueryDocs(ctx context.Context, connID, dbName, coll, filt
 	filterDoc := bson.D{}
 	if f := strings.TrimSpace(filterJSON); f != "" && f != "{}" {
 		if err := bson.UnmarshalExtJSON([]byte(f), false, &filterDoc); err != nil {
-			return MongoQueryResult{}, fmt.Errorf("过滤 JSON 语法错误: %w", err)
+			return MongoQueryResult{}, apperr.Wrap(err, "dbclient.mongo_filter_invalid", "invalid filter JSON")
 		}
 	}
 	findOpts := options.Find().SetSkip(int64((page - 1) * pageSize)).SetLimit(int64(pageSize))
 	if s := strings.TrimSpace(sortJSON); s != "" && s != "{}" {
 		var sortDoc bson.D
 		if err := bson.UnmarshalExtJSON([]byte(s), false, &sortDoc); err != nil {
-			return MongoQueryResult{}, fmt.Errorf("排序 JSON 语法错误: %w", err)
+			return MongoQueryResult{}, apperr.Wrap(err, "dbclient.mongo_sort_invalid", "invalid sort JSON")
 		}
 		findOpts.SetSort(sortDoc)
 	}
@@ -205,7 +205,7 @@ func (m *Manager) MongoSaveDoc(ctx context.Context, connID, dbName, coll, docExt
 	}
 	var doc bson.D
 	if err := bson.UnmarshalExtJSON([]byte(strings.TrimSpace(docExtJSON)), false, &doc); err != nil {
-		return fmt.Errorf("文档 Extended JSON 语法错误: %w", err)
+		return apperr.Wrap(err, "dbclient.mongo_doc_invalid", "invalid document Extended JSON")
 	}
 	collection := c.Database(dbName).Collection(coll)
 	if isNew {
@@ -223,14 +223,14 @@ func (m *Manager) MongoSaveDoc(ctx context.Context, connID, dbName, coll, docExt
 		}
 	}
 	if !hasID {
-		return errors.New("更新文档必须包含 _id 字段")
+		return apperr.New("dbclient.mongo_update_id_required", "the document to update must contain an _id field")
 	}
 	res, err := collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: idVal}}, doc)
 	if err != nil {
 		return err
 	}
 	if res.MatchedCount == 0 {
-		return errors.New("未找到匹配该 _id 的文档")
+		return apperr.New("dbclient.mongo_doc_not_found", "no document matches this _id")
 	}
 	return nil
 }
@@ -242,17 +242,17 @@ func (m *Manager) MongoDeleteDoc(ctx context.Context, connID, dbName, coll, idFi
 	}
 	var filter bson.D
 	if err := bson.UnmarshalExtJSON([]byte(strings.TrimSpace(idFilterExtJSON)), false, &filter); err != nil {
-		return fmt.Errorf("_id 过滤条件无效: %w", err)
+		return apperr.Wrap(err, "dbclient.mongo_id_invalid", "invalid _id filter")
 	}
 	if len(filter) == 0 {
-		return errors.New("删除文档必须指定 _id")
+		return apperr.New("dbclient.mongo_delete_id_required", "an _id is required to delete a document")
 	}
 	res, err := c.Database(dbName).Collection(coll).DeleteOne(ctx, filter)
 	if err != nil {
 		return err
 	}
 	if res.DeletedCount == 0 {
-		return errors.New("未找到匹配该 _id 的文档（删除 0 条）")
+		return apperr.New("dbclient.mongo_delete_not_found", "no document matches this _id (0 deleted)")
 	}
 	return nil
 }
@@ -392,7 +392,7 @@ func (m *Manager) MongoBackup(ctx context.Context, connID, dbName, localPath str
 		if onProgress != nil {
 			onProgress(BackupProgress{TaskID: taskID, ConnID: connID, Database: dbName, Bytes: written, Done: true, Error: errMsg})
 		}
-		return 0, fmt.Errorf("mongodump 备份失败: %s", errMsg)
+		return 0, apperr.New("dbclient.backup_failed", "{tool} backup failed: {output}", "tool", "mongodump", "output", errMsg)
 	}
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		return written, err

@@ -2,7 +2,6 @@ package sshpool
 
 import (
 	"context"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -10,6 +9,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/store"
 )
 
@@ -167,7 +167,7 @@ func (p *Pool) WriteTerminal(sessionID string, data []byte) error {
 	ps := p.ptyConns[sessionID]
 	p.ptyMu.Unlock()
 	if ps == nil {
-		return errors.New("终端会话已关闭")
+		return apperr.New("sshpool.terminal_closed", "terminal session is closed")
 	}
 	_, err := ps.stdin.Write(data)
 	return err

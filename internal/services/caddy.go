@@ -4,11 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"path"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 )
 
@@ -98,13 +99,13 @@ func ParseCaddyfile(filePath, raw string) CaddyDoc {
 			if strings.HasPrefix(trimmed, "{") {
 				// Global options block -> safer to edit in raw mode if non-trivial
 				doc.CanStruct = false
-				doc.Reason = "包含全局选项块 { ... }，建议在源码模式中编辑"
+				doc.Reason = i18n.T("services.caddy.reason_global")
 				depth += strings.Count(trimmed, "{") - strings.Count(trimmed, "}")
 				continue
 			}
 			if strings.HasPrefix(trimmed, "(") {
 				doc.CanStruct = false
-				doc.Reason = "包含命名片段 (snippet)，建议在源码模式中编辑"
+				doc.Reason = i18n.T("services.caddy.reason_snippet")
 			}
 			if strings.HasSuffix(trimmed, "{") {
 				header := strings.TrimSpace(strings.TrimSuffix(trimmed, "{"))
@@ -182,7 +183,7 @@ func ParseCaddyfile(filePath, raw string) CaddyDoc {
 	}
 	if depth != 0 {
 		doc.CanStruct = false
-		doc.Reason = "花括号未完全配对，已切换为源码模式"
+		doc.Reason = i18n.T("services.caddy.reason_braces")
 	}
 	return doc
 }
@@ -235,19 +236,19 @@ func ValidateCaddyfile(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath,
 	if err != nil {
 		return false, firstNonEmpty(strings.TrimSpace(out), err.Error()), nil
 	}
-	return true, firstNonEmpty(strings.TrimSpace(out), "Caddyfile 校验通过"), nil
+	return true, firstNonEmpty(strings.TrimSpace(out), i18n.T("services.caddy.validate_ok")), nil
 }
 
 func SaveAndReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath, content string, doReload bool) (NginxSaveResult, error) {
 	if strings.TrimSpace(cfgPath) == "" {
-		return NginxSaveResult{}, errors.New("Caddyfile 路径不能为空")
+		return NginxSaveResult{}, apperr.New("services.caddyfile_path_required", "Caddyfile path is required")
 	}
 	ok, msg, err := ValidateCaddyfile(ctx, pool, hostID, cfgPath, content)
 	if err != nil {
 		return NginxSaveResult{OK: false, Output: err.Error()}, err
 	}
 	if !ok {
-		return NginxSaveResult{OK: false, Output: msg}, errors.New("Caddyfile 语法校验失败: " + msg)
+		return NginxSaveResult{OK: false, Output: msg}, apperr.New("services.caddy_validate_failed", "Caddyfile validation failed: {detail}", "detail", msg)
 	}
 
 	rnd := make([]byte, 6)
@@ -261,7 +262,7 @@ func SaveAndReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath
 	}
 	if !doReload {
 		_, _ = pool.ExecSudo(ctx, hostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
-		return NginxSaveResult{OK: true, Output: "已校验并保存 Caddyfile"}, nil
+		return NginxSaveResult{OK: true, Output: i18n.T("services.caddy.saved")}, nil
 	}
 
 	reloadCmd := fmt.Sprintf(
@@ -273,12 +274,12 @@ func SaveAndReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath
 		// Auto rollback on reload failure, preserving symlinks
 		rbCmd := buildRollbackCommand(cfgPath, bakPath)
 		if _, rbErr := pool.ExecSudo(ctx, hostID, "", rbCmd); rbErr == nil {
-			return NginxSaveResult{OK: false, RolledBack: true, Output: strings.TrimSpace(rout)}, fmt.Errorf("Caddy 重载失败（已自动回滚原配置）: %s", firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
+			return NginxSaveResult{OK: false, RolledBack: true, Output: strings.TrimSpace(rout)}, apperr.New("services.caddy_reload_failed_rolled_back", "Caddy reload failed (original config restored): {detail}", "detail", firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
 		}
-		return NginxSaveResult{OK: false, RolledBack: false, Output: strings.TrimSpace(rout)}, fmt.Errorf("Caddy 重载失败（且回滚未成功，备份位于 %s）: %s", bakPath, firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
+		return NginxSaveResult{OK: false, RolledBack: false, Output: strings.TrimSpace(rout)}, apperr.New("services.caddy_reload_failed", "Caddy reload failed and the rollback also failed (backup at {backup}): {detail}", "backup", bakPath, "detail", firstNonEmpty(strings.TrimSpace(rout), rerr.Error()))
 	}
 	_, _ = pool.ExecSudo(ctx, hostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
-	return NginxSaveResult{OK: true, Reloaded: true, Output: firstNonEmpty(strings.TrimSpace(rout), "Caddy 配置已校验并平滑重载")}, nil
+	return NginxSaveResult{OK: true, Reloaded: true, Output: firstNonEmpty(strings.TrimSpace(rout), i18n.T("services.caddy.reloaded"))}, nil
 }
 
 func ReloadCaddy(ctx context.Context, pool *sshpool.Pool, hostID, cfgPath string) (string, error) {

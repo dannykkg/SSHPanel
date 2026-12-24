@@ -4,6 +4,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { api, onEvent } from '../api/backend';
 import type { HostMeta } from '../types';
 import { Icon } from './Icons';
+import { useI18n } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 interface Props {
   open: boolean;
@@ -50,6 +52,7 @@ export const TerminalDrawer: React.FC<Props> = ({
   hostsRef.current = hosts;
   const [status, setStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
   const [height, setHeight] = useState(280);
+  const { t } = useI18n();
 
   // Mount a fresh xterm instance whenever the drawer opens, and cleanly dispose it + close PTY when closed
   useEffect(() => {
@@ -152,8 +155,8 @@ export const TerminalDrawer: React.FC<Props> = ({
       termRef.current.reset();
       termRef.current.writeln(
         host?.isLocal
-          ? `\x1b[38;5;110m→ 正在启动本机终端${cwd && cwd !== '/' ? ` (${cwd})` : ''}\x1b[0m`
-          : `\x1b[38;5;110m→ 正在连接 ${host?.name || hostId} (${cwd || '/'})\x1b[0m`,
+          ? `\x1b[38;5;110m→ ${cwd && cwd !== '/' ? t('hostDetail.term.startingLocalIn', { cwd }) : t('hostDetail.term.startingLocal')}\x1b[0m`
+          : `\x1b[38;5;110m→ ${t('hostDetail.term.connecting', { name: host?.name || hostId, cwd: cwd || '/' })}\x1b[0m`,
       );
       setStatus('connecting');
 
@@ -182,7 +185,7 @@ export const TerminalDrawer: React.FC<Props> = ({
           if (sessionIdRef.current === sid) {
             sessionIdRef.current = '';
             setStatus('idle');
-            termRef.current?.writeln('\r\n\x1b[38;5;245m[会话已结束]\x1b[0m');
+            termRef.current?.writeln(`\r\n\x1b[38;5;245m[${t('hostDetail.term.sessionEnded')}]\x1b[0m`);
           }
         };
 
@@ -237,7 +240,7 @@ export const TerminalDrawer: React.FC<Props> = ({
       } catch (err: any) {
         if (!cancelled) {
           setStatus('error');
-          termRef.current?.writeln(`\x1b[31m连接失败: ${err?.message || err}\x1b[0m`);
+          termRef.current?.writeln(`\x1b[31m${t('hostDetail.term.connectFailed', { err: errorText(err) })}\x1b[0m`);
         }
       }
     };
@@ -287,12 +290,12 @@ export const TerminalDrawer: React.FC<Props> = ({
       <div
         onMouseDown={handleDragStart}
         className="h-1 cursor-row-resize hover:bg-[var(--acc)]/50 transition-colors"
-        title="拖拽调整终端高度"
+        title={t('hostDetail.term.dragResize')}
       />
       <div className="h-10 px-4 flex items-center gap-3 border-b border-white/[.06] shrink-0">
         <span className="flex items-center gap-2 text-[13px] font-medium text-white/90">
           <Icon name="terminal" className="w-4 h-4" />
-          终端
+          {t('hostDetail.term.title')}
           <span
             className={`dot dot-still ${
               status === 'connected' ? 'dot-ok' : status === 'error' ? 'dot-err' : 'dot-warn'
@@ -333,9 +336,9 @@ export const TerminalDrawer: React.FC<Props> = ({
             pm2 list
           </button>
           <button className="t-chip" onClick={() => termRef.current?.clear()}>
-            清屏
+            {t('hostDetail.term.clear')}
           </button>
-          <button className="t-chip" onClick={onClose} title="收起终端">
+          <button className="t-chip" onClick={onClose} title={t('hostDetail.term.hide')}>
             <Icon name="x" className="w-3.5 h-3.5" />
           </button>
         </div>

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 )
 
@@ -94,7 +96,7 @@ func ControlPm2(ctx context.Context, pool *sshpool.Pool, hostID, name, action st
 	switch action {
 	case "start", "stop", "restart", "reload":
 	default:
-		return "", fmt.Errorf("不支持的 PM2 操作: %s", action)
+		return "", apperr.New("services.pm2_unsupported_action", "unsupported PM2 action: {action}", "action", action)
 	}
 	return pool.Exec(ctx, hostID, "", fmt.Sprintf("pm2 %s %s 2>&1", action, sshpool.ShellQuote(name)))
 }
@@ -106,19 +108,19 @@ func TailPm2Log(ctx context.Context, pool *sshpool.Pool, hostID, name string, li
 
 func formatDurationBrief(d time.Duration) string {
 	if d < 0 {
-		return "刚刚"
+		return i18n.T("services.duration.just_now")
 	}
 	days := int(d.Hours()) / 24
 	if days > 0 {
-		return fmt.Sprintf("%d 天", days)
+		return i18n.T("services.duration.days", "n", days)
 	}
 	hrs := int(d.Hours())
 	if hrs > 0 {
-		return fmt.Sprintf("%d 小时", hrs)
+		return i18n.T("services.duration.hours", "n", hrs)
 	}
 	mins := int(d.Minutes())
 	if mins > 0 {
-		return fmt.Sprintf("%d 分钟", mins)
+		return i18n.T("services.duration.minutes", "n", mins)
 	}
-	return "刚刚"
+	return i18n.T("services.duration.just_now")
 }

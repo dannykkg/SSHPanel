@@ -2,7 +2,6 @@ package sshpool
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/store"
 )
 
@@ -93,7 +93,7 @@ func (p *Pool) DialRemote(ctx context.Context, hostID, remoteAddr string) (net.C
 		}
 		conn, err := d.DialContext(ctx, "tcp", remoteAddr)
 		if err != nil {
-			return nil, fmt.Errorf("本机直连 %s 失败: %w", remoteAddr, err)
+			return nil, apperr.Wrap(err, "sshpool.local_dial_failed", "direct local connection to {addr} failed", "addr", remoteAddr)
 		}
 		return conn, nil
 	}
@@ -133,11 +133,11 @@ func (p *Pool) dialRawRemote(ctx context.Context, hostID, remoteAddr string) (ne
 				p.CloseHost(hostID)
 				continue
 			}
-			return nil, fmt.Errorf("SSH 隧道连接 %s 失败: %w", remoteAddr, err)
+			return nil, apperr.Wrap(err, "sshpool.tunnel_dial_failed", "SSH tunnel connection to {addr} failed", "addr", remoteAddr)
 		}
 		return conn, nil
 	}
-	return nil, errors.New("SSH 隧道连接失败")
+	return nil, apperr.New("sshpool.tunnel_failed", "SSH tunnel connection failed")
 }
 
 // deadlineSSHConn bridges an ssh.tcpChanConn (whose Set*Deadline methods return
@@ -203,7 +203,7 @@ func (p *Pool) StartLocalForward(ctx context.Context, hostID, label, remoteAddr 
 	bindAddr := fmt.Sprintf("127.0.0.1:%d", localPort)
 	ln, err := net.Listen("tcp", bindAddr)
 	if err != nil {
-		return TunnelInfo{}, fmt.Errorf("监听本地端口 %s 失败: %w", bindAddr, err)
+		return TunnelInfo{}, apperr.Wrap(err, "sshpool.listen_failed", "failed to listen on local port {addr}", "addr", bindAddr)
 	}
 	tcpAddr := ln.Addr().(*net.TCPAddr)
 

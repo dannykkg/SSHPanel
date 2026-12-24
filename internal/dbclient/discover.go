@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/store"
 )
 
@@ -134,7 +135,7 @@ func parseWindowsDiscoveredDBs(out string, savedKeys map[string]bool) []Discover
 		if mp := extractMappedPort(ports, defaultPort); mp > 0 {
 			port = mp
 			dockerHostPorts[mp] = true
-			detail = fmt.Sprintf("Docker Desktop · 映射端口 %d", mp)
+			detail = i18n.T("dbclient.discover.docker_desktop_mapped", "port", mp)
 		}
 		dedup := fmt.Sprintf("%s:127.0.0.1:%d", engine, port)
 		if seen[dedup] {
@@ -186,7 +187,7 @@ func parseWindowsDiscoveredDBs(out string, savedKeys map[string]bool) []Discover
 			Addr:         "127.0.0.1",
 			Port:         port,
 			Source:       "host",
-			Detail:       fmt.Sprintf("Windows 监听 %s:%d (%s)", localAddr, port, proc),
+			Detail:       i18n.T("dbclient.discover.windows_listen", "addr", localAddr, "port", port, "proc", proc),
 			AlreadySaved: savedKeys[dedup],
 		})
 	}
@@ -225,15 +226,15 @@ func parseDiscoveredDBs(out string, savedKeys map[string]bool) []DiscoveredDB {
 
 		addr := "127.0.0.1"
 		port := defaultPort
-		detail := fmt.Sprintf("Docker 容器 (%s)", img)
+		detail := i18n.T("dbclient.discover.docker_container", "image", img)
 
 		if mappedPort := extractMappedPort(ports, defaultPort); mappedPort > 0 {
 			port = mappedPort
 			dockerHostPorts[mappedPort] = true
-			detail = fmt.Sprintf("Docker 容器 · 映射端口 %d", mappedPort)
+			detail = i18n.T("dbclient.discover.docker_mapped", "port", mappedPort)
 		} else if ip != "" {
 			addr = ip
-			detail = fmt.Sprintf("Docker 容器 · 内网 IP %s:%d", ip, defaultPort)
+			detail = i18n.T("dbclient.discover.docker_internal_ip", "ip", ip, "port", defaultPort)
 		}
 
 		dedup := fmt.Sprintf("%s:%s:%d", engine, addr, port)
@@ -299,7 +300,7 @@ func parseDiscoveredDBs(out string, savedKeys map[string]bool) []DiscoveredDB {
 			Addr:         addr,
 			Port:         port,
 			Source:       "host",
-			Detail:       fmt.Sprintf("宿主机监听 %s", localAddr),
+			Detail:       i18n.T("dbclient.discover.docker_host_listen", "addr", localAddr),
 			AlreadySaved: savedKeys[dedup],
 		})
 	}
@@ -336,7 +337,7 @@ func parseDiscoveredDBs(out string, savedKeys map[string]bool) []DiscoveredDB {
 			Addr:         addr,
 			Port:         port,
 			Source:       "host",
-			Detail:       fmt.Sprintf("本机监听 %s (%s)", localAddr, procName),
+			Detail:       i18n.T("dbclient.discover.local_listen", "addr", localAddr, "proc", procName),
 			AlreadySaved: savedKeys[dedup],
 		})
 	}

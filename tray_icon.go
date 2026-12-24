@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/png"
 
+	"sshpanel/internal/i18n"
 	relayNode "sshpanel/internal/relay/node"
 )
 
@@ -19,24 +20,24 @@ type trayHooks struct {
 // for the current local Relay node state.
 func trayStatusText(st relayNode.AgentStatus) (tooltip string, menuLabel string) {
 	if !st.Running {
-		return "SSHPanel", "本机 Relay 节点：未运行"
+		return "SSHPanel", i18n.T("app.tray.menu_stopped")
 	}
 	switch st.State {
 	case "connected":
-		return "SSHPanel · 本机 Relay 节点在线", "本机 Relay 节点：在线"
+		return i18n.T("app.tray.tip_connected"), i18n.T("app.tray.menu_connected")
 	case "connecting":
-		return "SSHPanel · 本机 Relay 节点连接中", "本机 Relay 节点：连接中..."
+		return i18n.T("app.tray.tip_connecting"), i18n.T("app.tray.menu_connecting")
 	case "reconnecting":
-		return "SSHPanel · 本机 Relay 节点重连中", "本机 Relay 节点：重连中..."
+		return i18n.T("app.tray.tip_reconnecting"), i18n.T("app.tray.menu_reconnecting")
 	case "external":
 		if st.ExternalPID > 0 {
-			return "SSHPanel · sp-node 后台接管中", fmt.Sprintf("本机 Relay 节点：sp-node 接管 (PID %d)", st.ExternalPID)
+			return i18n.T("app.tray.tip_external"), i18n.T("app.tray.menu_external_pid", "pid", st.ExternalPID)
 		}
-		return "SSHPanel · sp-node 后台接管中", "本机 Relay 节点：sp-node 接管"
+		return i18n.T("app.tray.tip_external"), i18n.T("app.tray.menu_external")
 	case "revoked":
-		return "SSHPanel · Relay 节点凭证已吊销", "本机 Relay 节点：凭证已吊销"
+		return i18n.T("app.tray.tip_revoked"), i18n.T("app.tray.menu_revoked")
 	default:
-		return "SSHPanel · 本机 Relay 节点运行中", "本机 Relay 节点：运行中"
+		return i18n.T("app.tray.tip_running"), i18n.T("app.tray.menu_running")
 	}
 }
 

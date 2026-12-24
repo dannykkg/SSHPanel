@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 )
 
@@ -50,13 +52,15 @@ type NginxNode struct {
 }
 
 type NginxDoc struct {
-	Path           string      `json:"path"`
-	Name           string      `json:"name"`
-	Domain         string      `json:"domain"`
-	FallbackRaw    bool        `json:"fallbackRaw"`
-	FallbackReason string      `json:"fallbackReason,omitempty"`
-	Raw            string      `json:"raw"`
-	Nodes          []NginxNode `json:"nodes"`
+	Path           string `json:"path"`
+	Name           string `json:"name"`
+	Domain         string `json:"domain"`
+	FallbackRaw    bool   `json:"fallbackRaw"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
+	// FallbackReasonInfo carries the coded error behind FallbackReason.
+	FallbackReasonInfo *apperr.Payload `json:"fallbackReasonInfo,omitempty"`
+	Raw                string          `json:"raw"`
+	Nodes              []NginxNode     `json:"nodes"`
 }
 
 type NginxSaveResult struct {
@@ -88,7 +92,7 @@ func ParseNginxSource(filePath, src string) NginxDoc {
 
 	if err := validateNginxBraces(src); err != nil {
 		doc.FallbackRaw = true
-		doc.FallbackReason = err.Error()
+		doc.FallbackReason, doc.FallbackReasonInfo = err.Error(), apperr.ToPayload(err)
 		return doc
 	}
 
@@ -114,7 +118,7 @@ func ParseNginxSource(filePath, src string) NginxDoc {
 				ID:       counter.next("blk"),
 				Kind:     "block",
 				Key:      "main",
-				Title:    "全局配置 (main)",
+				Title:    i18n.T("services.nginx.block_main"),
 				Enabled:  true,
 				Children: topDirectives,
 			})
@@ -707,13 +711,13 @@ func dedentMultilineValue(s string) string {
 func makeBlockTitle(key, args string, children []NginxNode) string {
 	switch key {
 	case "events":
-		return "事件模型 (events)"
+		return i18n.T("services.nginx.block_events")
 	case "http":
-		return "HTTP 核心 (http)"
+		return i18n.T("services.nginx.block_http")
 	case "stream":
-		return "TCP/UDP 转发 (stream)"
+		return i18n.T("services.nginx.block_stream")
 	case "upstream":
-		return "上游节点 · " + args
+		return i18n.T("services.nginx.block_upstream", "args", args)
 	case "server":
 		var port, domain string
 		for _, c := range children {
@@ -730,15 +734,15 @@ func makeBlockTitle(key, args string, children []NginxNode) string {
 			}
 		}
 		if domain != "" && port != "" {
-			return fmt.Sprintf("站点 · %s (:%s)", domain, port)
+			return i18n.T("services.nginx.block_site_full", "domain", domain, "port", port)
 		}
 		if domain != "" {
-			return "站点 · " + domain
+			return i18n.T("services.nginx.block_site_domain", "domain", domain)
 		}
 		if port != "" {
-			return "站点 (:" + port + ")"
+			return i18n.T("services.nginx.block_site_port", "port", port)
 		}
-		return "站点 (server)"
+		return i18n.T("services.nginx.block_site")
 	case "location":
 		hasProxy, hasCache, hasWS := false, false, false
 		for _, c := range children {
@@ -758,12 +762,12 @@ func makeBlockTitle(key, args string, children []NginxNode) string {
 			return "WebSocket · " + args
 		}
 		if hasProxy {
-			return "反向代理 · " + args
+			return i18n.T("services.nginx.block_proxy", "args", args)
 		}
 		if hasCache {
-			return "静态缓存 · " + args
+			return i18n.T("services.nginx.block_cache", "args", args)
 		}
-		return "路由 · " + args
+		return i18n.T("services.nginx.block_route", "args", args)
 	default:
 		if args != "" {
 			return key + " " + args
@@ -838,15 +842,15 @@ func validateNginxBraces(src string) error {
 		} else if ch == '}' {
 			depth--
 			if depth < 0 {
-				return fmt.Errorf("检测到多余的闭合花括号 '}'，已降级为源码模式")
+				return apperr.New("services.nginx_extra_close_brace", "found an extra closing brace '}'; switched to source mode")
 			}
 		}
 	}
 	if depth != 0 {
-		return fmt.Errorf("检测到未闭合的花括号 '{'，已降级为源码模式")
+		return apperr.New("services.nginx_unclosed_brace", "found an unclosed brace '{'; switched to source mode")
 	}
 	if inSingle || inDouble {
-		return fmt.Errorf("检测到未闭合的引号字符串，已降级为源码模式")
+		return apperr.New("services.nginx_unclosed_quote", "found an unclosed quoted string; switched to source mode")
 	}
 	return nil
 }
@@ -1054,10 +1058,21 @@ func ParseRemoteNginxConf(ctx context.Context, pool *sshpool.Pool, hostID, fileP
 	return ParseNginxSource(filePath, src), nil
 }
 
+// nginxBinMissingMarker is printed by the remote scripts when no nginx binary is found;
+// localizeNginxOutput turns it into display text.
+const nginxBinMissingMarker = "SSHPANEL_NGINX_BIN_NOT_FOUND"
+
+func localizeNginxOutput(out string) string {
+	if !strings.Contains(out, nginxBinMissingMarker) {
+		return out
+	}
+	return strings.ReplaceAll(out, nginxBinMissingMarker, i18n.T("services.nginx.bin_not_found"))
+}
+
 func testNginxInternal(ctx context.Context, pool *sshpool.Pool, hostID string) (bool, string, error) {
 	cmd := resolveNginxBinSnippet + `
 if [ -z "$_NGINX_BIN" ]; then
-  echo "未在 PATH、/usr/local/nginx/sbin 或运行进程中找到 nginx 可执行文件"
+  echo "` + nginxBinMissingMarker + `"
   exit 127
 fi
 "$_NGINX_BIN" -t 2>&1
@@ -1069,14 +1084,14 @@ fi
 			if strings.Contains(serr.Error(), "SUDO_PASSWORD_REQUIRED") {
 				return false, serr.Error(), serr
 			}
-			return false, strings.TrimSpace(sout), nil
+			return false, localizeNginxOutput(strings.TrimSpace(sout)), nil
 		}
-		return true, strings.TrimSpace(sout), nil
+		return true, localizeNginxOutput(strings.TrimSpace(sout)), nil
 	}
 	if err != nil {
-		return false, strings.TrimSpace(out), nil
+		return false, localizeNginxOutput(strings.TrimSpace(out)), nil
 	}
-	return true, strings.TrimSpace(out), nil
+	return true, localizeNginxOutput(strings.TrimSpace(out)), nil
 }
 
 func TestNginx(ctx context.Context, pool *sshpool.Pool, hostID string) (bool, string) {
@@ -1087,16 +1102,17 @@ func TestNginx(ctx context.Context, pool *sshpool.Pool, hostID string) (bool, st
 func ReloadNginx(ctx context.Context, pool *sshpool.Pool, hostID string) (string, error) {
 	cmd := resolveNginxBinSnippet + `
 if [ -z "$_NGINX_BIN" ]; then
-  echo "未找到 nginx 可执行文件"
+  echo "` + nginxBinMissingMarker + `"
   exit 127
 fi
 "$_NGINX_BIN" -s reload 2>&1
 `
 	out, err := pool.Exec(ctx, hostID, "", cmd)
 	if err != nil && isNginxPermErr(out, err) {
-		return pool.ExecSudo(ctx, hostID, "", cmd)
+		sout, serr := pool.ExecSudo(ctx, hostID, "", cmd)
+		return localizeNginxOutput(sout), serr
 	}
-	return out, err
+	return localizeNginxOutput(out), err
 }
 
 func SaveAndReloadNginx(ctx context.Context, pool *sshpool.Pool, hostID string, doc NginxDoc, doReload bool) (NginxSaveResult, error) {

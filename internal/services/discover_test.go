@@ -3,12 +3,15 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"sshpanel/internal/i18n"
 )
 
 func TestClassifySystemdStatus(t *testing.T) {
@@ -134,7 +137,7 @@ func TestClassifySystemdProbe(t *testing.T) {
 	}
 
 	st, detail = classifySystemdProbe("missing.service", "===ACTIVE===\ninactive\n===SHOW===\nLoadState=not-found\nActiveState=inactive\nSubState=dead\n", nil)
-	if st != "attention" || !strings.Contains(detail, "未找到服务") {
+	if st != "attention" || detail != i18n.T("services.status.unit_not_found", "unit", "missing.service") {
 		t.Fatalf("expected not-found attention, got %q / %q", st, detail)
 	}
 
@@ -144,7 +147,7 @@ func TestClassifySystemdProbe(t *testing.T) {
 	}
 
 	st, detail = classifySystemdProbe("gitea.service", "", context.DeadlineExceeded)
-	if st != "attention" || !strings.Contains(detail, "超时") {
+	if st != "attention" || detail != i18n.T("services.status.probe_timeout") {
 		t.Fatalf("expected timeout attention, got %q / %q", st, detail)
 	}
 }
@@ -196,5 +199,20 @@ func TestConfirmProbeBehavior(t *testing.T) {
 	}, func(s string) bool { return s == "running" })
 	if got != "stopped" || attempts != 1 || calls != 1 {
 		t.Fatalf("cancelled ctx case: got=%q attempts=%d calls=%d", got, attempts, calls)
+	}
+}
+
+func TestLocalizeDirTagAndSupervisorSentinel(t *testing.T) {
+	defer i18n.SetLang(i18n.Lang())
+	i18n.SetLang(i18n.EN)
+	if got := localizeDirTag(dirTagProject + " · Git"); got != "Project · Git" {
+		t.Fatalf("localizeDirTag = %q", got)
+	}
+	if got := localizeDirTag("Node.js · Git"); got != "Node.js · Git" {
+		t.Fatalf("localizeDirTag changed a non-project tag: %q", got)
+	}
+	wrapped := fmt.Errorf("probe: %w", ErrSupervisorNotInstalled)
+	if !errors.Is(wrapped, ErrSupervisorNotInstalled) {
+		t.Fatal("ErrSupervisorNotInstalled not matched through wrapping")
 	}
 }

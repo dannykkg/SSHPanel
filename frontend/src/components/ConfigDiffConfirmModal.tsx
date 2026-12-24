@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
+import { payloadText } from '../i18n/errors';
 import type { ConfigApplyResult, ReloadCapability } from '../types';
 import { buildSplitRows, computeLineDiff, type DiffLine } from '../utils/diff';
 import { Icon, Tile } from './Icons';
+import { useI18n } from '../i18n';
 
 export interface StructuredChangeSummary {
   path: string;
@@ -59,6 +61,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
   onConfirm,
   onRollback,
 }) => {
+  const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
   const [expandAll, setExpandAll] = useState(false);
   const [showCmd, setShowCmd] = useState(false);
@@ -82,7 +85,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
             <Tile icon="blocks" hue="#7c6cff" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-[17px] font-semibold tracking-tight m-0">确认配置文件变更</h3>
+                <h3 className="text-[17px] font-semibold tracking-tight m-0">{t('config.diff.title')}</h3>
                 <span className="pill">{hostLabel}</span>
                 <span className="pill pill-ok num">+{diff.added}</span>
                 <span className="pill pill-err num">-{diff.removed}</span>
@@ -107,10 +110,10 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
             <div className="px-3.5 py-2.5 rounded-xl bn-warn text-[12.5px] flex items-start gap-2.5">
               <Icon name="alert" className="w-4 h-4 mt-0.5 shrink-0" />
               <div className="leading-relaxed">
-                <div className="font-medium">仅修改配置文件，无法确定是否生效</div>
+                <div className="font-medium">{t('config.diff.noReloadTitle')}</div>
                 <div className="opacity-90 mt-0.5">
                   {reloadCapability.warning ||
-                    '当前服务未配置重启命令，保存后不会自动重启服务。如需生效，请手动重启或为服务补充重启命令。'}
+                    t('config.diff.noReloadDesc')}
                 </div>
               </div>
             </div>
@@ -119,9 +122,9 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
               <div className="flex items-center gap-2 min-w-0">
                 <span className="dot dot-ok dot-still" />
                 <span className="font-medium">
-                  已关联服务「{reloadCapability.serviceName}」
+                  {t('config.diff.linkedService', { name: reloadCapability.serviceName })}
                 </span>
-                <span className="text-[var(--mut)]">支持保存后联动重启</span>
+                <span className="text-[var(--mut)]">{t('config.diff.restartSupported')}</span>
               </div>
               {reloadCapability.restartCmd && (
                 <span className="mono text-[12px] text-[var(--mut)] truncate max-w-[420px]">
@@ -137,7 +140,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
               <div className="flex items-start gap-2">
                 <Icon name="alert" className="w-4 h-4 mt-0.5 shrink-0" />
                 <div className="flex-1 min-w-0">
-                  <div className="font-medium break-all">{applyResult.error || '应用配置失败'}</div>
+                  <div className="font-medium break-all">{payloadText(applyResult.errorInfo, applyResult.error) || t('config.diff.applyFailed')}</div>
                   {applyResult.restartOutput && (
                     <pre className="code mt-2 p-2.5 text-[11.5px] max-h-28 overflow-auto whitespace-pre-wrap selectable">
                       {applyResult.restartOutput}
@@ -154,7 +157,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                     className="btn btn-danger-solid btn-sm"
                   >
                     <Icon name="undo" className="w-3.5 h-3.5" />
-                    <span>{rollingBack ? '回滚中…' : '一键回滚至修改前备份'}</span>
+                    <span>{rollingBack ? t('config.diff.rollingBack') : t('config.diff.rollback')}</span>
                   </button>
                 </div>
               )}
@@ -165,7 +168,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
           {changeSummaries && changeSummaries.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[12px] font-medium text-[var(--mut)]">
-                变更配置项（{changeSummaries.length} 项）
+                {t('config.diff.changedItems', { count: changeSummaries.length })}
               </div>
               <div className="rounded-[12px] border hair bg-[var(--s1)] divide max-h-32 overflow-y-auto scroll">
                 {changeSummaries.map((c, idx) => (
@@ -179,7 +182,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                       }`}
                       style={{ height: 18, fontSize: 11, padding: '0 6px' }}
                     >
-                      {c.op === 'add' ? '新增' : c.op === 'delete' ? '删除' : '修改'}
+                      {c.op === 'add' ? t('config.diff.opAdd') : c.op === 'delete' ? t('config.diff.opDelete') : t('config.diff.opSet')}
                     </span>
                     <span className="mono font-medium">{c.path}</span>
                     {c.op === 'set' && (
@@ -204,14 +207,14 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                 className={viewMode === 'unified' ? 'on' : ''}
                 onClick={() => setViewMode('unified')}
               >
-                合并对比
+                {t('config.diff.unified')}
               </button>
               <button
                 type="button"
                 className={viewMode === 'split' ? 'on' : ''}
                 onClick={() => setViewMode('split')}
               >
-                并排对比
+                {t('config.diff.split')}
               </button>
             </div>
             <div className="flex items-center gap-2">
@@ -220,7 +223,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                 onClick={() => setExpandAll((p) => !p)}
                 className="btn btn-ghost btn-sm"
               >
-                {expandAll ? '仅看变更上下文' : `展开全部 (${diff.lines.length} 行)`}
+                {expandAll ? t('config.diff.contextOnly') : t('config.diff.expandAll', { count: diff.lines.length })}
               </button>
               <button
                 type="button"
@@ -228,7 +231,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                 className="btn btn-ghost btn-sm"
               >
                 <Icon name="terminal" className="w-3.5 h-3.5" />
-                <span>{showCmd ? '隐藏执行命令' : '查看执行命令'}</span>
+                <span>{showCmd ? t('config.diff.hideCmd') : t('config.diff.showCmd')}</span>
               </button>
             </div>
           </div>
@@ -237,7 +240,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
           {showCmd && (
             <div className="rounded-[12px] border hair bg-[var(--s1)] p-3 space-y-2 fade-in">
               <div className="text-[11.5px] font-medium text-[var(--mut)]">
-                原子写回命令（通过 SSH stdin 写入，敏感值不进入命令行历史）
+                {t('config.diff.writeCmd')}
               </div>
               <pre className="code p-2.5 m-0 text-[11.5px] whitespace-pre-wrap break-all selectable">
                 {writeCommandPreview}
@@ -245,7 +248,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
               {reloadCapability.supported && reloadCapability.restartCmd && (
                 <>
                   <div className="text-[11.5px] font-medium text-[var(--mut)] pt-1">
-                    联动重启命令（选择「保存并重启」时执行）
+                    {t('config.diff.restartCmd')}
                   </div>
                   <pre className="code p-2.5 m-0 text-[11.5px] whitespace-pre-wrap break-all selectable">
                     {reloadCapability.restartCmd}
@@ -278,7 +281,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                       <React.Fragment key={hi}>
                         {h.collapsedBefore > 0 && (
                           <div className="px-4 py-1 text-[11.5px] text-[#7c88a1] bg-white/[0.03] border-y border-white/[0.05]">
-                            ··· 已折叠 {h.collapsedBefore} 行未变更内容 ···
+                            {t('config.diff.collapsed', { count: h.collapsedBefore })}
                           </div>
                         )}
                         {h.lines.map((l, li) => (
@@ -342,7 +345,9 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
         {/* Footer Actions */}
         <div className="px-6 py-4 border-t hair flex flex-wrap items-center justify-between gap-2 bg-[var(--s1)] shrink-0">
           <span className="text-[12px] text-[var(--mut)]">
-            写入前会自动备份至 <span className="mono">/tmp/.sshpanel_cfg_*.bak</span>
+            {t('config.diff.backupNote').split('{path}')[0]}
+            <span className="mono">/tmp/.sshpanel_cfg_*.bak</span>
+            {t('config.diff.backupNote').split('{path}')[1]}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -351,7 +356,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
               onClick={onClose}
               className="btn btn-ghost"
             >
-              返回修改
+              {t('config.diff.backToEdit')}
             </button>
             {hasConflict ? (
               <button
@@ -360,7 +365,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                 onClick={() => onConfirm({ doRestart: reloadCapability.supported, force: true })}
                 className="btn btn-danger-solid"
               >
-                {busy ? '强制写入中…' : '忽略冲突并强制覆盖'}
+                {busy ? t('config.diff.forcing') : t('config.diff.forceOverwrite')}
               </button>
             ) : reloadCapability.supported ? (
               <>
@@ -370,7 +375,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                   onClick={() => onConfirm({ doRestart: false })}
                   className="btn btn-secondary"
                 >
-                  {saveOnlyLabel || '仅保存配置'}
+                  {saveOnlyLabel || t('config.diff.saveOnly')}
                 </button>
                 <button
                   type="button"
@@ -379,7 +384,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                   className="btn btn-primary"
                 >
                   <Icon name="refresh" className="w-3.5 h-3.5" />
-                  <span>{busy ? '应用中…' : saveAndRestartLabel || '保存并重启服务'}</span>
+                  <span>{busy ? t('config.diff.applying') : saveAndRestartLabel || t('config.diff.saveAndRestart')}</span>
                 </button>
               </>
             ) : (
@@ -390,7 +395,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
                 className="btn btn-primary"
               >
                 <Icon name="check" className="w-4 h-4" />
-                <span>{busy ? '保存中…' : saveOnlyLabel || '确认保存配置'}</span>
+                <span>{busy ? t('common.saving') : saveOnlyLabel || t('config.diff.confirmSave')}</span>
               </button>
             )}
           </div>

@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/store"
 )
 
@@ -28,10 +29,10 @@ const (
 )
 
 var (
-	ErrVaultUninitialized = errors.New("vault 尚未初始化，请先创建主密码")
-	ErrVaultLocked        = errors.New("vault 已锁定，请先输入主密码解锁")
-	ErrWrongPassword      = errors.New("主密码错误")
-	ErrAlreadyInitialized = errors.New("vault 已经初始化")
+	ErrVaultUninitialized = apperr.New("vault.uninitialized", "vault is not initialized; create a master password first")
+	ErrVaultLocked        = apperr.New("vault.locked", "vault is locked; enter the master password to unlock")
+	ErrWrongPassword      = apperr.New("vault.wrong_password", "wrong master password")
+	ErrAlreadyInitialized = apperr.New("vault.already_initialized", "vault is already initialized")
 )
 
 type Argon2Params struct {
@@ -326,7 +327,7 @@ func (v *Vault) RequireUnlocked() error {
 
 func (v *Vault) Init(masterPassword []byte) error {
 	if len(masterPassword) < 4 {
-		return errors.New("主密码长度至少为 4 位")
+		return apperr.New("vault.password_too_short", "the master password must be at least 4 characters")
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -359,7 +360,7 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	}
 	if now := time.Now(); !v.unlockBlockedUntil.IsZero() && now.Before(v.unlockBlockedUntil) {
 		waitSec := int(v.unlockBlockedUntil.Sub(now).Seconds()) + 1
-		return fmt.Errorf("密码连续错误次数过多，请 %d 秒后重试", waitSec)
+		return apperr.New("vault.too_many_attempts", "too many wrong passwords; try again in {seconds} seconds", "seconds", waitSec)
 	}
 	raw, err := os.ReadFile(v.path)
 	if err != nil {
@@ -454,7 +455,7 @@ func (v *Vault) Lock(reason string) {
 
 func (v *Vault) ChangeMasterPassword(oldPwd, newPwd []byte) error {
 	if len(newPwd) < 4 {
-		return errors.New("新主密码长度至少为 4 位")
+		return apperr.New("vault.new_password_too_short", "the new master password must be at least 4 characters")
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -510,7 +511,7 @@ func (v *Vault) GetHostSecretCopy(hostID string) (*HostSecret, error) {
 	}
 	sec, ok := v.secrets.HostCreds[hostID]
 	if !ok {
-		return nil, fmt.Errorf("未找到主机 %s 的加密凭证", hostID)
+		return nil, apperr.New("vault.host_secret_missing", "no encrypted credentials found for host {id}", "id", hostID)
 	}
 	return sec.Clone(), nil
 }
@@ -561,7 +562,7 @@ func (v *Vault) GetGitSecretCopy(credID string) (*GitSecret, error) {
 	}
 	sec, ok := v.secrets.GitCreds[credID]
 	if !ok {
-		return nil, fmt.Errorf("未找到 Git 凭据 %s", credID)
+		return nil, apperr.New("vault.git_secret_missing", "Git credential {id} not found", "id", credID)
 	}
 	return sec.Clone(), nil
 }
@@ -651,7 +652,7 @@ func (v *Vault) GetRelaySecretCopy(relayID string) (*RelaySecret, error) {
 	}
 	sec, ok := v.secrets.RelayCreds[relayID]
 	if !ok {
-		return nil, fmt.Errorf("未找到中转服务器 %s 的访问令牌", relayID)
+		return nil, apperr.New("vault.relay_secret_missing", "no access token found for relay server {id}", "id", relayID)
 	}
 	return sec.Clone(), nil
 }

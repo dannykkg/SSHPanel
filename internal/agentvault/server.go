@@ -20,6 +20,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/netdial"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
@@ -94,7 +96,22 @@ type pendingApproval struct {
 	req      ApprovalRequest
 	done     chan struct{}
 	approved bool
-	reason   string
+	reason   error
+}
+
+var errApprovalDenied = apperr.New("agentvault.approval_denied", "the user denied this AI access request")
+
+// approvalLogText 把授权失败原因转换为界面日志中显示的当前语言文案。
+func approvalLogText(err error) string {
+	var ae *apperr.Error
+	if errors.As(err, &ae) {
+		switch ae.Code {
+		case "agentvault.approval_denied", "agentvault.approval_revoked", "agentvault.approvals_reset",
+			"agentvault.approval_timeout", "agentvault.approval_canceled_locked":
+			return i18n.T("agentvault.log." + strings.TrimPrefix(ae.Code, "agentvault."))
+		}
+	}
+	return err.Error()
 }
 
 type sessionEntry struct {
@@ -237,10 +254,10 @@ func (s *Server) GetPendingApprovals() []ApprovalRequest {
 }
 
 func (s *Server) ResolveApproval(id string, approved bool) bool {
-	return s.resolveApprovalInternal(id, approved, "")
+	return s.resolveApprovalInternal(id, approved, nil)
 }
 
-func (s *Server) resolveApprovalInternal(id string, approved bool, reason string) bool {
+func (s *Server) resolveApprovalInternal(id string, approved bool, reason error) bool {
 	s.mu.Lock()
 	p, ok := s.pendingByID[id]
 	if !ok {
@@ -253,8 +270,8 @@ func (s *Server) resolveApprovalInternal(id string, approved bool, reason string
 	}
 	p.approved = approved
 	if !approved {
-		if reason == "" {
-			reason = "用户拒绝了本次 AI 授权请求"
+		if reason == nil {
+			reason = errApprovalDenied
 		}
 		p.reason = reason
 	} else {
@@ -287,7 +304,7 @@ func (s *Server) RevokeHostApproval(hostID string) {
 		delete(s.pendingByHost, hostID)
 		delete(s.pendingByID, p.req.ID)
 		p.approved = false
-		p.reason = "已撤销该主机的 AI 授权"
+		p.reason = apperr.New("agentvault.approval_revoked", "AI access to this host was revoked")
 		close(p.done)
 		cancelledID = p.req.ID
 	}
@@ -305,8 +322,9 @@ func (s *Server) RevokeHostApproval(hostID string) {
 }
 
 func (s *Server) RevokeAllApprovals(reason string) {
-	if reason == "" {
-		reason = "AI 授权已重置"
+	reasonErr := error(apperr.New("agentvault.approvals_reset", "AI approvals were reset"))
+	if reason != "" {
+		reasonErr = errors.New(reason)
 	}
 	s.mu.Lock()
 	hadApproved := len(s.approvedHosts) > 0
@@ -318,7 +336,7 @@ func (s *Server) RevokeAllApprovals(reason string) {
 		delete(s.pendingByID, id)
 		delete(s.pendingByHost, p.req.HostID)
 		p.approved = false
-		p.reason = reason
+		p.reason = reasonErr
 		close(p.done)
 		cancelledIDs = append(cancelledIDs, id)
 	}
@@ -377,7 +395,7 @@ func (s *Server) ensureHostApproved(meta store.HostMeta, cmdLog string) error {
 		req := p.req
 		go reqCb(req)
 		time.AfterFunc(timeout, func() {
-			s.resolveApprovalInternal(req.ID, false, "等待 SSHPanel 弹窗授权超时")
+			s.resolveApprovalInternal(req.ID, false, apperr.New("agentvault.approval_timeout", "timed out waiting for approval in SSHPanel"))
 		})
 	}
 
@@ -386,10 +404,10 @@ func (s *Server) ensureHostApproved(meta store.HostMeta, cmdLog string) error {
 
 	<-p.done
 	if !p.approved {
-		if p.reason != "" {
-			return errors.New(p.reason)
+		if p.reason != nil {
+			return p.reason
 		}
-		return errors.New("用户拒绝了本次 AI 授权请求")
+		return errApprovalDenied
 	}
 	return nil
 }
@@ -493,7 +511,7 @@ func (s *Server) RevokeAllEphemeral() {
 		delete(s.pendingByID, id)
 		delete(s.pendingByHost, p.req.HostID)
 		p.approved = false
-		p.reason = "Vault 已锁定，授权请求已取消"
+		p.reason = apperr.New("agentvault.approval_canceled_locked", "Vault was locked; the approval request was canceled")
 		close(p.done)
 		cancelledIDs = append(cancelledIDs, id)
 	}
@@ -557,7 +575,7 @@ func (s *Server) handleListAllowed() RPCResponse {
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	if !s.store.GetSettings().AgentGlobalEnabled {
-		return RPCResponse{OK: false, Error: "SSHPanel 未开启 AI 鉴权总开关"}
+		return RPCResponse{OK: false, Error: "AI access master switch is off in SSHPanel"}
 	}
 	var allowed []AllowedHost
 	for _, h := range s.store.ListHosts() {
@@ -584,44 +602,44 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 		cmdLog = "sp ssh " + req.Alias
 	}
 	if err := s.vault.RequireUnlocked(); err != nil {
-		s.recordLog(cmdLog, req.Alias, "Vault 已锁定", false)
+		s.recordLog(cmdLog, req.Alias, i18n.T("agentvault.log.vault_locked"), false)
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	if !s.store.GetSettings().AgentGlobalEnabled {
-		s.recordLog(cmdLog, req.Alias, "AI 鉴权总开关已关闭", false)
-		return RPCResponse{OK: false, Error: "SSHPanel 的 AI 鉴权总开关已关闭"}
+		s.recordLog(cmdLog, req.Alias, i18n.T("agentvault.log.master_switch_off"), false)
+		return RPCResponse{OK: false, Error: "AI access master switch is off in SSHPanel"}
 	}
 	meta, ok := s.store.GetHostByAlias(req.Alias)
 	if !ok {
-		s.recordLog(cmdLog, req.Alias, "未知主机别名", false)
-		return RPCResponse{OK: false, Error: fmt.Sprintf("未找到主机别名 %q", req.Alias)}
+		s.recordLog(cmdLog, req.Alias, i18n.T("agentvault.log.unknown_alias"), false)
+		return RPCResponse{OK: false, Error: fmt.Sprintf("host alias %q not found", req.Alias)}
 	}
 	if meta.IsLocal || !meta.AllowAgent {
-		s.recordLog(cmdLog, meta.Alias, "该主机未授权 AI 调用", false)
-		return RPCResponse{OK: false, Error: fmt.Sprintf("主机 %q 未开启「允许 AI 调用」", meta.Alias)}
+		s.recordLog(cmdLog, meta.Alias, i18n.T("agentvault.log.host_not_allowed"), false)
+		return RPCResponse{OK: false, Error: fmt.Sprintf("host %q does not have \"Allow AI access\" enabled", meta.Alias)}
 	}
 	if strings.TrimSpace(meta.HostKeyPub) == "" {
-		s.recordLog(cmdLog, meta.Alias, "尚未确认主机指纹", false)
-		return RPCResponse{OK: false, Error: fmt.Sprintf("主机 %q 尚未在 SSHPanel 中完成首次连接指纹确认，请先在面板中连接一次", meta.Alias)}
+		s.recordLog(cmdLog, meta.Alias, i18n.T("agentvault.log.host_key_pending"), false)
+		return RPCResponse{OK: false, Error: fmt.Sprintf("host %q has not had its fingerprint confirmed in SSHPanel yet; connect to it once in the panel first", meta.Alias)}
 	}
 
 	if err := s.ensureHostApproved(meta, cmdLog); err != nil {
-		s.recordLog(cmdLog, meta.Alias, err.Error(), false)
+		s.recordLog(cmdLog, meta.Alias, approvalLogText(err), false)
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	// Re-check Vault & policy after waiting for interactive confirmation
 	if err := s.vault.RequireUnlocked(); err != nil {
-		s.recordLog(cmdLog, meta.Alias, "Vault 已锁定", false)
+		s.recordLog(cmdLog, meta.Alias, i18n.T("agentvault.log.vault_locked"), false)
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	if !s.store.GetSettings().AgentGlobalEnabled {
-		s.recordLog(cmdLog, meta.Alias, "AI 鉴权总开关已关闭", false)
-		return RPCResponse{OK: false, Error: "SSHPanel 的 AI 鉴权总开关已关闭"}
+		s.recordLog(cmdLog, meta.Alias, i18n.T("agentvault.log.master_switch_off"), false)
+		return RPCResponse{OK: false, Error: "AI access master switch is off in SSHPanel"}
 	}
 
 	sec, err := s.vault.GetHostSecretCopy(meta.ID)
 	if err != nil {
-		s.recordLog(cmdLog, meta.Alias, "缺少加密凭证", false)
+		s.recordLog(cmdLog, meta.Alias, i18n.T("agentvault.log.secret_missing"), false)
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	defer sec.Zero()
@@ -654,16 +672,16 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 	mech := ""
 	if meta.AuthType == "password" {
 		if len(sec.Password) == 0 {
-			return RPCResponse{OK: false, Error: "该主机未保存登录密码"}
+			return RPCResponse{OK: false, Error: "this host has no saved login password"}
 		}
 		// Never export plaintext password, IP, port, or username for password hosts;
 		// execution & file transfer run inside SSHPanel's own sshpool process.
 		resp.ExecMode = "builtin"
-		mech = "内置通道直连（密码不出进程）"
+		mech = i18n.T("agentvault.mech.builtin")
 	} else {
 		agSock, err := s.spawnEphemeralAgent(sec.PrivateKeyPEM, sec.Passphrase, meta.Alias)
 		if err != nil {
-			s.recordLog(cmdLog, meta.Alias, "私钥解析失败", false)
+			s.recordLog(cmdLog, meta.Alias, i18n.T("agentvault.log.key_parse_failed"), false)
 			return RPCResponse{OK: false, Error: err.Error()}
 		}
 		resp.ExecMode = "native"
@@ -671,15 +689,15 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 		resp.Port = meta.Port
 		resp.Username = meta.Username
 		resp.AgentSock = agSock
-		mech = "单次密钥代签"
+		mech = i18n.T("agentvault.mech.agent_sign")
 	}
 
 	if meta.ConnMode == "relay" {
-		mech += " · Relay 中转"
+		mech += i18n.T("agentvault.mech.via_relay")
 	} else if meta.ConnMode == "jump" {
-		mech += " · 跳板机中转"
+		mech += i18n.T("agentvault.mech.via_jump")
 	} else if meta.BypassTun {
-		mech += " · 绕过 TUN"
+		mech += i18n.T("agentvault.mech.bypass_tun")
 	}
 	s.recordLog(cmdLog, meta.Alias, mech, true)
 	return resp
@@ -808,7 +826,7 @@ func (s *Server) handleExec(conn net.Conn, reader *bufio.Reader, req RPCRequest)
 	s.mu.Unlock()
 
 	if !ok || time.Now().After(entry.expiresAt) {
-		writeResp(conn, RPCResponse{OK: false, Error: "session ticket 无效或已过期"})
+		writeResp(conn, RPCResponse{OK: false, Error: "session ticket is invalid or expired"})
 		return
 	}
 	if err := s.vault.RequireUnlocked(); err != nil {
@@ -816,7 +834,7 @@ func (s *Server) handleExec(conn net.Conn, reader *bufio.Reader, req RPCRequest)
 		return
 	}
 	if pool == nil {
-		writeResp(conn, RPCResponse{OK: false, Error: "SSH 连接池未初始化"})
+		writeResp(conn, RPCResponse{OK: false, Error: "SSH connection pool is not initialized"})
 		return
 	}
 
@@ -846,7 +864,7 @@ func (s *Server) handleExec(conn net.Conn, reader *bufio.Reader, req RPCRequest)
 			ssh.TTY_OP_OSPEED: 14400,
 		}
 		if err := sess.RequestPty("xterm-256color", rows, cols, modes); err != nil {
-			writeResp(conn, RPCResponse{OK: false, Error: fmt.Sprintf("分配 PTY 失败: %v", err)})
+			writeResp(conn, RPCResponse{OK: false, Error: fmt.Sprintf("failed to allocate PTY: %v", err)})
 			return
 		}
 	}
@@ -956,7 +974,7 @@ func (s *Server) handleKnownHosts(ticket string) RPCResponse {
 	entry, ok := s.sessions[ticket]
 	s.mu.Unlock()
 	if !ok || time.Now().After(entry.expiresAt) {
-		return RPCResponse{OK: false, Error: "session ticket 无效或已过期"}
+		return RPCResponse{OK: false, Error: "session ticket is invalid or expired"}
 	}
 	hostToken := entry.host
 	if entry.port != 22 {
@@ -974,7 +992,7 @@ func (s *Server) handleDial(conn net.Conn, reader *bufio.Reader, ticket string) 
 	dial := s.dialFunc
 	s.mu.Unlock()
 	if !ok || time.Now().After(entry.expiresAt) {
-		writeResp(conn, RPCResponse{OK: false, Error: "dial ticket 无效或已过期"})
+		writeResp(conn, RPCResponse{OK: false, Error: "dial ticket is invalid or expired"})
 		return
 	}
 
@@ -1035,7 +1053,7 @@ func (s *Server) handleSFTPPipe(conn net.Conn, reader *bufio.Reader, req RPCRequ
 	s.mu.Unlock()
 
 	if !ok || time.Now().After(entry.expiresAt) {
-		writeResp(conn, RPCResponse{OK: false, Error: "session ticket 无效或已过期"})
+		writeResp(conn, RPCResponse{OK: false, Error: "session ticket is invalid or expired"})
 		return
 	}
 	if err := s.vault.RequireUnlocked(); err != nil {
@@ -1043,7 +1061,7 @@ func (s *Server) handleSFTPPipe(conn net.Conn, reader *bufio.Reader, req RPCRequ
 		return
 	}
 	if pool == nil {
-		writeResp(conn, RPCResponse{OK: false, Error: "SSH 连接池未初始化"})
+		writeResp(conn, RPCResponse{OK: false, Error: "SSH connection pool is not initialized"})
 		return
 	}
 
@@ -1070,7 +1088,7 @@ func (s *Server) handleSFTPPipe(conn net.Conn, reader *bufio.Reader, req RPCRequ
 		return
 	}
 	if err := sess.RequestSubsystem("sftp"); err != nil {
-		writeResp(conn, RPCResponse{OK: false, Error: fmt.Sprintf("启动远端 SFTP 子系统失败: %v", err)})
+		writeResp(conn, RPCResponse{OK: false, Error: fmt.Sprintf("failed to start remote SFTP subsystem: %v", err)})
 		return
 	}
 
@@ -1155,7 +1173,7 @@ func InstallSpSymlink() (string, error) {
 		}
 	}
 	if spSrc == "" {
-		return "", errors.New("未找到已编译的 sp 二进制文件（请先构建 bin/sp）")
+		return "", apperr.New("agentvault.sp_binary_missing", "compiled sp binary not found (build bin/sp first)")
 	}
 
 	targets := []string{"/usr/local/bin/sp"}
@@ -1173,7 +1191,7 @@ func InstallSpSymlink() (string, error) {
 			lastErr = err
 		}
 	}
-	return "", fmt.Errorf("创建软链失败: %w", lastErr)
+	return "", apperr.Wrap(lastErr, "agentvault.symlink_failed", "failed to create symlink")
 }
 
 func randomToken() string {

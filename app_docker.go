@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"time"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/services"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
@@ -72,7 +72,7 @@ func (a *App) ListDockerImages(hostID string) ([]services.DockerImage, error) {
 func (a *App) StartDockerPullStream(hostID, imageRef string) (string, error) {
 	ref := strings.TrimSpace(imageRef)
 	if ref == "" {
-		return "", errors.New("镜像名称不能为空")
+		return "", apperr.New("app.image_name_required", "image name cannot be empty")
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()

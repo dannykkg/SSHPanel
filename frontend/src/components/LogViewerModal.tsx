@@ -4,6 +4,8 @@ import type { FileLogChunk } from '../types';
 import { parseLogContent, type LogLevel, type ParsedLogEntry } from '../utils/logParser';
 import { Icon } from './Icons';
 import { JsonTreeView } from './JsonTreeView';
+import { useI18n } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 const DEFAULT_LOG_LINES = 120;
 const MAX_LOG_LINES = 1000;
@@ -37,6 +39,7 @@ export const LogViewerModal: React.FC<Props> = ({
   onFetchRange,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [content, setContent] = useState(initialContent);
   const [streamActive, setStreamActive] = useState(Boolean(streamId));
   const [autoScroll, setAutoScroll] = useState(true);
@@ -61,7 +64,8 @@ export const LogViewerModal: React.FC<Props> = ({
     const handleDone = (errMsg?: string) => {
       setStreamActive(false);
       if (errMsg) {
-        setContent((prev) => (prev ? prev + '\n[流结束] ' + errMsg : '[流结束] ' + errMsg));
+        const line = t('logs.stream.ended', { err: errMsg });
+        setContent((prev) => (prev ? prev + '\n' + line : line));
       }
     };
     let attached = false;
@@ -153,7 +157,7 @@ export const LogViewerModal: React.FC<Props> = ({
       n = DEFAULT_LOG_LINES;
     } else if (n > MAX_LOG_LINES) {
       n = MAX_LOG_LINES;
-      onToast?.(`单次最多加载 ${MAX_LOG_LINES} 行，已自动限制为 ${MAX_LOG_LINES} 行`);
+      onToast?.(t('logs.toast.maxLinesClamped', { max: MAX_LOG_LINES }));
     }
     setLineInput(String(n));
     setActiveTailLines(n);
@@ -169,7 +173,7 @@ export const LogViewerModal: React.FC<Props> = ({
         setViewMode('structured');
       }
     } catch (err: any) {
-      onToast?.(`加载日志失败：${err?.message || err}`);
+      onToast?.(t('logs.toast.loadFailed', { err: errorText(err) }));
     } finally {
       setLoading(false);
     }
@@ -180,12 +184,12 @@ export const LogViewerModal: React.FC<Props> = ({
     const s = Math.max(1, rawStart !== undefined ? rawStart : Number.parseInt(startInput, 10) || 1);
     let e = rawEnd !== undefined ? rawEnd : Number.parseInt(endInput, 10) || s + DEFAULT_LOG_LINES - 1;
     if (e < s) {
-      onToast?.('结束行号不能小于起始行号');
+      onToast?.(t('logs.toast.endBeforeStart'));
       return;
     }
     if (e - s + 1 > MAX_LOG_LINES) {
       e = s + MAX_LOG_LINES - 1;
-      onToast?.(`单次最多加载 ${MAX_LOG_LINES} 行，已自动调整为第 ${s} ~ ${e} 行`);
+      onToast?.(t('logs.toast.rangeClamped', { max: MAX_LOG_LINES, start: s, end: e }));
     }
     setStartInput(String(s));
     setEndInput(String(e));
@@ -205,7 +209,7 @@ export const LogViewerModal: React.FC<Props> = ({
         setViewMode('structured');
       }
     } catch (err: any) {
-      onToast?.(`按区间读取失败：${err?.message || err}`);
+      onToast?.(t('logs.toast.rangeFailed', { err: errorText(err) }));
     } finally {
       setLoading(false);
     }
@@ -222,7 +226,7 @@ export const LogViewerModal: React.FC<Props> = ({
     } else {
       const nextS = curE + 1;
       if (rangeMeta?.total && nextS > rangeMeta.total) {
-        onToast?.(`已到达文件末尾（共 ${rangeMeta.total} 行）`);
+        onToast?.(t('logs.toast.endOfFile', { total: rangeMeta.total }));
         return;
       }
       const nextE = rangeMeta?.total
@@ -232,7 +236,7 @@ export const LogViewerModal: React.FC<Props> = ({
     }
   };
 
-  const copyText = (text: string, hint = '已复制') => {
+  const copyText = (text: string, hint = t('common.copied')) => {
     navigator.clipboard?.writeText(text).then(() => onToast?.(hint)).catch(() => {});
   };
 
@@ -309,7 +313,7 @@ export const LogViewerModal: React.FC<Props> = ({
                 ))}
                 {e.extraPairs.length > 6 && (
                   <span className="text-[11px] text-[#6d778c]">
-                    +{e.extraPairs.length - 6} 字段
+                    {t('logs.entry.moreFields', { count: e.extraPairs.length - 6 })}
                   </span>
                 )}
               </div>
@@ -319,17 +323,17 @@ export const LogViewerModal: React.FC<Props> = ({
             type="button"
             onClick={(ev) => {
               ev.stopPropagation();
-              copyText(JSON.stringify(e.jsonObj, null, 2), '已复制该条 JSON');
+              copyText(JSON.stringify(e.jsonObj, null, 2), t('logs.entry.copiedJson'));
             }}
             className="btn btn-ghost btn-sm btn-icon shrink-0"
-            title="复制格式化 JSON"
+            title={t('logs.entry.copyJsonTip')}
           >
             <Icon name="copy" className="w-3 h-3" />
           </button>
         </div>
         {isExp && e.jsonObj && (
           <div className="px-12 pb-3 pt-1 bg-black/25 text-[12px] mono selectable">
-            <JsonTreeView value={e.jsonObj} depth={0} onCopy={(t) => copyText(t, '已复制字段值')} />
+            <JsonTreeView value={e.jsonObj} depth={0} onCopy={(v) => copyText(v, t('logs.entry.copiedField'))} />
           </div>
         )}
       </div>
@@ -352,13 +356,13 @@ export const LogViewerModal: React.FC<Props> = ({
               <span className="pill num">
                 {streamId
                   ? streamActive
-                    ? `实时追踪中 · ${parsed.totalCount} 行`
-                    : `流已结束 · ${parsed.totalCount} 行`
+                    ? t('logs.header.streaming', { count: parsed.totalCount })
+                    : t('logs.header.streamEnded', { count: parsed.totalCount })
                   : rangeMode === 'range' && rangeMeta
-                  ? `第 ${rangeMeta.start} ~ ${rangeMeta.end} 行${
-                      rangeMeta.total > 0 ? ` / 共 ${rangeMeta.total} 行` : ''
+                  ? `${t('logs.header.range', { start: rangeMeta.start, end: rangeMeta.end })}${
+                      rangeMeta.total > 0 ? t('logs.header.rangeTotal', { total: rangeMeta.total }) : ''
                     }`
-                  : `最新 ${activeTailLines} 行（已载 ${parsed.totalCount} 行）`}
+                  : t('logs.header.tail', { n: activeTailLines, count: parsed.totalCount })}
               </span>
               {streamId && (
                 <div className="flex items-center gap-1.5">
@@ -367,14 +371,14 @@ export const LogViewerModal: React.FC<Props> = ({
                     className={`chipbtn ${autoScroll ? 'on' : ''}`}
                     onClick={() => setAutoScroll((p) => !p)}
                   >
-                    {autoScroll ? '自动滚动: 开' : '自动滚动: 暂停'}
+                    {autoScroll ? t('logs.header.autoScrollOn') : t('logs.header.autoScrollPaused')}
                   </button>
                   <button
                     type="button"
                     className="chipbtn"
                     onClick={() => setContent('')}
                   >
-                    清屏
+                    {t('logs.header.clear')}
                   </button>
                   {streamActive && (
                     <button
@@ -385,7 +389,7 @@ export const LogViewerModal: React.FC<Props> = ({
                         setStreamActive(false);
                       }}
                     >
-                      停止追踪
+                      {t('logs.header.stopFollow')}
                     </button>
                   )}
                 </div>
@@ -393,7 +397,7 @@ export const LogViewerModal: React.FC<Props> = ({
               {parsed.hasJson && (
                 <span className="pill pill-acc num">
                   <Icon name="sparkles" className="w-3 h-3" />
-                  已解析 {parsed.jsonCount} 条 JSON
+                  {t('logs.header.jsonParsed', { count: parsed.jsonCount })}
                 </span>
               )}
             </div>
@@ -418,14 +422,14 @@ export const LogViewerModal: React.FC<Props> = ({
                       fetchTail(activeTailLines);
                     }}
                   >
-                    最新 N 行
+                    {t('logs.range.tailMode')}
                   </button>
                   <button
                     type="button"
                     className={rangeMode === 'range' ? 'on' : ''}
                     onClick={() => setRangeMode('range')}
                   >
-                    行号区间
+                    {t('logs.range.rangeMode')}
                   </button>
                 </div>
               )}
@@ -438,7 +442,7 @@ export const LogViewerModal: React.FC<Props> = ({
                   }}
                   className="flex flex-wrap items-center gap-1.5"
                 >
-                  <span className="text-[12px] text-[var(--mut)]">最新</span>
+                  <span className="text-[12px] text-[var(--mut)]">{t('logs.range.tailPrefix')}</span>
                   <input
                     type="number"
                     min={1}
@@ -448,7 +452,7 @@ export const LogViewerModal: React.FC<Props> = ({
                     value={lineInput}
                     onChange={(e) => setLineInput(e.target.value)}
                   />
-                  <span className="text-[12px] text-[var(--mut)]">行（上限 {MAX_LOG_LINES}）</span>
+                  <span className="text-[12px] text-[var(--mut)]">{t('logs.range.tailSuffix', { max: MAX_LOG_LINES })}</span>
                   <div className="hidden sm:flex items-center gap-1 ml-1">
                     {PRESET_LINES.map((n) => (
                       <button
@@ -465,7 +469,7 @@ export const LogViewerModal: React.FC<Props> = ({
                   </div>
                   <button type="submit" disabled={loading} className="btn btn-secondary btn-sm ml-1">
                     <Icon name="refresh" className="w-3.5 h-3.5" />
-                    <span>{loading ? '加载中…' : '刷新'}</span>
+                    <span>{loading ? t('common.loading') : t('common.refresh')}</span>
                   </button>
                 </form>
               ) : (
@@ -477,7 +481,7 @@ export const LogViewerModal: React.FC<Props> = ({
                     }}
                     className="flex flex-wrap items-center gap-1.5"
                   >
-                    <span className="text-[12px] text-[var(--mut)]">第</span>
+                    <span className="text-[12px] text-[var(--mut)]">{t('logs.range.rangePrefix')}</span>
                     <input
                       type="number"
                       min={1}
@@ -485,7 +489,7 @@ export const LogViewerModal: React.FC<Props> = ({
                       style={{ height: 28, width: 84, padding: '0 8px', fontSize: 12 }}
                       value={startInput}
                       onChange={(e) => setStartInput(e.target.value)}
-                      placeholder="起始行"
+                      placeholder={t('logs.range.startPlaceholder')}
                     />
                     <span className="text-[12px] text-[var(--mut)]">~</span>
                     <input
@@ -495,13 +499,13 @@ export const LogViewerModal: React.FC<Props> = ({
                       style={{ height: 28, width: 84, padding: '0 8px', fontSize: 12 }}
                       value={endInput}
                       onChange={(e) => setEndInput(e.target.value)}
-                      placeholder="结束行"
+                      placeholder={t('logs.range.endPlaceholder')}
                     />
                     <span className="text-[12px] text-[var(--mut)]">
-                      行（单次 ≤ {MAX_LOG_LINES}）
+                      {t('logs.range.rangeSuffix', { max: MAX_LOG_LINES })}
                     </span>
                     <button type="submit" disabled={loading} className="btn btn-primary btn-sm ml-1">
-                      {loading ? '加载中…' : '读取区间'}
+                      {loading ? t('common.loading') : t('logs.range.load')}
                     </button>
                     <button
                       type="button"
@@ -509,7 +513,7 @@ export const LogViewerModal: React.FC<Props> = ({
                       onClick={() => shiftRange(-1)}
                       className="btn btn-secondary btn-sm"
                     >
-                      上一页
+                      {t('logs.range.prev')}
                     </button>
                     <button
                       type="button"
@@ -517,7 +521,7 @@ export const LogViewerModal: React.FC<Props> = ({
                       onClick={() => shiftRange(1)}
                       className="btn btn-secondary btn-sm"
                     >
-                      下一页
+                      {t('logs.range.next')}
                     </button>
                   </form>
                 )
@@ -525,9 +529,9 @@ export const LogViewerModal: React.FC<Props> = ({
 
               <button
                 type="button"
-                onClick={() => copyText(content, '已复制当前显示日志')}
+                onClick={() => copyText(content, t('logs.toast.copiedShown'))}
                 className="btn btn-ghost btn-sm btn-icon ml-auto"
-                title="复制当前内容"
+                title={t('logs.view.copyShownTip')}
               >
                 <Icon name="copy" className="w-3.5 h-3.5" />
               </button>
@@ -543,7 +547,7 @@ export const LogViewerModal: React.FC<Props> = ({
                 onClick={() => setViewMode('structured')}
               >
                 <Icon name="list" className="w-3.5 h-3.5" />
-                结构化{parsed.hasJson ? ` (${parsed.jsonCount})` : ''}
+                {t('logs.view.structured')}{parsed.hasJson ? ` (${parsed.jsonCount})` : ''}
               </button>
               <button
                 type="button"
@@ -551,7 +555,7 @@ export const LogViewerModal: React.FC<Props> = ({
                 onClick={() => setViewMode('raw')}
               >
                 <Icon name="code" className="w-3.5 h-3.5" />
-                原始文本
+                {t('logs.view.raw')}
               </button>
             </div>
 
@@ -559,7 +563,7 @@ export const LogViewerModal: React.FC<Props> = ({
               <div className="seg">
                 {(
                   [
-                    ['all', '全部', parsed.totalCount],
+                    ['all', t('logs.level.all'), parsed.totalCount],
                     ['error', 'Error', counts.error],
                     ['warn', 'Warn', counts.warn],
                     ['info', 'Info', counts.info],
@@ -588,16 +592,16 @@ export const LogViewerModal: React.FC<Props> = ({
                 style={{ paddingLeft: 30, height: 30, fontSize: 12.5 }}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="在当前范围内搜索日志或 JSON 字段…"
+                placeholder={t('logs.view.searchPlaceholder')}
               />
             </div>
 
             {!onRefresh && !onFetchRange && (
               <button
                 type="button"
-                onClick={() => copyText(content, '已复制全部内容')}
+                onClick={() => copyText(content, t('logs.toast.copiedAll'))}
                 className="btn btn-ghost btn-sm btn-icon"
-                title="复制全部"
+                title={t('logs.view.copyAllTip')}
               >
                 <Icon name="copy" className="w-3.5 h-3.5" />
               </button>
@@ -614,15 +618,15 @@ export const LogViewerModal: React.FC<Props> = ({
               }}
               className="code p-4 m-0 flex-1 overflow-auto whitespace-pre-wrap selectable"
             >
-              {content || (streamActive ? '等待日志流输出…' : '（暂无日志输出）')}
+              {content || (streamActive ? t('logs.body.waiting') : t('logs.body.noOutput'))}
             </pre>
           ) : filteredEntries.length === 0 ? (
             <div className="code p-10 text-center text-[13px] text-[#8a94a8] flex-1">
               {parsed.totalCount === 0
                 ? streamActive
-                  ? '等待日志流输出…'
-                  : '（暂无日志输出）'
-                : '没有匹配当前筛选条件的日志行'}
+                  ? t('logs.body.waiting')
+                  : t('logs.body.noOutput')
+                : t('logs.body.noMatch')}
             </div>
           ) : (
             <div

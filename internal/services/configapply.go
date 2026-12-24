@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -41,24 +43,23 @@ type ConfigApplyRequest struct {
 }
 
 type ConfigApplyResult struct {
-	OK             bool   `json:"ok"`
-	Conflict       bool   `json:"conflict,omitempty"`
-	Written        bool   `json:"written"`
-	NewHash        string `json:"newHash,omitempty"`
-	Restarted      bool   `json:"restarted"`
-	RestartAttempt bool   `json:"restartAttempt"`
-	BackupPath     string `json:"backupPath,omitempty"`
-	WriteCommand   string `json:"writeCommand"`
-	RestartCommand string `json:"restartCommand,omitempty"`
-	RestartOutput  string `json:"restartOutput,omitempty"`
-	Warning        string `json:"warning,omitempty"`
-	Error          string `json:"error,omitempty"`
+	OK             bool            `json:"ok"`
+	Conflict       bool            `json:"conflict,omitempty"`
+	Written        bool            `json:"written"`
+	NewHash        string          `json:"newHash,omitempty"`
+	Restarted      bool            `json:"restarted"`
+	RestartAttempt bool            `json:"restartAttempt"`
+	BackupPath     string          `json:"backupPath,omitempty"`
+	WriteCommand   string          `json:"writeCommand"`
+	RestartCommand string          `json:"restartCommand,omitempty"`
+	RestartOutput  string          `json:"restartOutput,omitempty"`
+	Warning        string          `json:"warning,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	ErrorInfo      *apperr.Payload `json:"errorInfo,omitempty"`
 }
 
-const (
-	noRestartCmdWarning    = "当前服务未配置重启命令，本次仅修改配置文件，无法确定是否已生效（除非服务支持热加载）。"
-	noLinkedServiceWarning = "该文件未关联支持重启的服务，本次仅修改配置文件，无法确定是否生效。"
-)
+func noRestartCmdWarning() string    { return i18n.T("services.config.warn_no_restart_cmd") }
+func noLinkedServiceWarning() string { return i18n.T("services.config.warn_no_linked") }
 
 // ResolveReloadCapability determines whether modifying filePath can trigger a service restart/reload.
 func ResolveReloadCapability(st *store.Store, hostID, filePath, itemID string) (ReloadCapability, *store.WorkbenchItem) {
@@ -87,7 +88,7 @@ func ResolveReloadCapability(st *store.Store, hostID, filePath, itemID string) (
 	if matched == nil {
 		return ReloadCapability{
 			Supported: false,
-			Warning:   noLinkedServiceWarning,
+			Warning:   noLinkedServiceWarning(),
 		}, nil
 	}
 
@@ -121,11 +122,11 @@ func ResolveReloadCapability(st *store.Store, hostID, filePath, itemID string) (
 			}
 		}
 		if !cap.Supported {
-			cap.Warning = noRestartCmdWarning
+			cap.Warning = noRestartCmdWarning()
 		}
 	default:
 		cap.Supported = false
-		cap.Warning = noRestartCmdWarning
+		cap.Warning = noRestartCmdWarning()
 	}
 
 	return cap, matched
@@ -138,12 +139,13 @@ func BuildAtomicWritePreview(remotePath string) string {
 	dir := path.Dir(remotePath)
 	tmp := path.Join(dir, ".sshpanel_tmp")
 	return fmt.Sprintf(
-		"cp -p %s %s && cat > %s && mv -f %s %s  # 新配置经 SSH stdin 安全写入",
+		"cp -p %s %s && cat > %s && mv -f %s %s  # %s",
 		sshpool.ShellQuote(remotePath),
 		sshpool.ShellQuote(bak),
 		sshpool.ShellQuote(tmp),
 		sshpool.ShellQuote(tmp),
 		sshpool.ShellQuote(remotePath),
+		i18n.T("services.config.write_preview_note"),
 	)
 }
 
@@ -244,7 +246,7 @@ func InspectConfigFile(ctx context.Context, st *store.Store, pool *sshpool.Pool,
 // via SSH stdin command with backup, and optionally restarts the bound service.
 func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.Pool, req ConfigApplyRequest) (ConfigApplyResult, error) {
 	if strings.TrimSpace(req.FilePath) == "" {
-		return ConfigApplyResult{}, errors.New("配置文件路径不能为空")
+		return ConfigApplyResult{}, apperr.New("services.config_path_required", "config file path is required")
 	}
 
 	cap, matched := ResolveReloadCapability(st, req.HostID, req.FilePath, req.ItemID)
@@ -257,11 +259,13 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 			return ConfigApplyResult{}, err
 		}
 		if err == nil && HashText(curRaw) != req.ExpectedHash {
+			cerr := apperr.New("services.config_conflict", "the remote config file was changed by another process or user; refresh to review it, or force the write")
 			return ConfigApplyResult{
 				OK:           false,
 				Conflict:     true,
 				WriteCommand: previewCmd,
-				Error:        "远端配置文件已被其他进程或用户修改，为避免覆盖请先刷新确认或选择强制写入。",
+				Error:        cerr.Error(),
+				ErrorInfo:    apperr.ToPayload(cerr),
 			}, nil
 		}
 	}
@@ -287,11 +291,13 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 		if errMsg == "" {
 			errMsg = err.Error()
 		}
+		werr := apperr.New("services.config_write_failed", "failed to write config: {detail}", "detail", errMsg)
 		return ConfigApplyResult{
 			OK:           false,
 			Written:      false,
 			WriteCommand: previewCmd,
-			Error:        "写入配置失败: " + errMsg,
+			Error:        werr.Error(),
+			ErrorInfo:    apperr.ToPayload(werr),
 		}, nil
 	}
 
@@ -310,7 +316,7 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 
 	if !req.DoRestart {
 		res.RestartCommand = cap.RestartCmd
-		res.Warning = "配置已保存，但尚未重启服务，新配置可能尚未生效。"
+		res.Warning = i18n.T("services.config.warn_not_restarted")
 		return res, nil
 	}
 
@@ -331,7 +337,7 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 			rErr = tErr
 		} else if !ok {
 			rOut = testOut
-			rErr = errors.New("nginx -t 语法校验失败")
+			rErr = apperr.New("services.nginx_test_failed", "nginx -t syntax check failed")
 		} else {
 			reloadOut, err := ReloadNginx(ctx, pool, req.HostID)
 			rOut = strings.TrimSpace(testOut + "\n" + reloadOut)
@@ -348,7 +354,8 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 		}
 		res.OK = false
 		res.Restarted = false
-		res.Error = fmt.Sprintf("配置已写入，但重启服务失败：%s（可点击回滚恢复原配置）", rErr.Error())
+		rsErr := apperr.Wrap(rErr, "services.config_restart_failed", "config written, but restarting the service failed (use rollback to restore the original config)")
+		res.Error, res.ErrorInfo = rsErr.Error(), apperr.ToPayload(rsErr)
 		return res, nil
 	}
 
@@ -366,7 +373,7 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 // RollbackConfigBackup restores a remote config file from its temporary backup path.
 func RollbackConfigBackup(ctx context.Context, pool *sshpool.Pool, hostID, remotePath, bakPath string) error {
 	if !strings.HasPrefix(bakPath, "/tmp/.sshpanel_cfg_") || strings.Contains(bakPath, "..") {
-		return errors.New("非法的备份文件路径")
+		return apperr.New("services.invalid_backup_path", "invalid backup file path")
 	}
 	cmd := buildRollbackCommand(remotePath, bakPath)
 	out, err := pool.Exec(ctx, hostID, "", cmd+" 2>&1")

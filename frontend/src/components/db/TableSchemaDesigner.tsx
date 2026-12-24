@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../../api/backend';
 import type { DDLColumnSpec, DDLIndexSpec, DDLTableSpec, TableSchema } from '../../types';
 import { Icon } from '../Icons';
+import { useI18n } from '../../i18n';
+import { errorText } from '../../i18n/errors';
 
 const MYSQL_TYPES = [
   'BIGINT UNSIGNED',
@@ -59,6 +61,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
   onExecuted,
   onToast,
 }) => {
+  const { t } = useI18n();
   const isAlter = Boolean(existing);
   const [tableName, setTableName] = useState(existing?.table || '');
   const [comment, setComment] = useState('');
@@ -83,7 +86,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
         primaryKey: true,
         autoIncrement: true,
         default: null,
-        comment: '主键ID',
+        comment: t('db.schema.defaultIdComment'),
       },
       {
         name: 'name',
@@ -101,7 +104,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
         primaryKey: false,
         autoIncrement: false,
         default: 'CURRENT_TIMESTAMP',
-        comment: '创建时间',
+        comment: t('db.schema.defaultCreatedComment'),
       },
     ];
   });
@@ -162,7 +165,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
     const timer = window.setTimeout(async () => {
       if (!tableName.trim()) {
         setPreviewSQL('');
-        setPreviewErr('请填写表名');
+        setPreviewErr(t('db.schema.nameRequired'));
         return;
       }
       try {
@@ -178,7 +181,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
       } catch (e: any) {
         if (active) {
           setPreviewSQL('');
-          setPreviewErr(String(e?.message || e));
+          setPreviewErr(errorText(e));
         }
       }
     }, 180);
@@ -231,10 +234,10 @@ export const TableSchemaDesigner: React.FC<Props> = ({
       } else {
         await api.pgExecSQL(connId, dbName, previewSQL, 100);
       }
-      onToast(isAlter ? `表 ${tableName} 结构修改成功` : `表 ${tableName} 创建成功`);
+      onToast(isAlter ? t('db.schema.altered', { table: tableName }) : t('db.schema.created', { table: tableName }));
       onExecuted(tableName.trim());
     } catch (e: any) {
-      onToast(`执行 DDL 失败：${e?.message || e}`);
+      onToast(t('db.schema.execFailed', { err: errorText(e) }));
     } finally {
       setRunning(false);
     }
@@ -253,10 +256,12 @@ export const TableSchemaDesigner: React.FC<Props> = ({
         <div className="px-6 py-4 border-b hair flex items-center justify-between gap-3 shrink-0">
           <div>
             <h3 className="text-[16px] font-semibold m-0">
-              {isAlter ? `修改表结构 · ${existing?.table}` : `新建数据表 · ${dbName}`}
+              {isAlter
+                ? t('db.schema.alterTitle', { table: existing?.table })
+                : t('db.schema.createTitle', { db: dbName })}
             </h3>
             <p className="text-[12px] text-[var(--mut)] m-0 mt-0.5">
-              可视化编辑字段与索引，下方实时生成可执行 SQL
+              {t('db.schema.subtitle')}
             </p>
           </div>
           <button type="button" onClick={onClose} className="btn btn-ghost btn-sm btn-icon">
@@ -267,22 +272,22 @@ export const TableSchemaDesigner: React.FC<Props> = ({
         <div className="flex-1 overflow-auto p-6 space-y-5 scroll">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-[12px] text-[var(--mut)] mb-1">表名</label>
+              <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.schema.tableName')}</label>
               <input
                 className="field mono"
                 value={tableName}
                 disabled={isAlter}
                 onChange={(e) => setTableName(e.target.value)}
-                placeholder="例如 users"
+                placeholder={t('db.schema.tableNamePh')}
               />
             </div>
             <div>
-              <label className="block text-[12px] text-[var(--mut)] mb-1">表备注（可选）</label>
+              <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.schema.tableComment')}</label>
               <input
                 className="field"
                 value={comment}
                 onChange={(e) => setComment(e.target.value)}
-                placeholder="用途说明"
+                placeholder={t('db.schema.tableCommentPh')}
               />
             </div>
           </div>
@@ -290,23 +295,23 @@ export const TableSchemaDesigner: React.FC<Props> = ({
           {/* Columns */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium">字段定义</span>
+              <span className="text-[13px] font-medium">{t('db.schema.columns')}</span>
               <button type="button" onClick={addCol} className="btn btn-sm">
                 <Icon name="plus" className="w-3.5 h-3.5" />
-                添加字段
+                {t('db.schema.addColumn')}
               </button>
             </div>
             <div className="panel overflow-x-auto">
               <table className="w-full text-[12px] border-collapse">
                 <thead>
                   <tr className="border-b hair text-[var(--mut)] text-left">
-                    <th className="py-2 px-2.5">字段名</th>
-                    <th className="py-2 px-2.5">类型</th>
-                    <th className="py-2 px-2 text-center">可空</th>
-                    {!isAlter && <th className="py-2 px-2 text-center">主键</th>}
-                    {!isAlter && <th className="py-2 px-2 text-center">自增</th>}
-                    <th className="py-2 px-2.5">默认值</th>
-                    <th className="py-2 px-2.5">备注</th>
+                    <th className="py-2 px-2.5">{t('db.schema.colName')}</th>
+                    <th className="py-2 px-2.5">{t('db.schema.colType')}</th>
+                    <th className="py-2 px-2 text-center">{t('db.schema.colNullable')}</th>
+                    {!isAlter && <th className="py-2 px-2 text-center">{t('db.schema.colPK')}</th>}
+                    {!isAlter && <th className="py-2 px-2 text-center">{t('db.schema.colAI')}</th>}
+                    <th className="py-2 px-2.5">{t('db.schema.colDefault')}</th>
+                    <th className="py-2 px-2.5">{t('db.schema.colComment')}</th>
                     <th className="py-2 px-2 w-10"></th>
                   </tr>
                 </thead>
@@ -393,7 +398,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
                           type="button"
                           onClick={() => removeOrDropCol(idx)}
                           className="btn btn-ghost btn-sm btn-icon text-[var(--err)]"
-                          title={c.drop ? '恢复保留' : '删除字段'}
+                          title={c.drop ? t('db.schema.restoreColumn') : t('db.schema.dropColumn')}
                         >
                           <Icon name={c.drop ? 'undo' : 'trash'} className="w-3.5 h-3.5" />
                         </button>
@@ -413,10 +418,10 @@ export const TableSchemaDesigner: React.FC<Props> = ({
           {/* Indexes */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium">索引</span>
+              <span className="text-[13px] font-medium">{t('db.schema.indexes')}</span>
               <button type="button" onClick={addIndex} className="btn btn-sm">
                 <Icon name="plus" className="w-3.5 h-3.5" />
-                添加索引
+                {t('db.schema.addIndex')}
               </button>
             </div>
             {indexes.length > 0 && (
@@ -436,7 +441,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
                       onChange={(e) =>
                         setIndexes((p) => p.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)))
                       }
-                      placeholder="索引名（留空自动生成）"
+                      placeholder={t('db.schema.indexNamePh')}
                     />
                     <input
                       className="field mono flex-1 min-w-[160px]"
@@ -468,7 +473,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
                           return next;
                         })
                       }
-                      placeholder="字段名，多列用逗号分隔"
+                      placeholder={t('db.schema.indexColsPh')}
                     />
                     <label className="flex items-center gap-1 text-[12px] text-[var(--mut)]">
                       <input
@@ -479,7 +484,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
                           setIndexes((p) => p.map((x, k) => (k === i ? { ...x, unique: e.target.checked } : x)))
                         }
                       />
-                      唯一
+                      {t('db.schema.unique')}
                     </label>
                     <button
                       type="button"
@@ -503,14 +508,14 @@ export const TableSchemaDesigner: React.FC<Props> = ({
 
           {/* Live DDL Preview */}
           <div className="space-y-1.5">
-            <div className="text-[12.5px] font-medium text-[var(--mut)]">实时 SQL 预览</div>
+            <div className="text-[12.5px] font-medium text-[var(--mut)]">{t('db.schema.preview')}</div>
             {previewErr ? (
               <div className="text-[12px] text-[var(--warn)] bg-[var(--warn)]/10 border border-[var(--warn)]/25 rounded-lg px-3 py-2">
                 {previewErr}
               </div>
             ) : (
               <pre className="code p-3.5 m-0 text-[12px] overflow-auto max-h-[180px] selectable">
-                {previewSQL || '-- 请编辑字段以生成 DDL'}
+                {previewSQL || t('db.schema.previewEmpty')}
               </pre>
             )}
           </div>
@@ -518,7 +523,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
 
         <div className="px-6 py-3.5 border-t hair flex items-center justify-end gap-2 shrink-0">
           <button type="button" className="btn btn-sm" onClick={onClose} disabled={running}>
-            取消
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -526,7 +531,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
             disabled={running || !previewSQL}
             onClick={executeDDL}
           >
-            {running ? '执行中…' : isAlter ? '执行结构修改' : '执行建表 SQL'}
+            {running ? t('db.schema.running') : isAlter ? t('db.schema.runAlter') : t('db.schema.runCreate')}
           </button>
         </div>
       </div>

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { api } from '../api/backend';
 import type { FileEntry } from '../types';
 import { Icon, Tile } from './Icons';
+import { useI18n } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 export interface RemoteFilePickerProps {
   hostId: string;
@@ -48,6 +50,7 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
   onClose,
   onSelect,
 }) => {
+  const { t } = useI18n();
   const startDir =
     initialPath && initialPath.startsWith('/')
       ? looksLikeFilePath(initialPath)
@@ -90,11 +93,11 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
           const rootList = await api.listDir(hostId, '/');
           setEntries(rootList || []);
           setCwd('/');
-          setError(`原路径 ${dir} 不存在，已定位到根目录`);
+          setError(t('hostDetail.picker.fellBackToRoot', { dir }));
           return;
         } catch {}
       }
-      setError(String(err?.message || err));
+      setError(errorText(err));
     } finally {
       setLoading(false);
     }
@@ -129,7 +132,7 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
   const canConfirm = mode === 'file' ? Boolean(selectedFile) : Boolean(confirmValue);
 
   const modalTitle =
-    title || (mode === 'dir' ? '选择远程目录' : mode === 'file' ? '选择远程文件' : '选择远程目录或文件');
+    title || (mode === 'dir' ? t('hostDetail.picker.titleDir') : mode === 'file' ? t('hostDetail.picker.titleFile') : t('hostDetail.picker.titleBoth'));
 
   return (
     <div className="fixed inset-0 z-[55] overlay flex items-center justify-center p-4">
@@ -142,7 +145,7 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
           <div className="min-w-0">
             <h3 className="text-[16px] font-semibold tracking-tight m-0">{modalTitle}</h3>
             {hostName && (
-              <p className="mt-0.5 text-[12px] text-[var(--mut)] m-0 truncate">主机：{hostName}</p>
+              <p className="mt-0.5 text-[12px] text-[var(--mut)] m-0 truncate">{t('hostDetail.picker.host', { name: hostName })}</p>
             )}
           </div>
           <button type="button" onClick={onClose} className="btn btn-ghost btn-sm btn-icon">
@@ -178,9 +181,9 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
                 load(parentDirOf(cwd));
               }}
               className="btn btn-secondary btn-sm shrink-0"
-              title="返回上一级"
+              title={t('hostDetail.picker.upTitle')}
             >
-              ↑ 上级
+              ↑ {t('hostDetail.picker.up')}
             </button>
 
             <div className="flex-1 flex items-center min-w-0 overflow-x-auto px-2 py-1 rounded-lg bg-[var(--card)] border hair text-[12.5px]">
@@ -223,7 +226,7 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
                 style={{ height: 28, paddingLeft: 28, fontSize: 12 }}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="筛选…"
+                placeholder={t('hostDetail.picker.filter')}
               />
             </div>
 
@@ -231,7 +234,7 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
               type="button"
               onClick={() => load(cwd)}
               className="btn btn-ghost btn-sm btn-icon shrink-0"
-              title="刷新"
+              title={t('common.refresh')}
             >
               <Icon name="refresh" className="w-3.5 h-3.5" />
             </button>
@@ -247,10 +250,10 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
         {/* Directory / File Listing (Internal Scroll) */}
         <div className="flex-1 min-h-0 overflow-y-auto scroll divide">
           {loading ? (
-            <div className="py-16 text-center text-[13px] text-[var(--mut)]">正在读取远程目录…</div>
+            <div className="py-16 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.picker.loading')}</div>
           ) : filtered.length === 0 ? (
             <div className="py-16 text-center text-[13px] text-[var(--mut)]">
-              {query ? `没有匹配「${query}」的项目` : '此目录为空'}
+              {query ? t('hostDetail.picker.noMatch', { query }) : t('hostDetail.picker.emptyDir')}
             </div>
           ) : (
             filtered.map((entry) => {
@@ -307,12 +310,12 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
                       onClick={() => onSelect(entry.path)}
                       className="btn btn-secondary btn-sm reveal shrink-0"
                     >
-                      选此目录
+                      {t('hostDetail.picker.pickThisDir')}
                     </button>
                   )}
 
                   {isSelected && (
-                    <span className="pill pill-acc shrink-0">已选中</span>
+                    <span className="pill pill-acc shrink-0">{t('hostDetail.picker.selected')}</span>
                   )}
                 </div>
               );
@@ -323,14 +326,14 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
         {/* Footer with Selected Path & Confirm */}
         <div className="shrink-0 px-5 py-3.5 border-t hair bg-[var(--s1)] flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 text-[12px] text-[var(--mut)] flex items-center gap-1.5">
-            <span className="shrink-0">已选：</span>
+            <span className="shrink-0">{t('hostDetail.picker.selectedLabel')}</span>
             <span className="mono text-[var(--foreground)] font-medium truncate">
-              {confirmValue || '请点击选择一个文件'}
+              {confirmValue || t('hostDetail.picker.clickToPick')}
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button type="button" onClick={onClose} className="btn btn-ghost">
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -341,10 +344,10 @@ export const RemoteFilePickerModal: React.FC<RemoteFilePickerProps> = ({
               <Icon name="check" className="w-4 h-4" />
               <span>
                 {mode === 'dir'
-                  ? '选择当前目录'
+                  ? t('hostDetail.picker.pickCurrentDir')
                   : selectedFile
-                  ? '选择该文件'
-                  : '选择当前目录'}
+                  ? t('hostDetail.picker.pickThisFile')
+                  : t('hostDetail.picker.pickCurrentDir')}
               </span>
             </button>
           </div>

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Icon } from './Icons';
+import { useI18n } from '../i18n';
 
 export const JsonTreeView: React.FC<{
   label?: string;
@@ -7,6 +8,7 @@ export const JsonTreeView: React.FC<{
   depth?: number;
   onCopy?: (text: string) => void;
 }> = ({ label, value, depth = 0, onCopy }) => {
+  const { t } = useI18n();
   const isObj = value !== null && typeof value === 'object';
   const [open, setOpen] = useState(depth < 2);
 
@@ -29,7 +31,7 @@ export const JsonTreeView: React.FC<{
             type="button"
             onClick={() => onCopy(typeof value === 'string' ? value : String(value))}
             className="opacity-0 group-hover/jn:opacity-80 hover:!opacity-100 text-[#8a94a8] cursor-pointer ml-1"
-            title="复制值"
+            title={t('components.json.copyValue')}
           >
             <Icon name="copy" className="w-3 h-3" />
           </button>

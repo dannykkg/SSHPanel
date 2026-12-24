@@ -34,6 +34,8 @@ import { SysToolsTab } from './SysToolsTab';
 import { LocalMonitorTab } from './LocalMonitorTab';
 import { WindowsDevTab } from './WindowsDevTab';
 import { ServiceCard, ServiceGrid, type ServiceCardActions } from '../components/ServiceCard';
+import { useI18n } from '../i18n';
+import { errorText, hasErrorMarker, payloadText } from '../i18n/errors';
 
 export type HostTab =
   | 'files'
@@ -166,6 +168,7 @@ export const HostDetailView: React.FC<Props> = ({
   serviceActions,
   onAddService,
 }) => {
+  const { t } = useI18n();
   const [latencyHist, setLatencyHist] = useState<number[]>([]);
   const [localLive, setLocalLive] = useState<LocalMonitorSnapshot | null>(null);
   const [localCpuHist, setLocalCpuHist] = useState<number[]>([]);
@@ -320,7 +323,7 @@ export const HostDetailView: React.FC<Props> = ({
       });
     } catch (err: any) {
       if (hostEpochRef.current !== epoch || filesReqRef.current !== reqId) return;
-      onToast(`读取目录失败：${err?.message || err}`);
+      onToast(t('hostDetail.files.listFailed', { err: errorText(err) }));
     } finally {
       if (hostEpochRef.current === epoch && filesReqRef.current === reqId) {
         setLoadingFiles(false);
@@ -350,7 +353,7 @@ export const HostDetailView: React.FC<Props> = ({
       if (hostEpochRef.current !== epoch) return;
       setNginxList([]);
       setNginxDoc(null);
-      onToast(`读取 Nginx 目录失败：${err?.message || err}`);
+      onToast(t('hostDetail.nginx.listFailed', { err: errorText(err) }));
     } finally {
       if (hostEpochRef.current === epoch) setLoadingNginx(false);
     }
@@ -363,10 +366,10 @@ export const HostDetailView: React.FC<Props> = ({
       const updated = await api.updateHostNginxDir(host.id, clean);
       setNginxDirInput(updated.nginxDir);
       onHostUpdated(updated);
-      onToast(`已设置 Nginx 目录为 ${updated.nginxDir}`);
+      onToast(t('hostDetail.nginx.dirSet', { dir: updated.nginxDir }));
       await loadNginxList(updated.nginxDir);
     } catch (err: any) {
-      onToast(`保存目录失败：${err?.message || err}`);
+      onToast(t('hostDetail.nginx.saveDirFailed', { err: errorText(err) }));
     }
   };
 
@@ -376,12 +379,12 @@ export const HostDetailView: React.FC<Props> = ({
       const dirs = await api.detectNginxDirs(host.id);
       setDetectedNginxDirs(dirs || []);
       if (!dirs || dirs.length === 0) {
-        onToast('未自动探测到非空 Nginx 目录，请手动输入路径');
+        onToast(t('hostDetail.nginx.detectNone'));
       } else {
-        onToast(`探测到 ${dirs.length} 个候选 Nginx 配置路径`);
+        onToast(t('hostDetail.nginx.detectFound', { n: dirs.length }));
       }
     } catch (err: any) {
-      onToast(`探测失败：${err?.message || err}`);
+      onToast(t('hostDetail.nginx.detectFailed', { err: errorText(err) }));
     } finally {
       setDetectingNginx(false);
     }
@@ -399,10 +402,10 @@ export const HostDetailView: React.FC<Props> = ({
     } catch (err: any) {
       if (hostEpochRef.current !== epoch) return;
       if (isSudoRequiredError(err)) {
-        onNeedSudo('读取 Nginx 配置', () => loadNginxDoc(filePath));
+        onNeedSudo(t('hostDetail.nginx.sudoRead'), () => loadNginxDoc(filePath));
         return;
       }
-      onToast(`解析配置失败：${err?.message || err}`);
+      onToast(t('hostDetail.nginx.parseFailed', { err: errorText(err) }));
     }
   };
 
@@ -415,7 +418,7 @@ export const HostDetailView: React.FC<Props> = ({
       setUnits(list || []);
     } catch (err: any) {
       if (hostEpochRef.current !== epoch) return;
-      onToast(`加载 Systemd 失败：${err?.message || err}`);
+      onToast(t('hostDetail.systemd.loadFailed', { err: errorText(err) }));
     } finally {
       if (hostEpochRef.current === epoch) setLoadingSystemd(false);
     }
@@ -430,7 +433,7 @@ export const HostDetailView: React.FC<Props> = ({
       setPm2List(list || []);
     } catch (err: any) {
       if (hostEpochRef.current !== epoch) return;
-      onToast(`加载 PM2 失败：${err?.message || err}`);
+      onToast(t('hostDetail.pm2.loadFailed', { err: errorText(err) }));
     } finally {
       if (hostEpochRef.current === epoch) setLoadingPm2(false);
     }
@@ -498,19 +501,19 @@ export const HostDetailView: React.FC<Props> = ({
         api.readFileLineRange(host.id, entry.path, startLine, endLine);
       try {
         const tail = await fetchTail(120);
-        onOpenLogModal(`${entry.name} 日志`, tail, fetchTail, fetchRange);
+        onOpenLogModal(t('hostDetail.logTitle', { name: entry.name }), tail, fetchTail, fetchRange);
       } catch (err: any) {
-        onToast(String(err?.message || err));
+        onToast(errorText(err));
       }
       return;
     }
     if (entry.size > 2 * 1024 * 1024) {
-      onToast('文件超过 2 MB，已自动加载末尾 500 行只读查看');
+      onToast(t('hostDetail.files.largeFileTail'));
       try {
         const tail = await api.tailFile(host.id, entry.path, 500);
         onOpenFileEditor(host.id, entry.path, tail, true);
       } catch (terr: any) {
-        onToast(String(terr?.message || terr));
+        onToast(errorText(terr));
       }
       return;
     }
@@ -522,16 +525,15 @@ export const HostDetailView: React.FC<Props> = ({
     try {
       const cnt = await api.uploadFilesDialog(host.id, cwd);
       if (cnt > 0) {
-        onToast(`已上传 ${cnt} 个文件`);
+        onToast(t('hostDetail.files.uploaded', { n: cnt }));
         loadFiles(cwd);
       }
     } catch (err: any) {
-      const msg = String(err?.message || err);
-      if (msg.includes('TRANSFER_CANCELED')) {
-        onToast('已取消上传');
+      if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
+        onToast(t('hostDetail.files.uploadCanceled'));
         loadFiles(cwd);
       } else {
-        onToast(`上传失败：${msg}`);
+        onToast(t('hostDetail.files.uploadFailed', { err: errorText(err) }));
       }
     }
   };
@@ -573,13 +575,12 @@ export const HostDetailView: React.FC<Props> = ({
     setDownloading(true);
     try {
       const dst = await api.downloadFileDialog(host.id, remotePath);
-      if (dst) onToast(`已保存到 ${dst}`);
+      if (dst) onToast(t('hostDetail.files.savedTo', { path: dst }));
     } catch (err: any) {
-      const msg = String(err?.message || err);
-      if (msg.includes('TRANSFER_CANCELED')) {
-        onToast('已取消下载');
+      if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
+        onToast(t('hostDetail.files.downloadCanceled'));
       } else {
-        onToast(`下载失败：${msg}`);
+        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }));
       }
     } finally {
       setDownloading(false);
@@ -594,8 +595,8 @@ export const HostDetailView: React.FC<Props> = ({
       if (res?.destDir) {
         const summary =
           res.dirCount > 0
-            ? `已下载 ${res.fileCount} 个文件（${res.dirCount} 个文件夹）到 ${res.destDir}`
-            : `已下载 ${res.fileCount} 个文件到 ${res.destDir}`;
+            ? t('hostDetail.files.downloadedWithDirs', { files: res.fileCount, dirs: res.dirCount, dest: res.destDir })
+            : t('hostDetail.files.downloaded', { files: res.fileCount, dest: res.destDir });
         onToast(summary);
         if (clearAfter) {
           setSelectedPaths(new Set());
@@ -603,11 +604,10 @@ export const HostDetailView: React.FC<Props> = ({
         }
       }
     } catch (err: any) {
-      const msg = String(err?.message || err);
-      if (msg.includes('TRANSFER_CANCELED')) {
-        onToast('已取消下载');
+      if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
+        onToast(t('hostDetail.files.downloadCanceled'));
       } else {
-        onToast(`下载失败：${msg}`);
+        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }));
       }
     } finally {
       setDownloading(false);
@@ -624,22 +624,22 @@ export const HostDetailView: React.FC<Props> = ({
         ? `rm -rf -- '${entry.path}'`
         : `rm -- '${entry.path}'`;
     onRequestConfirm({
-      title: `确认删除${entry.isDir ? '目录' : '文件'}「${entry.name}」？`,
+      title: entry.isDir ? t('hostDetail.files.deleteDirTitle', { name: entry.name }) : t('hostDetail.files.deleteFileTitle', { name: entry.name }),
       description: entry.isDir
-        ? '该操作将递归强制删除此目录及其所有子文件，删除后无法恢复！'
-        : '删除远程文件后无法恢复，请确认路径无误。',
+        ? t('hostDetail.files.deleteDirDesc')
+        : t('hostDetail.files.deleteFileDesc'),
       risk: 'danger',
       hostLabel: `${host.name} (${host.host})`,
       targetLabel: entry.path,
       commandPreview: cmdPreview,
-      confirmLabel: entry.isDir ? '确认删除目录' : '确认删除文件',
+      confirmLabel: entry.isDir ? t('hostDetail.files.deleteDirConfirm') : t('hostDetail.files.deleteFileConfirm'),
       onConfirm: async () => {
         try {
           await api.deletePath(host.id, entry.path);
-          onToast(`已删除 ${entry.name}`);
+          onToast(t('hostDetail.files.deleted', { name: entry.name }));
           loadFiles(cwd);
         } catch (err: any) {
-          onToast(`删除失败：${err?.message || err}`);
+          onToast(t('hostDetail.files.deleteFailed', { err: errorText(err) }));
         }
       },
     });
@@ -653,7 +653,7 @@ export const HostDetailView: React.FC<Props> = ({
         const preview = await api.compileNginxPreview(nginxDoc);
         setNginxRawPreview(preview);
       } catch (err: any) {
-        onToast(`生成源码预览失败：${err?.message || err}`);
+        onToast(t('hostDetail.nginx.previewSourceFailed', { err: errorText(err) }));
         return;
       }
       setNginxMode('raw');
@@ -664,15 +664,15 @@ export const HostDetailView: React.FC<Props> = ({
         const parsed = await api.parseNginxSource(nginxDoc.path, nginxRawPreview);
         if (parsed.fallbackRaw) {
           onToast(
-            parsed.fallbackReason ||
-              '源码存在未闭合大括号或语法异常，无法切回模块视图，请先修正语法或直接保存源码',
+            payloadText(parsed.fallbackReasonInfo, parsed.fallbackReason) ||
+              t('hostDetail.nginx.cannotSwitchToBlocks'),
           );
           return;
         }
         setNginxDoc({ ...parsed, raw: nginxDoc.raw });
         setNginxMode('blocks');
       } catch (err: any) {
-        onToast(`解析源码失败，请修正后再切换：${err?.message || err}`);
+        onToast(t('hostDetail.nginx.parseSourceFailed', { err: errorText(err) }));
       }
       return;
     }
@@ -686,12 +686,12 @@ export const HostDetailView: React.FC<Props> = ({
       try {
         nextText = await api.compileNginxPreview(nginxDoc);
       } catch (err: any) {
-        onToast(`生成 Nginx 预览失败：${err?.message || err}`);
+        onToast(t('hostDetail.nginx.previewFailed', { err: errorText(err) }));
         return;
       }
     }
     if (nextText === nginxDoc.raw) {
-      onToast('Nginx 配置未发生变化');
+      onToast(t('hostDetail.nginx.noChanges'));
       return;
     }
     setNginxDiff({ oldText: nginxDoc.raw, newText: nextText });
@@ -721,17 +721,17 @@ export const HostDetailView: React.FC<Props> = ({
         }
         setNginxRawPreview(nginxDiff.newText);
         setNginxDiff(null);
-        onToast(res.reloaded ? '校验通过，已平滑重载 Nginx' : '校验通过，配置已保存');
+        onToast(res.reloaded ? t('hostDetail.nginx.savedReloaded') : t('hostDetail.nginx.savedOnly'));
       } else if (res.rolledBack) {
         setNginxDiff(null);
-        onToast('语法检查未通过，已自动回滚线上原配置');
+        onToast(t('hostDetail.nginx.rolledBack'));
       }
     } catch (err: any) {
       if (isSudoRequiredError(err)) {
-        onNeedSudo('保存并重载 Nginx 配置', () => executeSaveNginx(doReload));
+        onNeedSudo(t('hostDetail.nginx.sudoSave'), () => executeSaveNginx(doReload));
         return;
       }
-      onToast(`保存失败：${err?.message || err}`);
+      onToast(t('hostDetail.nginx.saveFailed', { err: errorText(err) }));
     } finally {
       setSavingNginx(false);
     }
@@ -743,10 +743,10 @@ export const HostDetailView: React.FC<Props> = ({
       setNginxBanner(res);
     } catch (err: any) {
       if (isSudoRequiredError(err)) {
-        onNeedSudo('执行 nginx -t 校验', handleTestNginx);
+        onNeedSudo(t('hostDetail.nginx.sudoTest'), handleTestNginx);
         return;
       }
-      onToast(`测试失败：${err?.message || err}`);
+      onToast(t('hostDetail.nginx.testFailed', { err: errorText(err) }));
     }
   };
 
@@ -758,19 +758,19 @@ export const HostDetailView: React.FC<Props> = ({
     const isReset = strategy === 'reset';
 
     onRequestConfirm({
-      title: withRestart ? `确认拉取并重启「${binding.name}」？` : `确认拉取代码「${binding.name}」？`,
+      title: withRestart ? t('hostDetail.git.pullRestartTitle', { name: binding.name }) : t('hostDetail.git.pullTitle', { name: binding.name }),
       description: isReset
-        ? '当前合并策略为「强制对齐 (reset --hard)」，将丢弃服务器上未提交的本地改动！'
+        ? t('hostDetail.git.pullResetDesc')
         : withRestart
-        ? '将拉取远端最新代码并执行关联的重启/构建命令。'
-        : '将从远端仓库拉取最新提交到服务器目录。',
+        ? t('hostDetail.git.pullRestartDesc')
+        : t('hostDetail.git.pullDesc'),
       risk: isReset ? 'danger' : 'warning',
       hostLabel: `${host.name} (${host.host})`,
       targetLabel: `${binding.path} (${branch})`,
       commandPreview: withRestart && binding.postPullCmd
         ? `git pull (${strategy}, branch=${branch}) && ${binding.postPullCmd}`
         : `git pull (${strategy}, branch=${branch})`,
-      confirmLabel: withRestart ? '确认拉取并重启' : '确认拉取',
+      confirmLabel: withRestart ? t('hostDetail.git.pullRestartConfirm') : t('hostDetail.git.pullConfirm'),
       onConfirm: async () => {
         setPullingRepo(binding.id);
         setGitPullSteps((prev) => ({ ...prev, [binding.id]: [] }));
@@ -782,11 +782,11 @@ export const HostDetailView: React.FC<Props> = ({
             withRestart,
           });
           setGitPullSteps((prev) => ({ ...prev, [binding.id]: steps }));
-          onToast(withRestart ? `已拉取并重启 ${binding.linkedService}` : `${binding.name} 拉取成功`);
+          onToast(withRestart ? t('hostDetail.git.pulledRestarted', { name: binding.linkedService }) : t('hostDetail.git.pulled', { name: binding.name }));
           const nextSt = await api.inspectGitRepo(binding.id);
           setGitStatuses((prev) => ({ ...prev, [binding.id]: nextSt }));
         } catch (err: any) {
-          onToast(`拉取失败：${err?.message || err}`);
+          onToast(t('hostDetail.git.pullFailed', { err: errorText(err) }));
         } finally {
           setPullingRepo('');
         }
@@ -802,39 +802,39 @@ export const HostDetailView: React.FC<Props> = ({
     setGitBindings((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
   };
 
-  const physName = netStatus?.physIface || '物理网卡';
+  const physName = netStatus?.physIface || t('hostDetail.physIface');
   const online = metrics?.online ?? false;
   const baseTabs: [HostTab, string, string][] = host.isLocal
     ? [
-        ['database', 'db', '数据库'],
-        ['monitor', 'activity', '性能监控'],
-        ['containers', 'box', '容器'],
+        ['database', 'db', t('hostDetail.tab.database')],
+        ['monitor', 'activity', t('hostDetail.tab.monitor')],
+        ['containers', 'box', t('hostDetail.tab.containers')],
         ['pm2', 'zap', 'PM2'],
         ['nginx', 'globe', 'Nginx'],
-        ['git', 'git', '代码仓库'],
-        ['systools', 'shield', '系统工具'],
+        ['git', 'git', t('hostDetail.tab.git')],
+        ['systools', 'shield', t('hostDetail.tab.systools')],
       ]
     : isWindows
       ? [
-          ['files', 'folder', '文件'],
-          ['windows', 'cpu', 'WSL / 服务'],
-          ['git', 'git', '代码仓库'],
-          ['containers', 'box', '容器'],
-          ['database', 'db', '数据库'],
+          ['files', 'folder', t('hostDetail.tab.files')],
+          ['windows', 'cpu', t('hostDetail.tab.windows')],
+          ['git', 'git', t('hostDetail.tab.git')],
+          ['containers', 'box', t('hostDetail.tab.containers')],
+          ['database', 'db', t('hostDetail.tab.database')],
           ['pm2', 'zap', 'PM2'],
         ]
       : [
-          ['files', 'folder', '文件'],
+          ['files', 'folder', t('hostDetail.tab.files')],
           ['nginx', 'globe', 'Nginx'],
           ['systemd', 'cog', 'Systemd'],
           ['pm2', 'zap', 'PM2'],
-          ['git', 'git', '代码仓库'],
-          ['database', 'db', '数据库'],
-          ['containers', 'box', '容器'],
-          ['systools', 'shield', '系统工具'],
+          ['git', 'git', t('hostDetail.tab.git')],
+          ['database', 'db', t('hostDetail.tab.database')],
+          ['containers', 'box', t('hostDetail.tab.containers')],
+          ['systools', 'shield', t('hostDetail.tab.systools')],
         ];
   // 服务 is appended last on every host type; opening a host still lands on its usual default tab.
-  const tabs: [HostTab, string, string][] = [...baseTabs, ['services', 'layers', '服务']];
+  const tabs: [HostTab, string, string][] = [...baseTabs, ['services', 'layers', t('hostDetail.tab.services')]];
 
   const filteredUnits = units.filter(
     (u) =>
@@ -859,7 +859,7 @@ export const HostDetailView: React.FC<Props> = ({
                     online ? 'dot-ok' : metrics ? 'dot-err' : 'dot-off'
                   }`}
                 />
-                {online ? (host.isLocal ? '本机就绪' : '在线') : metrics ? '离线' : '连接中'}
+                {online ? (host.isLocal ? t('hostDetail.status.localReady') : t('common.online')) : metrics ? t('common.offline') : t('hostDetail.status.connecting')}
               </span>
             </div>
             <div className="mt-1 text-[13px] text-[var(--mut)] flex flex-wrap items-center gap-x-2">
@@ -873,7 +873,7 @@ export const HostDetailView: React.FC<Props> = ({
                     </>
                   )}
                   <span className="opacity-40">·</span>
-                  <span>免 SSH 本机直连</span>
+                  <span>{t('hostDetail.header.localDirect')}</span>
                 </>
               ) : (
                 <>
@@ -888,7 +888,7 @@ export const HostDetailView: React.FC<Props> = ({
                     </>
                   )}
                   <span className="opacity-40">·</span>
-                  <span>{host.authType === 'ssh_key' ? '密钥登录' : '密码登录'}</span>
+                  <span>{host.authType === 'ssh_key' ? t('hostDetail.header.authKey') : t('hostDetail.header.authPassword')}</span>
                 </>
               )}
             </div>
@@ -900,10 +900,10 @@ export const HostDetailView: React.FC<Props> = ({
             <>
               <label
                 className="flex items-center gap-2.5 h-8 pl-3 pr-2 rounded-[10px] bg-[var(--s2)] border hair text-[13px] cursor-pointer"
-                title="绑定物理网卡直连，绕过 Clash / Surge 虚拟网卡"
+                title={t('hostDetail.header.bypassTunTitle')}
               >
                 <Icon name="shield" className="w-3.5 h-3.5 text-[var(--mut)]" />
-                <span>绕过 TUN</span>
+                <span>{t('hostDetail.header.bypassTun')}</span>
                 <input
                   type="checkbox"
                   className="swc"
@@ -911,10 +911,10 @@ export const HostDetailView: React.FC<Props> = ({
                   onChange={onToggleBypassTun}
                 />
               </label>
-              <button onClick={onEditHost} className="btn btn-secondary btn-icon" title="编辑主机">
+              <button onClick={onEditHost} className="btn btn-secondary btn-icon" title={t('hostDetail.header.editHost')}>
                 <Icon name="edit" className="w-4 h-4" />
               </button>
-              <button onClick={onDeleteHost} className="btn btn-secondary btn-danger btn-icon" title="删除主机">
+              <button onClick={onDeleteHost} className="btn btn-secondary btn-danger btn-icon" title={t('hostDetail.header.deleteHost')}>
                 <Icon name="trash" className="w-4 h-4" />
               </button>
               {isWindows && (
@@ -929,7 +929,7 @@ export const HostDetailView: React.FC<Props> = ({
                       )
                     }
                     className="btn btn-secondary"
-                    title="直接打开 WSL 2 交互终端（不打断 Windows 桌面）"
+                    title={t('hostDetail.header.wslTitle')}
                   >
                     <Icon name="code" className="w-4 h-4" />
                     <span>WSL</span>
@@ -938,13 +938,13 @@ export const HostDetailView: React.FC<Props> = ({
                     onClick={async () => {
                       try {
                         await api.openExternalRDP(host.id);
-                        onToast('已拉起外部远程桌面客户端');
+                        onToast(t('hostDetail.header.rdpLaunched'));
                       } catch (err: any) {
-                        onToast(String(err?.message || err));
+                        onToast(errorText(err));
                       }
                     }}
                     className="btn btn-secondary btn-icon"
-                    title="外部 RDP 桌面兜底（调用系统 Windows App）"
+                    title={t('hostDetail.header.rdpTitle')}
                   >
                     <Icon name="laptop" className="w-4 h-4" />
                   </button>
@@ -957,7 +957,7 @@ export const HostDetailView: React.FC<Props> = ({
             className="btn btn-primary"
           >
             <Icon name="terminal" className="w-4 h-4" />
-            <span>{host.isLocal ? '本机终端' : isWindows ? 'PowerShell' : '终端'}</span>
+            <span>{host.isLocal ? t('hostDetail.header.localTerminal') : isWindows ? 'PowerShell' : t('hostDetail.header.terminal')}</span>
           </button>
         </div>
       </section>
@@ -965,7 +965,7 @@ export const HostDetailView: React.FC<Props> = ({
       {metrics?.error && !metrics.online && (
         <div className="px-4 py-3 rounded-xl bn-err text-[13px] flex items-center gap-2.5">
           <Icon name="x" className="w-4 h-4" />
-          <span className="break-all">{metrics.error}</span>
+          <span className="break-all">{payloadText(metrics.errorInfo, metrics.error)}</span>
         </div>
       )}
 
@@ -1013,18 +1013,18 @@ export const HostDetailView: React.FC<Props> = ({
                 cpuVal,
                 useLive
                   ? (localLive!.system.osName || '').toLowerCase().includes('windows') && localLive!.system.load1 === 0
-                    ? `${localLive!.system.logicalCores} 核`
+                    ? t('hostDetail.metric.cores', { n: localLive!.system.logicalCores })
                     : `Load ${localLive!.system.load1.toFixed(1)}`
-                  : '实时差分',
+                  : t('hostDetail.metric.liveDelta'),
               ],
               [
-                '内存',
+                t('hostDetail.metric.memory'),
                 `${memPctVal}%`,
                 memPctVal,
                 memSub,
               ],
               [
-                '磁盘',
+                t('hostDetail.metric.disk'),
                 `${diskPctVal}%`,
                 diskPctVal,
                 diskSub,
@@ -1034,7 +1034,7 @@ export const HostDetailView: React.FC<Props> = ({
                 key={String(label)}
                 onClick={host.isLocal ? () => onChangeTab('monitor') : undefined}
                 className={`panel p-4 ${host.isLocal ? 'cursor-pointer hover:border-[var(--line-2)] transition-colors' : ''}`}
-                title={host.isLocal ? '点击查看本机详细性能监控' : undefined}
+                title={host.isLocal ? t('hostDetail.metric.openMonitorTitle') : undefined}
               >
                 <div className="text-[12px] text-[var(--mut)]">{label}</div>
                 <div className="mt-1 flex items-baseline justify-between gap-2">
@@ -1049,10 +1049,10 @@ export const HostDetailView: React.FC<Props> = ({
             <div
               onClick={host.isLocal ? () => onChangeTab('monitor') : undefined}
               className={`panel p-4 ${host.isLocal ? 'cursor-pointer hover:border-[var(--line-2)] transition-colors' : ''}`}
-              title={host.isLocal ? '点击打开性能监控面板' : undefined}
+              title={host.isLocal ? t('hostDetail.metric.openMonitorPanel') : undefined}
             >
               <div className="text-[12px] text-[var(--mut)]">
-                {host.isLocal ? (useLive ? '本机网络 / 趋势' : '连接方式') : '延迟'}
+                {host.isLocal ? (useLive ? t('hostDetail.metric.localNet') : t('hostDetail.metric.connMode')) : t('hostDetail.metric.latency')}
               </div>
               <div className="mt-1 flex items-baseline justify-between gap-2">
                 {host.isLocal ? (
@@ -1067,7 +1067,7 @@ export const HostDetailView: React.FC<Props> = ({
                     </>
                   ) : (
                     <>
-                      <span className="text-[20px] font-semibold tracking-tight">本机直连</span>
+                      <span className="text-[20px] font-semibold tracking-tight">{t('hostDetail.metric.localDirect')}</span>
                       <span className="text-[12px] text-[var(--mut)]">0 ms</span>
                     </>
                   )
@@ -1080,7 +1080,7 @@ export const HostDetailView: React.FC<Props> = ({
                       )}
                     </span>
                     <span className="text-[12px] text-[var(--mut)]">
-                      {host.bypassTun ? `${physName} 直连` : '系统路由'}
+                      {host.bypassTun ? t('hostDetail.metric.viaIface', { iface: physName }) : t('hostDetail.metric.systemRoute')}
                     </span>
                   </>
                 )}
@@ -1090,7 +1090,7 @@ export const HostDetailView: React.FC<Props> = ({
                   <LatencySparkline points={localCpuHist} />
                 ) : (
                   <div className="mt-3.5 text-[12px] text-[var(--mut)] truncate flex items-center justify-between">
-                    <span>点击查看实时性能监控</span>
+                    <span>{t('hostDetail.metric.viewLive')}</span>
                     <Icon name="chevronRight" className="w-3.5 h-3.5 shrink-0 opacity-60" />
                   </div>
                 )
@@ -1115,12 +1115,12 @@ export const HostDetailView: React.FC<Props> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5 text-[12px] text-[var(--mut)] shrink-0 num">
-                  <span>算力 {g.utilPct}%</span>
+                  <span>{t('hostDetail.gpu.util', { pct: g.utilPct })}</span>
                   <span>{g.tempC}°C</span>
                 </div>
               </div>
               <div className="flex items-baseline justify-between text-[12px]">
-                <span className="text-[var(--mut)]">显存占用</span>
+                <span className="text-[var(--mut)]">{t('hostDetail.gpu.vram')}</span>
                 <span className="mono num">
                   {(g.memUsedMb / 1024).toFixed(1)}G / {(g.memTotalMb / 1024).toFixed(1)}G ({g.memPct}%)
                 </span>
@@ -1156,7 +1156,7 @@ export const HostDetailView: React.FC<Props> = ({
           <div className="border-b md:border-b-0 md:border-r hair p-3 bg-[var(--s1)] space-y-0.5">
             {isWindows && drives.length > 0 && (
               <div className="mb-3">
-                <div className="px-2 pb-1.5 text-[12px] font-medium text-[var(--mut)]">磁盘分区</div>
+                <div className="px-2 pb-1.5 text-[12px] font-medium text-[var(--mut)]">{t('hostDetail.files.drives')}</div>
                 {drives.map((d) => (
                   <button
                     key={d.path}
@@ -1172,7 +1172,7 @@ export const HostDetailView: React.FC<Props> = ({
                 ))}
               </div>
             )}
-            <div className="px-2 pb-2 text-[12px] font-medium text-[var(--mut)]">收藏目录</div>
+            <div className="px-2 pb-2 text-[12px] font-medium text-[var(--mut)]">{t('hostDetail.files.bookmarks')}</div>
             {(host.bookmarks || [isWindows ? '/C:/' : '/']).map((b) => (
               <button
                 key={b}
@@ -1181,7 +1181,7 @@ export const HostDetailView: React.FC<Props> = ({
               >
                 <Icon name={b === '/' ? 'server' : 'folder'} className="w-3.5 h-3.5" />
                 <span className="mono text-[12.5px] truncate">
-                  {b === '/' ? (isWindows ? '此电脑' : '根目录') : b.replace(/\/$/, '').split('/').pop() || b}
+                  {b === '/' ? (isWindows ? t('hostDetail.files.thisPc') : t('hostDetail.files.root')) : b.replace(/\/$/, '').split('/').pop() || b}
                 </span>
               </button>
             ))}
@@ -1192,7 +1192,7 @@ export const HostDetailView: React.FC<Props> = ({
               <div className="flex items-center min-w-0 overflow-x-auto">
                 <button onClick={() => setCwd('/')} className="btn btn-ghost btn-sm">
                   <Icon name="server" className="w-3.5 h-3.5" />
-                  <span>{isWindows ? '此电脑' : '根目录'}</span>
+                  <span>{isWindows ? t('hostDetail.files.thisPc') : t('hostDetail.files.root')}</span>
                 </button>
                 {crumbs.map((seg, i) => {
                   const rawTarget = '/' + crumbs.slice(0, i + 1).join('/');
@@ -1214,14 +1214,14 @@ export const HostDetailView: React.FC<Props> = ({
                 <button
                   onClick={() => loadFiles(cwd)}
                   className="btn btn-ghost btn-sm btn-icon"
-                  title="刷新目录"
+                  title={t('hostDetail.files.refreshDir')}
                 >
                   <Icon name="refresh" className="w-3.5 h-3.5" />
                 </button>
                 <button
                   onClick={() => onOpenTerminal(host.id, cwd)}
                   className="btn btn-ghost btn-sm btn-icon"
-                  title="在此目录打开终端"
+                  title={t('hostDetail.files.openTerminalHere')}
                 >
                   <Icon name="terminal" className="w-3.5 h-3.5" />
                 </button>
@@ -1230,19 +1230,19 @@ export const HostDetailView: React.FC<Props> = ({
                   className="btn btn-ghost btn-sm"
                 >
                   <Icon name="folderPlus" className="w-3.5 h-3.5" />
-                  <span>新建</span>
+                  <span>{t('hostDetail.files.newFolder')}</span>
                 </button>
                 <button onClick={handleUpload} className="btn btn-primary btn-sm">
                   <Icon name="upload" className="w-3.5 h-3.5" />
-                  <span>上传</span>
+                  <span>{t('hostDetail.files.upload')}</span>
                 </button>
               </div>
             </div>
 
             {selectedPaths.size > 0 && (
               <div className="px-4 py-2 flex flex-wrap items-center gap-2 border-b hair bg-[var(--acc-s)]">
-                <span className="text-[12.5px] font-medium">
-                  已选 <span className="num">{selectedPaths.size}</span> 项
+                <span className="text-[12.5px] font-medium num">
+                  {t('hostDetail.files.selectedCount', { n: selectedPaths.size })}
                 </span>
                 <button
                   disabled={downloading}
@@ -1250,11 +1250,11 @@ export const HostDetailView: React.FC<Props> = ({
                   className="btn btn-primary btn-sm"
                 >
                   <Icon name="download" className="w-3.5 h-3.5" />
-                  <span>{downloading ? '下载中…' : '下载到文件夹'}</span>
+                  <span>{downloading ? t('hostDetail.files.downloading') : t('hostDetail.files.downloadToFolder')}</span>
                 </button>
                 {!allFilesSelected && (
                   <button onClick={toggleSelectAllFiles} className="btn btn-ghost btn-sm">
-                    全选 ({files.length})
+                    {t('hostDetail.files.selectAll', { n: files.length })}
                   </button>
                 )}
                 <button
@@ -1264,7 +1264,7 @@ export const HostDetailView: React.FC<Props> = ({
                   }}
                   className="btn btn-ghost btn-sm"
                 >
-                  取消选择
+                  {t('hostDetail.files.clearSelection')}
                 </button>
               </div>
             )}
@@ -1277,7 +1277,7 @@ export const HostDetailView: React.FC<Props> = ({
                   aria-checked={allFilesSelected ? true : someFilesSelected ? 'mixed' : false}
                   disabled={files.length === 0}
                   onClick={toggleSelectAllFiles}
-                  title={allFilesSelected ? '取消全选' : '全选当前目录'}
+                  title={allFilesSelected ? t('hostDetail.files.deselectAll') : t('hostDetail.files.selectAllInDir')}
                   className={`w-4 h-4 rounded-[5px] border grid place-items-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                     allFilesSelected || someFilesSelected
                       ? 'bg-[var(--acc)] border-[var(--acc)] text-white'
@@ -1291,17 +1291,17 @@ export const HostDetailView: React.FC<Props> = ({
                   ) : null}
                 </button>
               </div>
-              <span>名称</span>
-              <span>大小</span>
-              <span className="hidden sm:block">修改时间</span>
+              <span>{t('common.name')}</span>
+              <span>{t('hostDetail.files.colSize')}</span>
+              <span className="hidden sm:block">{t('hostDetail.files.colModified')}</span>
               <span />
             </div>
 
             <div>
               {loadingFiles ? (
-                <div className="py-14 text-center text-[13px] text-[var(--mut)]">读取中…</div>
+                <div className="py-14 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.files.loading')}</div>
               ) : files.length === 0 ? (
-                <div className="py-14 text-center text-[13px] text-[var(--mut)]">这个文件夹是空的</div>
+                <div className="py-14 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.files.emptyDir')}</div>
               ) : (
                 files.map((f, idx) => {
                   const isSelected = selectedPaths.has(f.path);
@@ -1321,7 +1321,7 @@ export const HostDetailView: React.FC<Props> = ({
                             e.stopPropagation();
                             toggleSelectFile(idx, f.path, e.shiftKey);
                           }}
-                          title="勾选（支持 Shift 连续多选）"
+                          title={t('hostDetail.files.checkTitle')}
                           className={`w-4 h-4 rounded-[5px] border grid place-items-center transition-colors cursor-pointer ${
                             isSelected
                               ? 'bg-[var(--acc)] border-[var(--acc)] text-white'
@@ -1354,7 +1354,7 @@ export const HostDetailView: React.FC<Props> = ({
                             <button
                               onClick={() => handleOpenFile(f)}
                               className="btn btn-ghost btn-sm btn-icon"
-                              title="编辑"
+                              title={t('common.edit')}
                             >
                               <Icon name="edit" className="w-3.5 h-3.5" />
                             </button>
@@ -1362,7 +1362,7 @@ export const HostDetailView: React.FC<Props> = ({
                               disabled={downloading}
                               onClick={() => handleDownload(f.path)}
                               className="btn btn-ghost btn-sm btn-icon"
-                              title="另存为…"
+                              title={t('hostDetail.files.saveAs')}
                             >
                               <Icon name="download" className="w-3.5 h-3.5" />
                             </button>
@@ -1372,7 +1372,7 @@ export const HostDetailView: React.FC<Props> = ({
                             disabled={downloading}
                             onClick={() => handleDownloadPaths([f.path])}
                             className="btn btn-ghost btn-sm btn-icon"
-                            title="下载文件夹到…"
+                            title={t('hostDetail.files.downloadFolderTo')}
                           >
                             <Icon name="download" className="w-3.5 h-3.5" />
                           </button>
@@ -1380,7 +1380,7 @@ export const HostDetailView: React.FC<Props> = ({
                         <button
                           onClick={() => handleDeleteFile(f)}
                           className="btn btn-danger btn-sm btn-icon"
-                          title="删除"
+                          title={t('common.delete')}
                         >
                           <Icon name="trash" className="w-3.5 h-3.5" />
                         </button>
@@ -1408,26 +1408,26 @@ export const HostDetailView: React.FC<Props> = ({
             >
               <span className="text-[12.5px] font-medium text-[var(--mut)] flex items-center gap-1.5 shrink-0">
                 <Icon name="folder" className="w-3.5 h-3.5" />
-                配置目录 / 文件
+                {t('hostDetail.nginx.dirLabel')}
               </span>
               <input
                 className="field mono flex-1 min-w-[220px]"
                 style={{ height: 32 }}
                 value={nginxDirInput}
                 onChange={(e) => setNginxDirInput(e.target.value)}
-                placeholder="输入目录或 .conf 文件，如 /etc/nginx/sites-enabled 或 /etc/nginx/nginx.conf"
+                placeholder={t('hostDetail.nginx.dirPlaceholder')}
               />
               <button
                 type="button"
                 onClick={() => setNginxPickerOpen(true)}
                 className="btn btn-secondary btn-sm"
-                title="浏览远程目录或 .conf 文件"
+                title={t('hostDetail.nginx.browseTitle')}
               >
                 <Icon name="folder" className="w-3.5 h-3.5" />
-                <span>浏览</span>
+                <span>{t('hostDetail.nginx.browse')}</span>
               </button>
               <button type="submit" className="btn btn-primary btn-sm">
-                保存并加载
+                {t('hostDetail.nginx.saveAndLoad')}
               </button>
               <button
                 type="button"
@@ -1436,12 +1436,12 @@ export const HostDetailView: React.FC<Props> = ({
                 className="btn btn-secondary btn-sm"
               >
                 <Icon name="sparkles" className="w-3.5 h-3.5" />
-                <span>{detectingNginx ? '探测中…' : '自动探测'}</span>
+                <span>{detectingNginx ? t('hostDetail.nginx.detecting') : t('hostDetail.nginx.autoDetect')}</span>
               </button>
             </form>
             {detectedNginxDirs.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[12px] text-[var(--mut)]">探测到的路径：</span>
+                <span className="text-[12px] text-[var(--mut)]">{t('hostDetail.nginx.detectedPaths')}</span>
                 {detectedNginxDirs.map((p) => (
                   <button
                     key={p}
@@ -1491,8 +1491,8 @@ export const HostDetailView: React.FC<Props> = ({
                 serviceKind: 'nginx',
                 restartCmd: 'nginx -t && nginx -s reload',
               }}
-              saveOnlyLabel="仅保存并校验 (nginx -t)"
-              saveAndRestartLabel="校验并重载 Nginx"
+              saveOnlyLabel={t('hostDetail.nginx.saveOnlyLabel')}
+              saveAndRestartLabel={t('hostDetail.nginx.saveAndReloadLabel')}
               busy={savingNginx}
               onClose={() => setNginxDiff(null)}
               onConfirm={({ doRestart }) => executeSaveNginx(doRestart)}
@@ -1505,7 +1505,7 @@ export const HostDetailView: React.FC<Props> = ({
               bookmarks={host.bookmarks}
               initialPath={nginxDirInput || '/etc/nginx'}
               mode="both"
-              title="选择 Nginx 配置目录或 .conf 文件"
+              title={t('hostDetail.nginx.pickerTitle')}
               onClose={() => setNginxPickerOpen(false)}
               onSelect={(p) => {
                 setNginxPickerOpen(false);
@@ -1527,7 +1527,7 @@ export const HostDetailView: React.FC<Props> = ({
               <input
                 className="field"
                 style={{ paddingLeft: 32, height: 32 }}
-                placeholder="搜索服务"
+                placeholder={t('hostDetail.systemd.searchPlaceholder')}
                 value={sdQuery}
                 onChange={(e) => setSdQuery(e.target.value)}
               />
@@ -1535,10 +1535,10 @@ export const HostDetailView: React.FC<Props> = ({
             <div className="seg">
               {(
                 [
-                  ['all', '全部'],
-                  ['active', '运行中'],
-                  ['failed', '失败'],
-                  ['inactive', '已停止'],
+                  ['all', t('hostDetail.systemd.filterAll')],
+                  ['active', t('hostDetail.systemd.filterActive')],
+                  ['failed', t('hostDetail.systemd.filterFailed')],
+                  ['inactive', t('hostDetail.systemd.filterInactive')],
                 ] as const
               ).map(([k, lb]) => (
                 <button
@@ -1553,16 +1553,16 @@ export const HostDetailView: React.FC<Props> = ({
             <button
               onClick={loadSystemd}
               className="btn btn-ghost btn-sm ml-auto"
-              title="刷新"
+              title={t('common.refresh')}
             >
               <Icon name="refresh" className="w-3.5 h-3.5" />
             </button>
           </div>
           <div className="divide">
             {loadingSystemd ? (
-              <div className="py-14 text-center text-[13px] text-[var(--mut)]">加载中…</div>
+              <div className="py-14 text-center text-[13px] text-[var(--mut)]">{t('common.loading')}</div>
             ) : filteredUnits.length === 0 ? (
-              <div className="py-14 text-center text-[13px] text-[var(--mut)]">没有匹配的服务</div>
+              <div className="py-14 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.systemd.noMatch')}</div>
             ) : (
               filteredUnits.slice(0, 80).map((u) => {
                 const dk =
@@ -1577,8 +1577,8 @@ export const HostDetailView: React.FC<Props> = ({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <span className="text-[13.5px] font-medium mono truncate">{u.name}</span>
-                        {u.activeState === 'failed' && <span className="pill pill-err">启动失败</span>}
-                        {u.enabled && <span className="pill">开机自启</span>}
+                        {u.activeState === 'failed' && <span className="pill pill-err">{t('hostDetail.systemd.failedPill')}</span>}
+                        {u.enabled && <span className="pill">{t('hostDetail.systemd.enabledPill')}</span>}
                       </div>
                       <div className="text-[12.5px] text-[var(--mut)] truncate mt-0.5">
                         {u.description || u.subState}
@@ -1592,11 +1592,11 @@ export const HostDetailView: React.FC<Props> = ({
                               const blks = await api.getSystemdUnitBlocks(host.id, u.name);
                               onOpenSystemdBlocks(u.name, blks);
                             } catch (e: any) {
-                              onToast(String(e?.message || e));
+                              onToast(errorText(e));
                             }
                           }}
                           className="btn btn-ghost btn-sm btn-icon"
-                          title="分块查看配置"
+                          title={t('hostDetail.systemd.viewBlocks')}
                         >
                           <Icon name="blocks" className="w-3.5 h-3.5" />
                         </button>
@@ -1606,19 +1606,19 @@ export const HostDetailView: React.FC<Props> = ({
                             const openLog = async () => {
                               try {
                                 const log = await fetchLog(120);
-                                onOpenLogModal(`${u.name} 日志`, log, fetchLog);
+                                onOpenLogModal(t('hostDetail.logTitle', { name: u.name }), log, fetchLog);
                               } catch (e: any) {
                                 if (isSudoRequiredError(e)) {
-                                  onNeedSudo(`查看 ${u.name} 日志`, openLog);
+                                  onNeedSudo(t('hostDetail.systemd.sudoViewLog', { name: u.name }), openLog);
                                   return;
                                 }
-                                onToast(String(e?.message || e));
+                                onToast(errorText(e));
                               }
                             };
                             await openLog();
                           }}
                           className="btn btn-ghost btn-sm btn-icon"
-                          title="日志"
+                          title={t('hostDetail.svc.logs')}
                         >
                           <Icon name="list" className="w-3.5 h-3.5" />
                         </button>
@@ -1627,7 +1627,7 @@ export const HostDetailView: React.FC<Props> = ({
                             onQuickPin('systemd', u.name, u.name, '/etc/systemd/system')
                           }
                           className="btn btn-ghost btn-sm btn-icon"
-                          title="加入工作台"
+                          title={t('hostDetail.svc.pin')}
                         >
                           <Icon name="star" className="w-3.5 h-3.5" />
                         </button>
@@ -1635,25 +1635,25 @@ export const HostDetailView: React.FC<Props> = ({
                           <button
                             onClick={() =>
                               onRequestConfirm({
-                                title: `确认停止 Systemd 服务「${u.name}」？`,
-                                description: '停止系统服务可能导致依赖该服务的业务中断。',
+                                title: t('hostDetail.systemd.stopTitle', { name: u.name }),
+                                description: t('hostDetail.systemd.stopDesc'),
                                 risk: 'danger',
                                 hostLabel: `${host.name} (${host.host})`,
                                 targetLabel: u.name,
                                 commandPreview: `systemctl stop ${u.name}`,
-                                confirmLabel: '确认停止',
+                                confirmLabel: t('hostDetail.svc.stopConfirm'),
                                 onConfirm: async () => {
                                   const run = async () => {
                                     try {
                                       await api.controlSystemd(host.id, u.name, 'stop');
-                                      onToast(`已停止 ${u.name}`);
+                                      onToast(t('hostDetail.svc.stopped', { name: u.name }));
                                       loadSystemd();
                                     } catch (e: any) {
                                       if (isSudoRequiredError(e)) {
-                                        onNeedSudo(`停止服务 ${u.name}`, run);
+                                        onNeedSudo(t('hostDetail.systemd.sudoStop', { name: u.name }), run);
                                         return;
                                       }
-                                      onToast(`停止失败：${e?.message || e}`);
+                                      onToast(t('hostDetail.svc.stopFailed', { err: errorText(e) }));
                                     }
                                   };
                                   await run();
@@ -1661,7 +1661,7 @@ export const HostDetailView: React.FC<Props> = ({
                               })
                             }
                             className="btn btn-danger btn-sm btn-icon"
-                            title="停止"
+                            title={t('common.stop')}
                           >
                             <Icon name="stop" className="w-3.5 h-3.5" />
                           </button>
@@ -1671,25 +1671,25 @@ export const HostDetailView: React.FC<Props> = ({
                         <button
                           onClick={() =>
                             onRequestConfirm({
-                              title: `确认重启 Systemd 服务「${u.name}」？`,
-                              description: '重启期间该服务将短暂中断连接。',
+                              title: t('hostDetail.systemd.restartTitle', { name: u.name }),
+                              description: t('hostDetail.systemd.restartDesc'),
                               risk: 'warning',
                               hostLabel: `${host.name} (${host.host})`,
                               targetLabel: u.name,
                               commandPreview: `systemctl restart ${u.name}`,
-                              confirmLabel: '确认重启',
+                              confirmLabel: t('hostDetail.svc.restartConfirm'),
                               onConfirm: async () => {
                                 const run = async () => {
                                   try {
                                     await api.controlSystemd(host.id, u.name, 'restart');
-                                    onToast(`已重启 ${u.name}`);
+                                    onToast(t('hostDetail.svc.restarted', { name: u.name }));
                                     loadSystemd();
                                   } catch (e: any) {
                                     if (isSudoRequiredError(e)) {
-                                      onNeedSudo(`重启服务 ${u.name}`, run);
+                                      onNeedSudo(t('hostDetail.systemd.sudoRestart', { name: u.name }), run);
                                       return;
                                     }
-                                    onToast(`重启失败：${e?.message || e}`);
+                                    onToast(t('hostDetail.svc.restartFailed', { err: errorText(e) }));
                                   }
                                 };
                                 await run();
@@ -1699,31 +1699,31 @@ export const HostDetailView: React.FC<Props> = ({
                           className="btn btn-secondary btn-sm"
                         >
                           <Icon name="refresh" className="w-3.5 h-3.5" />
-                          <span>重启</span>
+                          <span>{t('common.restart')}</span>
                         </button>
                       ) : (
                         <button
                           onClick={() =>
                             onRequestConfirm({
-                              title: `确认启动 Systemd 服务「${u.name}」？`,
-                              description: '将在目标主机启动该 Systemd 服务。',
+                              title: t('hostDetail.systemd.startTitle', { name: u.name }),
+                              description: t('hostDetail.systemd.startDesc'),
                               risk: 'warning',
                               hostLabel: `${host.name} (${host.host})`,
                               targetLabel: u.name,
                               commandPreview: `systemctl start ${u.name}`,
-                              confirmLabel: '确认启动',
+                              confirmLabel: t('hostDetail.svc.startConfirm'),
                               onConfirm: async () => {
                                 const run = async () => {
                                   try {
                                     await api.controlSystemd(host.id, u.name, 'start');
-                                    onToast(`已启动 ${u.name}`);
+                                    onToast(t('hostDetail.svc.started', { name: u.name }));
                                     loadSystemd();
                                   } catch (e: any) {
                                     if (isSudoRequiredError(e)) {
-                                      onNeedSudo(`启动服务 ${u.name}`, run);
+                                      onNeedSudo(t('hostDetail.systemd.sudoStart', { name: u.name }), run);
                                       return;
                                     }
-                                    onToast(`启动失败：${e?.message || e}`);
+                                    onToast(t('hostDetail.svc.startFailed', { err: errorText(e) }));
                                   }
                                 };
                                 await run();
@@ -1733,7 +1733,7 @@ export const HostDetailView: React.FC<Props> = ({
                           className="btn btn-primary btn-sm"
                         >
                           <Icon name="play" className="w-3.5 h-3.5" />
-                          <span>启动</span>
+                          <span>{t('common.start')}</span>
                         </button>
                       )}
                     </div>
@@ -1748,12 +1748,12 @@ export const HostDetailView: React.FC<Props> = ({
       {/* TAB 4: PM2 */}
       {activeTab === 'pm2' && (
         loadingPm2 ? (
-          <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">加载 PM2 进程…</div>
+          <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.pm2.loading')}</div>
         ) : pm2List.length === 0 ? (
           <div className="panel p-12 text-center">
             <div className="mx-auto w-fit"><Tile icon="zap" hue="#94a3b8" /></div>
-            <div className="mt-4 text-[15px] font-semibold">没有 PM2 进程</div>
-            <div className="mt-1 text-[13px] text-[var(--mut)]">这台主机上未检测到运行中的 PM2 托管进程。</div>
+            <div className="mt-4 text-[15px] font-semibold">{t('hostDetail.pm2.emptyTitle')}</div>
+            <div className="mt-1 text-[13px] text-[var(--mut)]">{t('hostDetail.pm2.emptyDesc')}</div>
           </div>
         ) : (
           <div className="panel overflow-hidden divide">
@@ -1764,7 +1764,7 @@ export const HostDetailView: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <span className="text-[14px] font-medium">{p.name}</span>
                     <span className={`pill ${p.status === 'online' ? 'pill-ok' : ''}`}>
-                      {p.status === 'online' ? '运行中' : p.status}
+                      {p.status === 'online' ? t('hostDetail.pm2.online') : p.status}
                     </span>
                   </div>
                   <div className="mono text-[12px] text-[var(--mut)] truncate mt-0.5">{p.cwd}</div>
@@ -1781,7 +1781,7 @@ export const HostDetailView: React.FC<Props> = ({
                   </div>
                   <div>
                     <div className="flex justify-between text-[12px] mb-1.5">
-                      <span className="text-[var(--mut)]">内存</span>
+                      <span className="text-[var(--mut)]">{t('hostDetail.metric.memory')}</span>
                       <span className="num">{p.memMb} MB</span>
                     </div>
                     <div className="bar">
@@ -1791,7 +1791,7 @@ export const HostDetailView: React.FC<Props> = ({
                 </div>
                 <div className="hidden lg:block text-right text-[12px] text-[var(--mut)] w-20">
                   <div>{p.uptime}</div>
-                  <div>重启 {p.restarts} 次</div>
+                  <div>{t('hostDetail.pm2.restarts', { n: p.restarts })}</div>
                 </div>
                 <div className="flex items-center gap-0.5">
                   <div className="reveal flex items-center">
@@ -1800,20 +1800,20 @@ export const HostDetailView: React.FC<Props> = ({
                         const fetchLog = (lines: number) => api.tailPm2Log(host.id, p.name, lines);
                         try {
                           const log = await fetchLog(120);
-                          onOpenLogModal(`${p.name} 日志`, log, fetchLog);
+                          onOpenLogModal(t('hostDetail.logTitle', { name: p.name }), log, fetchLog);
                         } catch (e: any) {
-                          onToast(String(e?.message || e));
+                          onToast(errorText(e));
                         }
                       }}
                       className="btn btn-ghost btn-sm btn-icon"
-                      title="日志"
+                      title={t('hostDetail.svc.logs')}
                     >
                       <Icon name="list" className="w-3.5 h-3.5" />
                     </button>
                     <button
                       onClick={() => onQuickPin('pm2', p.name, p.name, p.cwd)}
                       className="btn btn-ghost btn-sm btn-icon"
-                      title="加入工作台"
+                      title={t('hostDetail.svc.pin')}
                     >
                       <Icon name="star" className="w-3.5 h-3.5" />
                     </button>
@@ -1821,26 +1821,26 @@ export const HostDetailView: React.FC<Props> = ({
                       <button
                         onClick={() =>
                           onRequestConfirm({
-                            title: `确认停止 PM2 进程「${p.name}」？`,
-                            description: '停止进程将中断其对外服务。',
+                            title: t('hostDetail.pm2.stopTitle', { name: p.name }),
+                            description: t('hostDetail.pm2.stopDesc'),
                             risk: 'danger',
                             hostLabel: `${host.name} (${host.host})`,
                             targetLabel: p.name,
                             commandPreview: `pm2 stop ${p.name}`,
-                            confirmLabel: '确认停止',
+                            confirmLabel: t('hostDetail.svc.stopConfirm'),
                             onConfirm: async () => {
                               try {
                                 await api.controlPm2(host.id, p.name, 'stop');
-                                onToast(`已停止 ${p.name}`);
+                                onToast(t('hostDetail.svc.stopped', { name: p.name }));
                                 loadPm2();
                               } catch (e: any) {
-                                onToast(`停止失败：${e?.message || e}`);
+                                onToast(t('hostDetail.svc.stopFailed', { err: errorText(e) }));
                               }
                             },
                           })
                         }
                         className="btn btn-danger btn-sm btn-icon"
-                        title="停止"
+                        title={t('common.stop')}
                       >
                         <Icon name="stop" className="w-3.5 h-3.5" />
                       </button>
@@ -1850,20 +1850,20 @@ export const HostDetailView: React.FC<Props> = ({
                     <button
                       onClick={() =>
                         onRequestConfirm({
-                          title: `确认重载 PM2 进程「${p.name}」？`,
-                          description: '将平滑重载该 PM2 进程以应用最新配置或代码。',
+                          title: t('hostDetail.pm2.reloadTitle', { name: p.name }),
+                          description: t('hostDetail.pm2.reloadDesc'),
                           risk: 'warning',
                           hostLabel: `${host.name} (${host.host})`,
                           targetLabel: p.name,
                           commandPreview: `pm2 reload ${p.name}`,
-                          confirmLabel: '确认重载',
+                          confirmLabel: t('hostDetail.pm2.reloadConfirm'),
                           onConfirm: async () => {
                             try {
                               await api.controlPm2(host.id, p.name, 'reload');
-                              onToast(`已平滑重载 ${p.name}`);
+                              onToast(t('hostDetail.pm2.reloaded', { name: p.name }));
                               loadPm2();
                             } catch (e: any) {
-                              onToast(`重载失败：${e?.message || e}`);
+                              onToast(t('hostDetail.pm2.reloadFailed', { err: errorText(e) }));
                             }
                           },
                         })
@@ -1871,26 +1871,26 @@ export const HostDetailView: React.FC<Props> = ({
                       className="btn btn-secondary btn-sm"
                     >
                       <Icon name="refresh" className="w-3.5 h-3.5" />
-                      <span>重载</span>
+                      <span>{t('hostDetail.pm2.reload')}</span>
                     </button>
                   ) : (
                     <button
                       onClick={() =>
                         onRequestConfirm({
-                          title: `确认启动 PM2 进程「${p.name}」？`,
-                          description: '将在目标主机启动该 PM2 进程。',
+                          title: t('hostDetail.pm2.startTitle', { name: p.name }),
+                          description: t('hostDetail.pm2.startDesc'),
                           risk: 'warning',
                           hostLabel: `${host.name} (${host.host})`,
                           targetLabel: p.name,
                           commandPreview: `pm2 start ${p.name}`,
-                          confirmLabel: '确认启动',
+                          confirmLabel: t('hostDetail.svc.startConfirm'),
                           onConfirm: async () => {
                             try {
                               await api.controlPm2(host.id, p.name, 'start');
-                              onToast(`已启动 ${p.name}`);
+                              onToast(t('hostDetail.svc.started', { name: p.name }));
                               loadPm2();
                             } catch (e: any) {
-                              onToast(`启动失败：${e?.message || e}`);
+                              onToast(t('hostDetail.svc.startFailed', { err: errorText(e) }));
                             }
                           },
                         })
@@ -1898,7 +1898,7 @@ export const HostDetailView: React.FC<Props> = ({
                       className="btn btn-primary btn-sm"
                     >
                       <Icon name="play" className="w-3.5 h-3.5" />
-                      <span>启动</span>
+                      <span>{t('common.start')}</span>
                     </button>
                   )}
                 </div>
@@ -1913,22 +1913,22 @@ export const HostDetailView: React.FC<Props> = ({
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <span className="text-[12.5px] text-[var(--mut)]">
-              代码部署源 · 支持借本地 Vault 私钥转发或一次性 Token 拉取，私钥绝不落服务器
+              {t('hostDetail.git.intro')}
             </span>
             <button onClick={onOpenGitCreds} className="btn btn-secondary btn-sm">
               <Icon name="key" className="w-3.5 h-3.5" />
-              <span>管理 Vault Git 凭据 ({gitCreds.length})</span>
+              <span>{t('hostDetail.git.manageCreds', { n: gitCreds.length })}</span>
             </button>
           </div>
 
           {loadingGit ? (
-            <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">加载中…</div>
+            <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">{t('common.loading')}</div>
           ) : gitBindings.length === 0 ? (
             <div className="panel p-12 text-center">
               <div className="mx-auto w-fit"><Tile icon="git" hue="#f97316" /></div>
-              <div className="mt-4 text-[15px] font-semibold">还没有绑定代码仓库</div>
+              <div className="mt-4 text-[15px] font-semibold">{t('hostDetail.git.emptyTitle')}</div>
               <div className="mt-1 text-[13px] text-[var(--mut)]">
-                把服务器上的 Git 目录绑定进来，即可切分支、借本地 Vault 凭据一键拉取。
+                {t('hostDetail.git.emptyDesc')}
               </div>
             </div>
           ) : (
@@ -1941,13 +1941,13 @@ export const HostDetailView: React.FC<Props> = ({
                   id: c.id,
                   icon: c.kind === 'ssh_key' ? 'key' : 'shield',
                   title: c.label,
-                  desc: c.kind === 'ssh_key' ? '本机签名转发，不落服务器' : '一次性通道注入，用完即焚',
+                  desc: c.kind === 'ssh_key' ? t('hostDetail.git.authKeyDesc') : t('hostDetail.git.authTokenDesc'),
                 })),
                 {
                   id: 'server_local',
                   icon: 'server',
-                  title: '服务器自带',
-                  desc: '使用服务器已有 Git 凭据',
+                  title: t('hostDetail.git.authServer'),
+                  desc: t('hostDetail.git.authServerDesc'),
                 },
               ];
 
@@ -1961,12 +1961,12 @@ export const HostDetailView: React.FC<Props> = ({
                           <span className="text-[15px] font-semibold tracking-tight">{b.name}</span>
                           {st ? (
                             st.behind > 0 ? (
-                              <span className="pill pill-warn">落后 {st.behind} 个提交</span>
+                              <span className="pill pill-warn">{t('hostDetail.git.behind', { n: st.behind })}</span>
                             ) : (
-                              <span className="pill pill-ok">已是最新</span>
+                              <span className="pill pill-ok">{t('hostDetail.git.upToDate')}</span>
                             )
                           ) : (
-                            <span className="pill">检测中</span>
+                            <span className="pill">{t('hostDetail.git.checking')}</span>
                           )}
                         </div>
                         <div className="mono text-[12px] text-[var(--mut)] truncate mt-0.5">
@@ -2002,35 +2002,35 @@ export const HostDetailView: React.FC<Props> = ({
                       <button
                         onClick={() => onQuickPin('git', b.id, b.name, b.path)}
                         className="btn btn-ghost btn-icon"
-                        title="加入工作台"
+                        title={t('hostDetail.svc.pin')}
                       >
                         <Icon name="star" className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() => onOpenTerminal(host.id, b.path)}
                         className="btn btn-secondary btn-icon"
-                        title="打开目录终端"
+                        title={t('hostDetail.git.openTerminal')}
                       >
                         <Icon name="terminal" className="w-4 h-4" />
                       </button>
                       <button
                         onClick={() =>
                           onRequestConfirm({
-                            title: `确认解绑代码仓库「${b.name}」？`,
-                            description: '仅移除 SSHPanel 中的仓库绑定记录，不会删除服务器上的任何代码文件。',
+                            title: t('hostDetail.git.unbindTitle', { name: b.name }),
+                            description: t('hostDetail.git.unbindDesc'),
                             risk: 'warning',
                             hostLabel: `${host.name} (${host.host})`,
                             targetLabel: b.path,
-                            confirmLabel: '确认解绑',
+                            confirmLabel: t('hostDetail.git.unbindConfirm'),
                             onConfirm: async () => {
                               await api.deleteGitRepo(b.id);
                               setGitBindings((prev) => prev.filter((x) => x.id !== b.id));
-                              onToast(`已解绑 ${b.name}`);
+                              onToast(t('hostDetail.git.unbound', { name: b.name }));
                             },
                           })
                         }
                         className="btn btn-ghost btn-icon text-[#ef4444]"
-                        title="解绑仓库"
+                        title={t('hostDetail.git.unbind')}
                       >
                         <Icon name="trash" className="w-4 h-4" />
                       </button>
@@ -2039,7 +2039,7 @@ export const HostDetailView: React.FC<Props> = ({
 
                   {/* Pull Auth Cards */}
                   <div>
-                    <div className="text-[12px] font-medium text-[var(--mut)] mb-2">拉取方式</div>
+                    <div className="text-[12px] font-medium text-[var(--mut)] mb-2">{t('hostDetail.git.authMode')}</div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       {authOptions.map((a) => (
                         <button
@@ -2066,13 +2066,13 @@ export const HostDetailView: React.FC<Props> = ({
                   {/* Strategy + Pull Action */}
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
-                      <span className="text-[12px] font-medium text-[var(--mut)]">合并策略</span>
+                      <span className="text-[12px] font-medium text-[var(--mut)]">{t('hostDetail.git.strategy')}</span>
                       <div className="seg">
                         {(
                           [
-                            ['ff-only', '快进'],
-                            ['rebase', '变基'],
-                            ['reset', '强制对齐'],
+                            ['ff-only', t('hostDetail.git.strategyFf')],
+                            ['rebase', t('hostDetail.git.strategyRebase')],
+                            ['reset', t('hostDetail.git.strategyReset')],
                           ] as const
                         ).map(([k, lb]) => (
                           <button
@@ -2093,7 +2093,7 @@ export const HostDetailView: React.FC<Props> = ({
                           className="btn btn-secondary"
                         >
                           <Icon name="refresh" className="w-4 h-4" />
-                          <span>拉取并重启 {b.linkedService || '关联服务'}</span>
+                          <span>{t('hostDetail.git.pullAndRestart', { name: b.linkedService || t('hostDetail.git.linkedService') })}</span>
                         </button>
                       )}
                       <button
@@ -2102,7 +2102,7 @@ export const HostDetailView: React.FC<Props> = ({
                         className="btn btn-primary"
                       >
                         <Icon name="download" className="w-4 h-4" />
-                        <span>{isPulling ? '拉取中…' : '拉取'}</span>
+                        <span>{isPulling ? t('hostDetail.git.pulling') : t('hostDetail.git.pull')}</span>
                       </button>
                     </div>
                   </div>
@@ -2122,7 +2122,7 @@ export const HostDetailView: React.FC<Props> = ({
                           <div className="min-w-0">
                             <div className="text-[13px] font-medium">{s.title}</div>
                             <div className="mono text-[12px] text-[var(--mut)] break-all">
-                              {s.detail}
+                              {s.errorInfo ? payloadText(s.errorInfo) : s.detail}
                             </div>
                           </div>
                         </div>
@@ -2133,7 +2133,7 @@ export const HostDetailView: React.FC<Props> = ({
                   {/* Recent Commits */}
                   {st && st.commits.length > 0 && (
                     <div>
-                      <div className="text-[12px] font-medium text-[var(--mut)] mb-2">最近提交</div>
+                      <div className="text-[12px] font-medium text-[var(--mut)] mb-2">{t('hostDetail.git.recentCommits')}</div>
                       <div className="divide rounded-[14px] border hair">
                         {st.commits.map((c) => (
                           <div
@@ -2160,7 +2160,7 @@ export const HostDetailView: React.FC<Props> = ({
             className="add-dashed w-full justify-center h-11"
           >
             <Icon name="plus" className="w-3.5 h-3.5" />
-            绑定代码目录
+            {t('hostDetail.git.bindDir')}
           </button>
         </div>
       )}
@@ -2235,11 +2235,11 @@ export const HostDetailView: React.FC<Props> = ({
             </ServiceGrid>
           ) : (
             <div className="panel p-10 text-center">
-              <div className="text-[14px] font-semibold">这台主机上还没有关注的服务</div>
-              <div className="mt-1 text-[13px] text-[var(--mut)]">添加后可以在这里和服务页统一管理。</div>
+              <div className="text-[14px] font-semibold">{t('hostDetail.services.emptyTitle')}</div>
+              <div className="mt-1 text-[13px] text-[var(--mut)]">{t('hostDetail.services.emptyDesc')}</div>
               <button onClick={onAddService} className="btn btn-primary btn-sm mt-4">
                 <Icon name="plus" className="w-3.5 h-3.5" />
-                <span>添加服务</span>
+                <span>{t('hostDetail.services.add')}</span>
               </button>
             </div>
           )}

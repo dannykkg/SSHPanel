@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"github.com/pkg/sftp"
+
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 )
 
 const (
@@ -65,18 +68,19 @@ type DriveInfo struct {
 }
 
 type TransferProgress struct {
-	TaskID      string `json:"taskId"`
-	Filename    string `json:"filename"`
-	Direction   string `json:"direction"` // "upload" | "download"
-	Transferred int64  `json:"transferred"`
-	Total       int64  `json:"total"`
-	Pct         int    `json:"pct"`
-	SpeedBps    int64  `json:"speedBps,omitempty"`
-	FileIndex   int    `json:"fileIndex,omitempty"`
-	FileTotal   int    `json:"fileTotal,omitempty"`
-	Done        bool   `json:"done"`
-	Canceled    bool   `json:"canceled,omitempty"`
-	Err         string `json:"err,omitempty"`
+	TaskID      string          `json:"taskId"`
+	Filename    string          `json:"filename"`
+	Direction   string          `json:"direction"` // "upload" | "download"
+	Transferred int64           `json:"transferred"`
+	Total       int64           `json:"total"`
+	Pct         int             `json:"pct"`
+	SpeedBps    int64           `json:"speedBps,omitempty"`
+	FileIndex   int             `json:"fileIndex,omitempty"`
+	FileTotal   int             `json:"fileTotal,omitempty"`
+	Done        bool            `json:"done"`
+	Canceled    bool            `json:"canceled,omitempty"`
+	Err         string          `json:"err,omitempty"`
+	ErrInfo     *apperr.Payload `json:"errInfo,omitempty"`
 }
 
 type DownloadBatchResult struct {
@@ -110,7 +114,7 @@ func (p *Pool) getSFTP(ctx context.Context, hostID string) (*sftp.Client, error)
 	}
 	sc, err := sftp.NewClient(pc.client)
 	if err != nil {
-		return nil, fmt.Errorf("初始化 SFTP 通道失败: %w", err)
+		return nil, apperr.Wrap(err, "sshpool.sftp_init_failed", "failed to open SFTP channel")
 	}
 	pc.sftpClient = sc
 	return sc, nil
@@ -219,9 +223,9 @@ func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry
 		if derr == nil && len(drives) > 0 {
 			entries := make([]FileEntry, 0, len(drives))
 			for _, d := range drives {
-				sizeLabel := "磁盘"
+				sizeLabel := i18n.T("sshpool.drive_label")
 				if d.TotalGB > 0 {
-					sizeLabel = fmt.Sprintf("%.0f GB (余 %.0f GB)", d.TotalGB, d.FreeGB)
+					sizeLabel = i18n.T("sshpool.drive_size", "total", fmt.Sprintf("%.0f", d.TotalGB), "free", fmt.Sprintf("%.0f", d.FreeGB))
 				}
 				entries = append(entries, FileEntry{
 					Name:      d.Name,
@@ -243,7 +247,7 @@ func (p *Pool) ListDir(ctx context.Context, hostID, dirPath string) ([]FileEntry
 	}
 	infos, err := sc.ReadDir(dirPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取目录 %s 失败: %w", dirPath, err)
+		return nil, apperr.Wrap(err, "sshpool.read_dir_failed", "failed to read directory {path}", "path", dirPath)
 	}
 	entries := make([]FileEntry, 0, len(infos))
 	for _, info := range infos {
@@ -298,10 +302,10 @@ func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (str
 		return "", err
 	}
 	if info.IsDir() {
-		return "", errors.New("目标是目录，无法作为文本编辑")
+		return "", apperr.New("sshpool.edit_target_is_dir", "target is a directory and cannot be edited as text")
 	}
 	if info.Size() > MaxEditableFileBytes {
-		return "", fmt.Errorf("%w: 文件大小 %s 超过 2 MB 编辑上限，建议下载或查看末尾日志", ErrFileTooLarge, humanBytes(info.Size()))
+		return "", apperr.Wrap(ErrFileTooLarge, "sshpool.file_too_large", "file size {size} exceeds the 2 MB edit limit; download it or view the end of the log instead", "size", humanBytes(info.Size()))
 	}
 	f, err := sc.Open(remotePath)
 	if err != nil {
@@ -318,7 +322,7 @@ func (p *Pool) ReadTextFile(ctx context.Context, hostID, remotePath string) (str
 		sampleLen = 512
 	}
 	if bytes.IndexByte(data[:sampleLen], 0) != -1 {
-		return "", fmt.Errorf("%w: 检测到二进制文件，请直接下载查看", ErrBinaryFile)
+		return "", apperr.Wrap(ErrBinaryFile, "sshpool.binary_file", "binary file detected; download it to view")
 	}
 	return string(data), nil
 }
@@ -340,10 +344,10 @@ func (p *Pool) ReadFileLineRange(ctx context.Context, hostID, remotePath string,
 		startLine = 1
 	}
 	if endLine < startLine {
-		return FileLogChunk{}, errors.New("结束行号不能小于起始行号")
+		return FileLogChunk{}, apperr.New("sshpool.line_range_invalid", "end line cannot be less than start line")
 	}
 	if endLine-startLine+1 > MaxLogFetchLines {
-		return FileLogChunk{}, fmt.Errorf("单次最多加载 %d 行，请缩小行号区间", MaxLogFetchLines)
+		return FileLogChunk{}, apperr.New("sshpool.line_range_too_large", "at most {max} lines can be loaded at once; narrow the line range", "max", MaxLogFetchLines)
 	}
 	var cmd string
 	if p.IsWindowsHost(hostID) {
@@ -416,7 +420,7 @@ func (p *Pool) WriteTextFile(ctx context.Context, hostID, remotePath, content st
 	}
 	f, err := sc.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return fmt.Errorf("写入文件 %s 失败: %w", remotePath, err)
+		return apperr.Wrap(err, "sshpool.write_file_failed", "failed to write file {path}", "path", remotePath)
 	}
 	defer f.Close()
 	if _, err := io.WriteString(f, content); err != nil {
@@ -451,7 +455,7 @@ func (p *Pool) DeletePath(ctx context.Context, hostID, remotePath string) error 
 	}
 	osFamily := p.HostOSFamily(hostID)
 	if IsProtectedRootPath(osFamily, remotePath) {
-		return errors.New("禁止删除根目录或磁盘根路径")
+		return apperr.New("sshpool.delete_root_forbidden", "deleting the root directory or a drive root is not allowed")
 	}
 	remotePath = NormalizeSFTPPath(osFamily, remotePath)
 	sc, err := p.GetSFTP(ctx, hostID)
@@ -566,12 +570,12 @@ func downloadSFTPFile(ctx context.Context, sc *sftp.Client, remotePath, localPat
 
 func safeLocalChild(parent, name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("非法的目标文件名: %q", name)
+		return "", apperr.New("sshpool.invalid_target_name", "invalid target file name: {name}", "name", strconv.Quote(name))
 	}
 	joined := filepath.Join(parent, name)
 	rel, err := filepath.Rel(parent, joined)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("非法的目标路径: %q", name)
+		return "", apperr.New("sshpool.invalid_target_path", "invalid target path: {name}", "name", strconv.Quote(name))
 	}
 	return joined, nil
 }
@@ -595,10 +599,10 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 		cleaned = append(cleaned, rp)
 	}
 	if len(cleaned) == 0 {
-		return DownloadBatchResult{}, errors.New("未选择要下载的路径")
+		return DownloadBatchResult{}, apperr.New("sshpool.download_no_paths", "no paths selected for download")
 	}
 	if strings.TrimSpace(localDir) == "" {
-		return DownloadBatchResult{}, errors.New("目标目录不能为空")
+		return DownloadBatchResult{}, apperr.New("sshpool.download_dest_empty", "destination folder is required")
 	}
 	if err := os.MkdirAll(localDir, 0o755); err != nil {
 		return DownloadBatchResult{}, err
@@ -609,7 +613,7 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 	if len(cleaned) == 1 {
 		lastFilename = path.Base(strings.TrimSuffix(strings.ReplaceAll(cleaned[0], `\`, "/"), "/"))
 	} else {
-		lastFilename = fmt.Sprintf("%d 项", len(cleaned))
+		lastFilename = i18n.T("sshpool.download_items", "count", len(cleaned))
 	}
 	fileProgress := func(tp TransferProgress) {
 		if tp.Filename != "" {
@@ -621,6 +625,7 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 		// Keep batch task active across individual files; final completion is emitted once below.
 		tp.Done = false
 		tp.Err = ""
+		tp.ErrInfo = nil
 		tp.Canceled = false
 		tp.FileIndex = res.FileCount + 1
 		onProgress(tp)
@@ -641,7 +646,7 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 			if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 				tp.Canceled = true
 			} else {
-				tp.Err = runErr.Error()
+				tp.Err, tp.ErrInfo = runErr.Error(), apperr.ToPayload(runErr)
 			}
 		} else {
 			tp.Pct = 100
@@ -694,7 +699,7 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 		}
 		st, err := sc.Stat(cleanRemote)
 		if err != nil {
-			rerr := fmt.Errorf("无法读取 %s: %w", cleanRemote, err)
+			rerr := apperr.Wrap(err, "sshpool.stat_failed", "cannot read {path}", "path", cleanRemote)
 			emitBatchFinal(rerr)
 			return res, rerr
 		}
@@ -719,7 +724,7 @@ const maxDownloadDepth = 64
 
 func downloadSFTPDirRecursive(ctx context.Context, sc *sftp.Client, remoteDir, localDir, taskID string, depth int, res *DownloadBatchResult, onProgress func(TransferProgress)) error {
 	if depth > maxDownloadDepth {
-		return fmt.Errorf("目录嵌套层级超过 %d 层: %s", maxDownloadDepth, remoteDir)
+		return apperr.New("sshpool.dir_too_deep", "directory nesting exceeds {max} levels: {path}", "max", maxDownloadDepth, "path", remoteDir)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -731,7 +736,7 @@ func downloadSFTPDirRecursive(ctx context.Context, sc *sftp.Client, remoteDir, l
 
 	entries, err := sc.ReadDir(remoteDir)
 	if err != nil {
-		return fmt.Errorf("读取目录 %s 失败: %w", remoteDir, err)
+		return apperr.Wrap(err, "sshpool.read_dir_failed", "failed to read directory {path}", "path", remoteDir)
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, entry := range entries {
@@ -776,7 +781,7 @@ func downloadSFTPDirRecursive(ctx context.Context, sc *sftp.Client, remoteDir, l
 
 func downloadLocalPathRecursive(ctx context.Context, srcPath, dstPath, taskID string, depth int, res *DownloadBatchResult, onProgress func(TransferProgress)) error {
 	if depth > maxDownloadDepth {
-		return fmt.Errorf("目录嵌套层级超过 %d 层: %s", maxDownloadDepth, srcPath)
+		return apperr.New("sshpool.dir_too_deep", "directory nesting exceeds {max} levels: {path}", "max", maxDownloadDepth, "path", srcPath)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -788,11 +793,11 @@ func downloadLocalPathRecursive(ctx context.Context, srcPath, dstPath, taskID st
 	absSrc, _ := filepath.Abs(srcPath)
 	absDst, _ := filepath.Abs(dstPath)
 	if absSrc == absDst {
-		return fmt.Errorf("源路径与目标路径相同: %s", srcPath)
+		return apperr.New("sshpool.copy_same_path", "source and destination are the same: {path}", "path", srcPath)
 	}
 	if st.IsDir() {
 		if rel, rerr := filepath.Rel(absSrc, absDst); rerr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return fmt.Errorf("不能将目录 %s 复制到其自身子目录中", srcPath)
+			return apperr.New("sshpool.copy_into_self", "cannot copy directory {path} into its own subdirectory", "path", srcPath)
 		}
 		if err := os.MkdirAll(dstPath, 0o755); err != nil {
 			return err

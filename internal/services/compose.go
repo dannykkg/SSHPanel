@@ -3,7 +3,6 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -11,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -43,7 +44,7 @@ func detectComposeCmd(ctx context.Context, pool *sshpool.Pool, hostID string) (s
 	if err2 == nil && strings.Contains(strings.ToLower(out2), "compose") {
 		return "docker-compose", needsSudo, nil
 	}
-	return "", false, errors.New("未检测到 docker compose 或 docker-compose")
+	return "", false, apperr.New("services.compose_not_found", "docker compose or docker-compose not found")
 }
 
 func ListComposeProjects(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) ([]ComposeProject, error) {
@@ -210,7 +211,7 @@ func ValidateComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDi
 		}
 		return false, firstNonEmpty(strings.TrimSpace(out), err.Error()), nil
 	}
-	return true, "Compose 语法校验通过", nil
+	return true, i18n.T("services.compose.validate_ok"), nil
 }
 
 type ComposeFileReadResult struct {
@@ -222,7 +223,7 @@ type ComposeFileReadResult struct {
 // missing files (Exists=false) from permission errors (escalates to ExecSudo rather than returning blank!).
 func ReadComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, filePath string) (ComposeFileReadResult, error) {
 	if strings.TrimSpace(filePath) == "" {
-		return ComposeFileReadResult{}, errors.New("文件路径不能为空")
+		return ComposeFileReadResult{}, apperr.New("services.file_path_required", "file path is required")
 	}
 	content, err := pool.ReadTextFile(ctx, hostID, filePath)
 	if err == nil {
@@ -248,7 +249,7 @@ func ReadComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, filePath s
 
 func SaveComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDir, filePath, content string, isEnv bool) (string, error) {
 	if strings.TrimSpace(filePath) == "" {
-		return "", errors.New("文件路径不能为空")
+		return "", apperr.New("services.file_path_required", "file path is required")
 	}
 	if !isEnv {
 		ok, msg, err := ValidateComposeFile(ctx, pool, hostID, workDir, content)
@@ -256,7 +257,7 @@ func SaveComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDir, f
 			return "", err
 		}
 		if !ok {
-			return msg, errors.New("Compose 配置校验失败: " + msg)
+			return msg, apperr.New("services.compose_validate_failed", "Compose config validation failed: {detail}", "detail", msg)
 		}
 	}
 	// Backup old file if it exists, preserve mode/owner, and write atomically via mktemp.
@@ -271,11 +272,11 @@ func SaveComposeFile(ctx context.Context, pool *sshpool.Pool, hostID, workDir, f
 			if err2 != nil {
 				return strings.TrimSpace(out2), err2
 			}
-			return "保存成功（已自动备份）", nil
+			return i18n.T("services.compose.saved"), nil
 		}
-		return strings.TrimSpace(out), fmt.Errorf("保存失败: %s", firstNonEmpty(strings.TrimSpace(out), err.Error()))
+		return strings.TrimSpace(out), apperr.New("services.compose_save_failed", "save failed: {detail}", "detail", firstNonEmpty(strings.TrimSpace(out), err.Error()))
 	}
-	return "保存成功（已自动备份）", nil
+	return i18n.T("services.compose.saved"), nil
 }
 
 func buildComposeBaseCmd(composeCmd, workDir, configFile, projectName string) string {
@@ -315,7 +316,7 @@ func RunComposeActionWithProject(ctx context.Context, pool *sshpool.Pool, hostID
 	case "pull-up":
 		cmd = base + " pull && " + base + " up -d"
 	default:
-		return "", fmt.Errorf("不支持的 Compose 操作: %s", action)
+		return "", apperr.New("services.compose_unsupported_action", "unsupported Compose action: {action}", "action", action)
 	}
 	if workDir != "" {
 		cmd = "cd " + sshpool.ShellQuote(workDir) + " && " + cmd

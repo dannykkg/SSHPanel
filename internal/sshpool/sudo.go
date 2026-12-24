@@ -3,10 +3,11 @@ package sshpool
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
+
+	"sshpanel/internal/apperr"
 )
 
 const (
@@ -16,7 +17,7 @@ const (
 	sudoNeedsPasswd
 )
 
-var ErrSudoPasswordRequired = errors.New("SUDO_PASSWORD_REQUIRED: 当前操作需要 sudo 密码")
+var ErrSudoPasswordRequired = apperr.New("sshpool.sudo_password_required", "SUDO_PASSWORD_REQUIRED: sudo password required for this operation")
 
 // SetHostSudoPassword verifies and caches a session-only sudo password for hostID in memory.
 // If useHostSSHPassword is true, uses the host's saved SSH login password from Vault.
@@ -26,10 +27,10 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 	}
 	if p.IsLocalHost(hostID) {
 		if useHostSSHPassword {
-			return errors.New("本机节点未保存登录密码，请手动输入本机 sudo 密码")
+			return apperr.New("sshpool.local_sudo_no_saved_password", "the local machine has no saved login password; enter the local sudo password manually")
 		}
 		if len(password) == 0 {
-			return errors.New("sudo 密码不能为空")
+			return apperr.New("sshpool.sudo_password_empty", "sudo password is required")
 		}
 		pwd := append([]byte(nil), password...)
 		defer clear(pwd)
@@ -45,7 +46,7 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 			if msg == "" {
 				msg = err.Error()
 			}
-			return fmt.Errorf("sudo 密码验证失败: %s", msg)
+			return apperr.New("sshpool.sudo_verify_failed", "sudo password verification failed: {detail}", "detail", msg)
 		}
 
 		p.localMu.Lock()
@@ -64,19 +65,19 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 		}
 		defer sec.Zero()
 		if len(sec.Password) == 0 {
-			return errors.New("该主机未保存 SSH 登录密码，请手动输入 sudo 密码")
+			return apperr.New("sshpool.sudo_no_saved_password", "this host has no saved SSH login password; enter the sudo password manually")
 		}
 		pwd = append([]byte(nil), sec.Password...)
 	} else {
 		if len(password) == 0 {
-			return errors.New("sudo 密码不能为空")
+			return apperr.New("sshpool.sudo_password_empty", "sudo password is required")
 		}
 		pwd = append([]byte(nil), password...)
 	}
 	defer clear(pwd)
 
 	if p.IsWindowsHost(hostID) {
-		return errors.New("Windows 主机不使用 sudo 密码")
+		return apperr.New("sshpool.sudo_windows_unsupported", "Windows hosts do not use a sudo password")
 	}
 
 	if _, err := p.getOrConnect(ctx, hostID); err != nil {
@@ -95,7 +96,7 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("sudo 密码验证失败: %s", msg)
+		return apperr.New("sshpool.sudo_verify_failed", "sudo password verification failed: {detail}", "detail", msg)
 	}
 
 	// Re-fetch current pooledConn after ExecWithStdin in case a transparent reconnect replaced it.

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/relay/wsconn"
 	"sshpanel/internal/store"
@@ -21,12 +22,13 @@ import (
 )
 
 type RelayRuntimeState struct {
-	RelayID     string           `json:"relayId"`
-	Connected   bool             `json:"connected"`
-	NamespaceID string           `json:"namespaceId,omitempty"`
-	Version     string           `json:"version,omitempty"`
-	LastError   string           `json:"lastError,omitempty"`
-	Nodes       []proto.NodeInfo `json:"nodes"`
+	RelayID       string           `json:"relayId"`
+	Connected     bool             `json:"connected"`
+	NamespaceID   string           `json:"namespaceId,omitempty"`
+	Version       string           `json:"version,omitempty"`
+	LastError     string           `json:"lastError,omitempty"`
+	LastErrorInfo *apperr.Payload  `json:"lastErrorInfo,omitempty"`
+	Nodes         []proto.NodeInfo `json:"nodes"`
 }
 
 type JoinBundleResult struct {
@@ -151,7 +153,7 @@ func (m *Manager) resolveDialConfig(relayID string) (store.RelayProfile, wsconn.
 	}
 	rp, ok := m.store.GetRelay(relayID)
 	if !ok {
-		return store.RelayProfile{}, wsconn.DialConfig{}, fmt.Errorf("未找到中转服务器配置 %s", relayID)
+		return store.RelayProfile{}, wsconn.DialConfig{}, apperr.New("relay.profile_not_found", "relay server config {id} not found", "id", relayID)
 	}
 	sec, err := m.vault.GetRelaySecretCopy(relayID)
 	if err != nil {
@@ -160,7 +162,7 @@ func (m *Manager) resolveDialConfig(relayID string) (store.RelayProfile, wsconn.
 	token := string(sec.MasterToken)
 	sec.Zero()
 	if token == "" {
-		return store.RelayProfile{}, wsconn.DialConfig{}, fmt.Errorf("中转服务器「%s」缺少 Master Token", rp.Name)
+		return store.RelayProfile{}, wsconn.DialConfig{}, apperr.New("relay.master_token_missing", "relay server \"{name}\" has no Master Token", "name", rp.Name)
 	}
 	return rp, wsconn.DialConfig{
 		Endpoint:        rp.Endpoint,
@@ -175,22 +177,22 @@ func (m *Manager) resolveDialConfig(relayID string) (store.RelayProfile, wsconn.
 // returning a standard net.Conn ready for ssh.NewClientConn.
 func (m *Manager) DialNode(ctx context.Context, relayID, nodeID string) (net.Conn, error) {
 	if relayID == "" || nodeID == "" {
-		return nil, errors.New("缺少 RelayID 或 NodeID")
+		return nil, apperr.New("relay.dial_ids_missing", "missing relay ID or node ID")
 	}
 	rp, cfg, err := m.resolveDialConfig(relayID)
 	if err != nil {
 		return nil, err
 	}
 	if !rp.Enabled {
-		return nil, fmt.Errorf("中转服务器「%s」已停用", rp.Name)
+		return nil, apperr.New("relay.profile_disabled", "relay server \"{name}\" is disabled", "name", rp.Name)
 	}
 
 	ws, resp, err := wsconn.DialWebSocket(ctx, cfg, "/ws/dial?nodeId="+url.QueryEscape(nodeID))
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("中转服务器「%s」认证失败（Master Token 无效）", rp.Name)
+			return nil, apperr.New("relay.dial_unauthorized", "authentication with relay server \"{name}\" failed (invalid Master Token)", "name", rp.Name)
 		}
-		return nil, fmt.Errorf("连接中转服务器「%s」失败: %w", rp.Name, err)
+		return nil, apperr.Wrap(err, "relay.dial_failed", "failed to connect to relay server \"{name}\"", "name", rp.Name)
 	}
 
 	// Read single DialHandshake JSON frame before switching into raw SSH binary piping
@@ -198,17 +200,16 @@ func (m *Manager) DialNode(ctx context.Context, relayID, nodeID string) (net.Con
 	var hs proto.DialHandshake
 	if err := ws.ReadJSON(&hs); err != nil {
 		_ = ws.Close()
-		return nil, fmt.Errorf("等待中转通道握手失败: %w", err)
+		return nil, apperr.Wrap(err, "relay.handshake_failed", "relay channel handshake failed")
 	}
 	_ = ws.SetReadDeadline(time.Time{})
 
 	if !hs.OK {
 		_ = ws.Close()
-		msg := hs.Error
-		if msg == "" {
-			msg = "中转通道建立失败"
+		if hs.Error == "" {
+			return nil, apperr.New("relay.channel_failed", "failed to establish relay channel")
 		}
-		return nil, errors.New(msg)
+		return nil, errors.New(hs.Error)
 	}
 
 	return wsconn.NewWSConn(ws), nil
@@ -267,12 +268,14 @@ func (m *Manager) watchRelayLoop(ctx context.Context, sub *relaySub, rp store.Re
 			return
 		}
 		errMsg := ""
+		var errInfo *apperr.Payload
 		if err != nil {
-			errMsg = err.Error()
+			errMsg, errInfo = err.Error(), apperr.ToPayload(err)
 		}
 		m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 			st.Connected = false
 			st.LastError = errMsg
+			st.LastErrorInfo = errInfo
 		})
 
 		select {
@@ -295,7 +298,7 @@ func (m *Manager) watchRelayOnce(ctx context.Context, sub *relaySub, relayID str
 	ws, resp, err := wsconn.DialWebSocket(ctx, cfg, "/ws/control")
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusUnauthorized {
-			return errors.New("Master Token 认证失败")
+			return apperr.New("relay.master_token_unauthorized", "Master Token authentication failed")
 		}
 		return err
 	}
@@ -322,6 +325,7 @@ func (m *Manager) watchRelayOnce(ctx context.Context, sub *relaySub, relayID str
 	m.emitStateForSub(sub, func(st *RelayRuntimeState) {
 		st.Connected = true
 		st.LastError = ""
+		st.LastErrorInfo = nil
 	})
 
 	hbDone := make(chan struct{})
@@ -437,7 +441,7 @@ func (m *Manager) CheckRelayStatus(ctx context.Context, endpoint, certFingerprin
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return proto.ServerStatusResponse{}, fmt.Errorf("连接 Relay 失败: %w", err)
+		return proto.ServerStatusResponse{}, apperr.Wrap(err, "relay.connect_failed", "failed to connect to Relay")
 	}
 	defer resp.Body.Close()
 
@@ -449,7 +453,7 @@ func (m *Manager) CheckRelayStatus(ctx context.Context, endpoint, certFingerprin
 		if json.Unmarshal(body, &errObj) == nil && errObj.Error != "" {
 			return proto.ServerStatusResponse{}, errors.New(errObj.Error)
 		}
-		return proto.ServerStatusResponse{}, fmt.Errorf("Relay 状态检查失败（HTTP %d）", resp.StatusCode)
+		return proto.ServerStatusResponse{}, apperr.New("relay.status_failed", "Relay status check failed (HTTP {status})", "status", resp.StatusCode)
 	}
 	var out proto.ServerStatusResponse
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -484,7 +488,7 @@ func (m *Manager) FetchNodes(ctx context.Context, relayID string) ([]proto.NodeI
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("拉取节点列表失败（HTTP %d）", resp.StatusCode)
+		return nil, apperr.New("relay.list_nodes_failed", "failed to fetch node list (HTTP {status})", "status", resp.StatusCode)
 	}
 	var nodes []proto.NodeInfo
 	if err := json.Unmarshal(body, &nodes); err != nil {
@@ -529,7 +533,7 @@ func (m *Manager) CreateJoinBundle(ctx context.Context, relayID, label string, t
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	if resp.StatusCode != http.StatusOK {
-		return JoinBundleResult{}, fmt.Errorf("生成配对码失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return JoinBundleResult{}, apperr.New("relay.join_token_failed", "failed to create pairing code (HTTP {status}): {detail}", "status", resp.StatusCode, "detail", strings.TrimSpace(string(body)))
 	}
 
 	var res proto.CreateJoinTokenResponse
@@ -601,7 +605,7 @@ func (m *Manager) RevokeNode(ctx context.Context, relayID, nodeID string) error 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16*1024))
-		return fmt.Errorf("吊销设备失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return apperr.New("relay.revoke_node_failed", "failed to revoke device (HTTP {status}): {detail}", "status", resp.StatusCode, "detail", strings.TrimSpace(string(body)))
 	}
 	m.emitState(relayID, func(st *RelayRuntimeState) {
 		removeNode(&st.Nodes, nodeID)

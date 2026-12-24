@@ -2,6 +2,9 @@ import React, { useState } from 'react';
 import { api } from '../api/backend';
 import type { VaultState } from '../types';
 import { Icon } from './Icons';
+import { useI18n } from '../i18n';
+import { changeLanguage } from '../i18n/apply';
+import { errorText } from '../i18n/errors';
 
 interface Props {
   vaultState: VaultState;
@@ -13,6 +16,7 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
   const [confirm, setConfirm] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  const { t, lang } = useI18n();
 
   const isInit = vaultState === 'uninitialized';
 
@@ -20,11 +24,11 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
     e.preventDefault();
     setErr('');
     if (pwd.length < 4) {
-      setErr('主密码至少 4 位');
+      setErr(t('components.lock.pwdTooShort'));
       return;
     }
     if (isInit && pwd !== confirm) {
-      setErr('两次输入的主密码不一致');
+      setErr(t('components.lock.pwdMismatch'));
       return;
     }
     setBusy(true);
@@ -38,7 +42,7 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
       setConfirm('');
       onUnlocked();
     } catch (ex: any) {
-      setErr(String(ex?.message || ex || '解锁失败'));
+      setErr(errorText(ex, t('components.lock.unlockFailed')));
     } finally {
       setBusy(false);
     }
@@ -51,12 +55,10 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
           <Icon name={isInit ? 'shield' : 'lock'} className="w-6 h-6" />
         </div>
         <h2 className="mt-5 text-[20px] font-semibold tracking-tight m-0">
-          {isInit ? '创建本地加密 Vault' : 'Vault 已锁定'}
+          {isInit ? t('components.lock.initTitle') : t('components.lock.lockedTitle')}
         </h2>
         <p className="mt-1.5 text-[13px] text-[var(--mut)] m-0 leading-relaxed">
-          {isInit
-            ? '设置一个主密码保护所有服务器密码、SSH 密钥与 Git 凭据。'
-            : '输入主密码继续。锁定期间 AI 鉴权自动断开。'}
+          {isInit ? t('components.lock.initDesc') : t('components.lock.lockedDesc')}
         </p>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-3 text-left">
@@ -65,7 +67,7 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
             autoFocus
             value={pwd}
             onChange={(e) => setPwd(e.target.value)}
-            placeholder={isInit ? '设置主密码（至少 4 位）' : '输入主密码'}
+            placeholder={isInit ? t('components.lock.initPlaceholder') : t('components.lock.unlockPlaceholder')}
             className="field text-center"
             style={{ height: 42, fontSize: 15 }}
           />
@@ -74,14 +76,14 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
               type="password"
               value={confirm}
               onChange={(e) => setConfirm(e.target.value)}
-              placeholder="再次确认主密码"
+              placeholder={t('components.lock.confirmPlaceholder')}
               className="field text-center"
               style={{ height: 42, fontSize: 15 }}
             />
           )}
           {isInit && pwd.length > 0 && pwd.length < 8 && (
             <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-400 text-[11.5px] text-center">
-              当前密码较短（少于 8 位），建议使用更长的主密码以提升离线抗破解强度
+              {t('components.lock.weakPwd')}
             </div>
           )}
           {err && (
@@ -92,12 +94,24 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
             disabled={busy}
             className="btn btn-primary btn-lg w-full"
           >
-            {busy ? '处理中…' : isInit ? '创建并进入工作台' : '解锁'}
+            {busy ? t('common.processing') : isInit ? t('components.lock.createAndEnter') : t('components.lock.unlock')}
           </button>
         </form>
 
-        <div className="mt-5 text-[12px] text-[var(--mut)]">
-          Argon2id · AES-256-GCM · 仅存于本机，不读写 ~/.ssh
+        <div className="mt-5 text-[12px] text-[var(--mut)]">{t('components.lock.footer')}</div>
+
+        <div className="mt-3 flex justify-center gap-1 text-[12px]">
+          {(['zh-CN', 'en'] as const).map((l) => (
+            <button
+              key={l}
+              type="button"
+              onClick={() => void changeLanguage(l).catch(() => {})}
+              className={`btn btn-ghost btn-sm ${lang === l ? 'text-[var(--txt)]' : 'text-[var(--mut)]'}`}
+              aria-pressed={lang === l}
+            >
+              {l === 'zh-CN' ? t('common.langZh') : t('common.langEn')}
+            </button>
+          ))}
         </div>
       </div>
     </div>

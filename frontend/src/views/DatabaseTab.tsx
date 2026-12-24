@@ -6,6 +6,8 @@ import { Icon, Tile } from '../components/Icons';
 import { SQLWorkbench } from '../components/db/SQLWorkbench';
 import { RedisWorkbench } from '../components/db/RedisWorkbench';
 import { MongoWorkbench } from '../components/db/MongoWorkbench';
+import { useI18n } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 interface Props {
   host: HostMeta;
@@ -21,6 +23,7 @@ const ENGINE_META: Record<DBEngine, { label: string; hue: string; defaultPort: n
 };
 
 export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }) => {
+  const { t } = useI18n();
   const [conns, setConns] = useState<DBConnMeta[]>([]);
   const [activeId, setActiveId] = useState('');
   const [discovered, setDiscovered] = useState<DiscoveredDB[]>([]);
@@ -77,9 +80,9 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
     try {
       const found = await api.discoverHostDBs(host.id);
       setDiscovered(found);
-      if (found.length === 0) onToast('未在当前主机检测到常见数据库监听端口');
+      if (found.length === 0) onToast(t('db.tab.noneDetected'));
     } catch (e: any) {
-      onToast(`自动探测失败：${e?.message || e}`);
+      onToast(t('db.tab.discoverFailed', { err: errorText(e) }));
     } finally {
       setDiscovering(false);
     }
@@ -119,13 +122,13 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
     if (!draft) return;
     try {
       const saved = await api.saveDBConn(draft, draftPwd);
-      onToast(`已保存数据库连接 ${saved.name}`);
+      onToast(t('db.tab.connSaved', { name: saved.name }));
       setModalOpen(false);
       setDisconnectedIds((p) => ({ ...p, [saved.id]: false }));
       await loadConns();
       setActiveId(saved.id);
     } catch (e: any) {
-      onToast(`保存失败：${e?.message || e}`);
+      onToast(t('db.tab.saveFailed', { err: errorText(e) }));
     }
   };
 
@@ -135,9 +138,9 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
     setTestMsg('');
     try {
       const ver = await api.testDBConn(draft, draftPwd);
-      setTestMsg(`✓ 连接成功：${ver}`);
+      setTestMsg(`✓ ${t('db.tab.testOk', { ver })}`);
     } catch (e: any) {
-      setTestMsg(`✗ ${e?.message || e}`);
+      setTestMsg(`✗ ${errorText(e)}`);
     } finally {
       setTesting(false);
     }
@@ -145,13 +148,13 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
 
   const deleteConn = (c: DBConnMeta) => {
     onRequestConfirm({
-      title: `删除数据库连接 ${c.name}`,
-      description: '仅删除本地保存的连接配置与密码，不会影响远程数据库。',
-      confirmLabel: '确认删除',
+      title: t('db.tab.deleteTitle', { name: c.name }),
+      description: t('db.tab.deleteDesc'),
+      confirmLabel: t('db.tab.confirmDelete'),
       risk: 'danger',
       onConfirm: async () => {
         await api.deleteDBConn(c.id);
-        onToast(`已删除 ${c.name}`);
+        onToast(t('db.tab.deleted', { name: c.name }));
         await loadConns();
       },
     });
@@ -162,9 +165,9 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       const info = await api.startLocalForward(host.id, c.name, `${c.addr}:${c.port}`, 0);
       setTunnels((p) => [...p, info]);
       navigator.clipboard?.writeText(info.localAddr).catch(() => {});
-      onToast(`已开启本地端口转发 ${info.localAddr}（已复制，可在 DataGrip / Navicat 直接连接）`);
+      onToast(t('db.tab.forwardStarted', { addr: info.localAddr }));
     } catch (e: any) {
-      onToast(`开启转发失败：${e?.message || e}`);
+      onToast(t('db.tab.forwardFailed', { err: errorText(e) }));
     }
   };
 
@@ -173,9 +176,9 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       await api.closeDBConn(c.id);
       setDisconnectedIds((p) => ({ ...p, [c.id]: true }));
       setActiveConnIds((p) => p.filter((id) => id !== c.id));
-      onToast(`已断开「${c.name}」的数据库连接，底层资源已释放`);
+      onToast(t('db.tab.disconnected', { name: c.name }));
     } catch (e: any) {
-      onToast(`断开失败：${e?.message || e}`);
+      onToast(t('db.tab.disconnectFailed', { err: errorText(e) }));
     }
   };
 
@@ -220,7 +223,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                       <span>{c.name}</span>
                       <span
                         className={`dot dot-still ${isConnected ? 'dot-ok' : 'dot-off'}`}
-                        title={isConnected ? '已保持连接（45 分钟无操作自动断开）' : '未连接 / 已释放'}
+                        title={isConnected ? t('db.tab.keptAlive') : t('db.tab.notConnected')}
                       />
                     </div>
                     <div className="mono text-[10.5px] text-[var(--mut)]">
@@ -232,7 +235,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
             })}
             {conns.length === 0 && (
               <span className="text-[13px] text-[var(--mut)]">
-                尚未添加数据库连接，可点击右侧「自动发现」或「添加连接」
+                {t('db.tab.emptyHint')}
               </span>
             )}
           </div>
@@ -240,11 +243,11 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
           <div className="flex items-center gap-1.5 shrink-0">
             <button type="button" className="btn btn-sm" onClick={runDiscover} disabled={discovering}>
               <Icon name="sparkles" className="w-3.5 h-3.5" />
-              {discovering ? '探测中…' : '自动发现'}
+              {discovering ? t('db.tab.discovering') : t('db.tab.discover')}
             </button>
             <button type="button" className="btn btn-primary btn-sm" onClick={() => openNewConn()}>
               <Icon name="plus" className="w-3.5 h-3.5" />
-              添加连接
+              {t('db.tab.addConn')}
             </button>
           </div>
         </div>
@@ -255,12 +258,12 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
             <span className="mono text-[var(--mut)] flex items-center gap-2">
               <span className={`dot dot-still ${activeIsConnected ? 'dot-ok' : 'dot-off'}`} />
               <span>
-                {host.isLocal ? '本机直连' : 'SSH 隧道直连'} {activeConn.addr}:{activeConn.port}
+                {host.isLocal ? t('db.tab.directLocal') : t('db.tab.directSsh')} {activeConn.addr}:{activeConn.port}
                 {activeConn.source === 'docker' && activeConn.containerName
-                  ? ` · 容器 ${activeConn.containerName}`
+                  ? t('db.tab.containerSuffix', { name: activeConn.containerName })
                   : ''}
               </span>
-              <span className="text-[11px] opacity-75">· 空闲 45 分钟自动释放</span>
+              <span className="text-[11px] opacity-75">{t('db.tab.idleRelease')}</span>
             </span>
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
               {activeIsManuallyDisconnected ? (
@@ -270,28 +273,28 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                   onClick={() => reconnectConn(activeConn)}
                 >
                   <Icon name="refresh" className="w-3.5 h-3.5" />
-                  重新连接
+                  {t('db.tab.reconnect')}
                 </button>
               ) : (
                 <button
                   type="button"
                   className="btn btn-sm text-[var(--warn)]"
                   onClick={() => disconnectConn(activeConn)}
-                  title={host.isLocal ? '立即关闭该数据库连接并释放连接池' : '立即关闭该数据库连接并释放底层 SSH 通道'}
+                  title={host.isLocal ? t('db.tab.disconnectTipLocal') : t('db.tab.disconnectTipSsh')}
                 >
                   <Icon name="stop" className="w-3.5 h-3.5" />
-                  断开连接
+                  {t('db.tab.disconnect')}
                 </button>
               )}
               {!host.isLocal && (
                 <button type="button" className="btn btn-sm" onClick={() => startForwardForConn(activeConn)}>
                   <Icon name="link" className="w-3.5 h-3.5" />
-                  映射到本地端口
+                  {t('db.tab.forwardLocal')}
                 </button>
               )}
               <button type="button" className="btn btn-sm" onClick={() => openEditConn(activeConn)}>
                 <Icon name="edit" className="w-3.5 h-3.5" />
-                编辑
+                {t('common.edit')}
               </button>
               <button
                 type="button"
@@ -307,26 +310,26 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
         {/* Active local tunnels bar */}
         {tunnels.length > 0 && (
           <div className="pt-2 border-t hair flex flex-wrap items-center gap-2 text-[12px]">
-            <span className="text-[var(--mut)]">活跃本地转发：</span>
-            {tunnels.map((t) => (
-              <span key={t.id} className="pill pill-acc mono gap-1.5">
-                {t.label}: {t.localAddr} → {t.remoteAddr}
+            <span className="text-[var(--mut)]">{t('db.tab.activeForwards')}</span>
+            {tunnels.map((tun) => (
+              <span key={tun.id} className="pill pill-acc mono gap-1.5">
+                {tun.label}: {tun.localAddr} → {tun.remoteAddr}
                 <button
                   type="button"
                   className="hover:underline cursor-pointer"
                   onClick={() => {
-                    navigator.clipboard?.writeText(t.localAddr);
-                    onToast(`已复制 ${t.localAddr}`);
+                    navigator.clipboard?.writeText(tun.localAddr);
+                    onToast(t('db.tab.copiedAddr', { addr: tun.localAddr }));
                   }}
                 >
-                  复制
+                  {t('common.copy')}
                 </button>
                 <button
                   type="button"
                   className="text-[var(--err)] cursor-pointer"
                   onClick={async () => {
-                    await api.stopLocalForward(t.id);
-                    setTunnels((p) => p.filter((x) => x.id !== t.id));
+                    await api.stopLocalForward(tun.id);
+                    setTunnels((p) => p.filter((x) => x.id !== tun.id));
                   }}
                 >
                   ×
@@ -341,9 +344,9 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       {discovered.length > 0 && (
         <div className="panel p-4 space-y-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-[13px] font-medium">发现的数据库实例 ({discovered.length})</span>
+            <span className="text-[13px] font-medium">{t('db.tab.discovered', { count: discovered.length })}</span>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDiscovered([])}>
-              收起
+              {t('db.tab.collapse')}
             </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -372,7 +375,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                       })
                     }
                   >
-                    {d.alreadySaved ? '再次添加' : '配置连接'}
+                    {d.alreadySaved ? t('db.tab.addAgain') : t('db.tab.configure')}
                   </button>
                 </div>
               );
@@ -384,14 +387,14 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       {/* Active Engine Workbench */}
       {activeConn && activeIsManuallyDisconnected && (
         <div className="panel p-8 text-center space-y-3">
-          <div className="text-[14px] font-medium">已断开「{activeConn.name}」的数据库连接</div>
+          <div className="text-[14px] font-medium">{t('db.tab.disconnectedTitle', { name: activeConn.name })}</div>
           <div className="text-[12.5px] text-[var(--mut)]">
-            对应的数据库客户端连接池与 SSH 隧道子通道已立即释放。
+            {t('db.tab.disconnectedDesc')}
           </div>
           <div>
             <button type="button" className="btn btn-primary btn-sm" onClick={() => reconnectConn(activeConn)}>
               <Icon name="refresh" className="w-3.5 h-3.5" />
-              重新连接
+              {t('db.tab.reconnect')}
             </button>
           </div>
         </div>
@@ -421,7 +424,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
           <div className="sheet pop-in w-full max-w-[480px] p-5 space-y-3.5">
             <div className="flex items-center justify-between">
               <h3 className="text-[15.5px] font-semibold m-0">
-                {draft.id ? '编辑数据库连接' : '新增数据库连接'}
+                {draft.id ? t('db.tab.editTitle') : t('db.tab.newTitle')}
               </h3>
               <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setModalOpen(false)}>
                 <Icon name="x" className="w-4 h-4" />
@@ -431,7 +434,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
             <div className="space-y-2.5">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">数据库类型</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.engine')}</label>
                   <select
                     className="field"
                     value={draft.engine}
@@ -455,7 +458,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">显示名称</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.displayName')}</label>
                   <input
                     className="field"
                     value={draft.name}
@@ -467,7 +470,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
               <div className="grid grid-cols-[1fr_100px] gap-2.5">
                 <div>
                   <label className="block text-[12px] text-[var(--mut)] mb-1">
-                    {host.isLocal ? '本机连接地址' : '远端内网地址（经 SSH 隧道访问）'}
+                    {host.isLocal ? t('db.tab.addrLocal') : t('db.tab.addrRemote')}
                   </label>
                   <input
                     className="field mono"
@@ -477,7 +480,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                   />
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">端口</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.port')}</label>
                   <input
                     type="number"
                     className="field mono num"
@@ -489,7 +492,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">用户名（Redis 可留空）</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.username')}</label>
                   <input
                     className="field mono"
                     value={draft.username}
@@ -498,7 +501,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                 </div>
                 <div>
                   <label className="flex items-center justify-between text-[12px] text-[var(--mut)] mb-1">
-                    <span>密码{draft.id ? '（留空保持不变）' : '（无密码请留空）'}</span>
+                    <span>{draft.id ? t('db.tab.passwordKeep') : t('db.tab.passwordNone')}</span>
                     {draft.id && (
                       <button
                         type="button"
@@ -507,13 +510,13 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                           try {
                             await api.clearDBConnPassword(draft.id);
                             setDraftPwd('');
-                            onToast('已清空该连接在保险库中保存的密码');
+                            onToast(t('db.tab.pwdCleared'));
                           } catch (e: any) {
-                            onToast(`清空密码失败：${e?.message || e}`);
+                            onToast(t('db.tab.pwdClearFailed', { err: errorText(e) }));
                           }
                         }}
                       >
-                        清空已存密码
+                        {t('db.tab.clearPwd')}
                       </button>
                     )}
                   </label>
@@ -524,13 +527,13 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                       className="field pr-9"
                       value={draftPwd}
                       onChange={(e) => setDraftPwd(e.target.value)}
-                      placeholder={draft.id ? '••••••••' : '可选，无密码留空'}
+                      placeholder={draft.id ? '••••••••' : t('db.tab.pwdPlaceholder')}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPwd((v) => !v)}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--mut)] hover:text-[var(--txt)] p-1 cursor-pointer"
-                      title={showPwd ? '隐藏密码' : '显示密码'}
+                      title={showPwd ? t('db.tab.hidePwd') : t('db.tab.showPwd')}
                     >
                       <Icon name={showPwd ? 'eyeOff' : 'eye'} className="w-3.5 h-3.5" />
                     </button>
@@ -541,7 +544,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[12px] text-[var(--mut)] mb-1">
-                    {draft.engine === 'redis' ? '默认 DB 编号 (0-15)' : '默认库 / AuthDB'}
+                    {draft.engine === 'redis' ? t('db.tab.defaultRedisDb') : t('db.tab.defaultDb')}
                   </label>
                   <input
                     className="field mono"
@@ -550,7 +553,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                   />
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">TLS 加密</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.tls')}</label>
                   <select
                     className="field"
                     value={draft.tlsMode || ''}
@@ -558,32 +561,32 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                       setDraft({ ...draft, tlsMode: e.target.value as '' | 'skip-verify' | 'required' })
                     }
                   >
-                    <option value="">不启用 (默认)</option>
-                    <option value="skip-verify">TLS (跳过证书校验)</option>
-                    <option value="required">TLS (严格校验)</option>
+                    <option value="">{t('db.tab.tlsOff')}</option>
+                    <option value="skip-verify">{t('db.tab.tlsSkip')}</option>
+                    <option value="required">{t('db.tab.tlsStrict')}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">备份方式</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.backupVia')}</label>
                   <select
                     className="field"
                     value={draft.source}
                     onChange={(e) => setDraft({ ...draft, source: e.target.value as 'host' | 'docker' })}
                   >
-                    <option value="host">宿主机直连</option>
-                    <option value="docker">Docker 容器</option>
+                    <option value="host">{t('db.tab.backupHost')}</option>
+                    <option value="docker">{t('db.tab.backupDocker')}</option>
                   </select>
                 </div>
               </div>
 
               {draft.source === 'docker' && (
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">容器名称（用于 docker exec 备份）</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.tab.containerName')}</label>
                   <input
                     className="field mono"
                     value={draft.containerName || ''}
                     onChange={(e) => setDraft({ ...draft, containerName: e.target.value })}
-                    placeholder="例如 mysql-prod"
+                    placeholder={t('db.tab.containerPh')}
                   />
                 </div>
               )}
@@ -603,11 +606,11 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
 
             <div className="flex items-center justify-between pt-1">
               <button type="button" className="btn btn-sm" disabled={testing} onClick={testDraft}>
-                {testing ? '测试中…' : '测试连通性'}
+                {testing ? t('db.tab.testing') : t('db.tab.test')}
               </button>
               <div className="flex items-center gap-2">
                 <button type="button" className="btn btn-sm" onClick={() => setModalOpen(false)}>
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -615,7 +618,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                   disabled={!draft.name.trim() || !draft.addr.trim()}
                   onClick={saveDraft}
                 >
-                  保存连接
+                  {t('db.tab.saveConn')}
                 </button>
               </div>
             </div>

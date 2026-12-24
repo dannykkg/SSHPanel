@@ -16,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/netdial"
 	"sshpanel/internal/store"
 	"sshpanel/internal/vault"
@@ -32,19 +33,20 @@ type GPUMetric struct {
 }
 
 type HostMetrics struct {
-	HostID    string      `json:"hostId"`
-	Online    bool        `json:"online"`
-	CPU       int         `json:"cpu"`
-	MemUsed   string      `json:"memUsed"`
-	MemTotal  string      `json:"memTotal"`
-	MemPct    int         `json:"memPct"`
-	DiskPct   int         `json:"diskPct"`
-	DiskTotal string      `json:"diskTotal"`
-	LatencyMs int64       `json:"latencyMs"`
-	OSName    string      `json:"osName,omitempty"`
-	OSFamily  string      `json:"osFamily,omitempty"`
-	GPUs      []GPUMetric `json:"gpus,omitempty"`
-	Error     string      `json:"error,omitempty"`
+	HostID    string          `json:"hostId"`
+	Online    bool            `json:"online"`
+	CPU       int             `json:"cpu"`
+	MemUsed   string          `json:"memUsed"`
+	MemTotal  string          `json:"memTotal"`
+	MemPct    int             `json:"memPct"`
+	DiskPct   int             `json:"diskPct"`
+	DiskTotal string          `json:"diskTotal"`
+	LatencyMs int64           `json:"latencyMs"`
+	OSName    string          `json:"osName,omitempty"`
+	OSFamily  string          `json:"osFamily,omitempty"`
+	GPUs      []GPUMetric     `json:"gpus,omitempty"`
+	Error     string          `json:"error,omitempty"`
+	ErrorInfo *apperr.Payload `json:"errorInfo,omitempty"`
 }
 
 type TestConnectResult struct {
@@ -178,10 +180,10 @@ func (p *Pool) DialHostTransport(ctx context.Context, meta store.HostMeta) (net.
 		rd := p.relayDialer
 		p.mu.Unlock()
 		if rd == nil {
-			return nil, "", errors.New("未初始化 Relay 中转拨号器")
+			return nil, "", apperr.New("sshpool.relay_dialer_missing", "relay dialer is not initialized")
 		}
 		if meta.RelayID == "" || meta.RelayNodeID == "" {
-			return nil, "", errors.New("中转主机缺少 RelayID 或目标节点 ID")
+			return nil, "", apperr.New("sshpool.relay_host_incomplete", "relay host is missing its relay ID or target node ID")
 		}
 		conn, err := rd.DialNode(ctx, meta.RelayID, meta.RelayNodeID)
 		if err != nil {
@@ -199,7 +201,7 @@ func (p *Pool) DialHostTransport(ctx context.Context, meta store.HostMeta) (net.
 
 	case "jump":
 		if meta.JumpHostID == "" {
-			return nil, "", errors.New("跳板机模式未指定跳板主机")
+			return nil, "", apperr.New("sshpool.jump_host_missing", "jump mode is set but no jump host is selected")
 		}
 		if err := p.checkJumpCycle(meta.ID, meta.JumpHostID); err != nil {
 			return nil, "", err
@@ -211,7 +213,7 @@ func (p *Pool) DialHostTransport(ctx context.Context, meta store.HostMeta) (net.
 		addr := net.JoinHostPort(meta.Host, strconv.Itoa(port))
 		conn, err := p.DialRemote(ctx, meta.JumpHostID, addr)
 		if err != nil {
-			return nil, "", fmt.Errorf("经跳板机连接 %s 失败: %w", addr, err)
+			return nil, "", apperr.Wrap(err, "sshpool.jump_dial_failed", "failed to connect to {addr} through the jump host", "addr", addr)
 		}
 		return conn, addr, nil
 
@@ -239,12 +241,12 @@ func (p *Pool) checkJumpCycle(startID, nextJumpID string) error {
 	cur := nextJumpID
 	for depth := 0; depth < 8 && cur != ""; depth++ {
 		if visited[cur] {
-			return errors.New("检测到跳板机循环引用，请检查主机跳转配置")
+			return apperr.New("sshpool.jump_cycle", "jump host loop detected; check the hosts' jump settings")
 		}
 		visited[cur] = true
 		jm, ok := p.store.GetHost(cur)
 		if !ok {
-			return fmt.Errorf("未找到跳板主机 %s", cur)
+			return apperr.New("sshpool.jump_host_not_found", "jump host {id} not found", "id", cur)
 		}
 		if jm.ConnMode != "jump" {
 			return nil
@@ -252,7 +254,7 @@ func (p *Pool) checkJumpCycle(startID, nextJumpID string) error {
 		cur = jm.JumpHostID
 	}
 	if cur != "" {
-		return errors.New("跳板机层级过深（超过 8 跳）")
+		return apperr.New("sshpool.jump_too_deep", "jump chain is too deep (more than 8 hops)")
 	}
 	return nil
 }
@@ -271,7 +273,7 @@ func wrapLoginPathCmd(workdir, cmd string) string {
 
 func ParsePrivateKey(pemBytes, passphrase []byte) (any, ssh.Signer, error) {
 	if len(bytes.TrimSpace(pemBytes)) == 0 {
-		return nil, nil, errors.New("私钥内容为空")
+		return nil, nil, apperr.New("sshpool.private_key_empty", "private key is empty")
 	}
 	var rawKey any
 	var err error
@@ -281,11 +283,11 @@ func ParsePrivateKey(pemBytes, passphrase []byte) (any, ssh.Signer, error) {
 		rawKey, err = ssh.ParseRawPrivateKey(pemBytes)
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("解析 SSH 私钥失败: %w", err)
+		return nil, nil, apperr.Wrap(err, "sshpool.private_key_parse_failed", "failed to parse SSH private key")
 	}
 	signer, err := ssh.NewSignerFromKey(rawKey)
 	if err != nil {
-		return nil, nil, fmt.Errorf("创建签名器失败: %w", err)
+		return nil, nil, apperr.Wrap(err, "sshpool.signer_failed", "failed to create signer")
 	}
 	return rawKey, signer, nil
 }
@@ -293,7 +295,7 @@ func ParsePrivateKey(pemBytes, passphrase []byte) (any, ssh.Signer, error) {
 func buildAuthMethods(authType string, sec *vault.HostSecret) ([]ssh.AuthMethod, error) {
 	if authType == "password" {
 		if len(sec.Password) == 0 {
-			return nil, errors.New("未设置登录密码")
+			return nil, apperr.New("sshpool.password_not_set", "login password is not set")
 		}
 		pwd := string(sec.Password)
 		return []ssh.AuthMethod{
@@ -371,7 +373,7 @@ func (p *Pool) TestAndFetchHostKey(ctx context.Context, meta store.HostMeta, sec
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			capturedPub = formatPubKey(key)
 			if meta.HostKeyPub != "" && meta.HostKeyPub != capturedPub {
-				return fmt.Errorf("服务器公钥指纹发生变化（可能存在中间人风险），旧值与新值不匹配")
+				return apperr.New("sshpool.host_key_changed", "server host key fingerprint changed (possible man-in-the-middle); the stored and current keys do not match")
 			}
 			return nil
 		},
@@ -385,7 +387,7 @@ func (p *Pool) TestAndFetchHostKey(ctx context.Context, meta store.HostMeta, sec
 	c, chans, reqs, err := handshakeSSH(ctx, rawConn, addrStr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
-		return TestConnectResult{}, fmt.Errorf("SSH 认证失败: %w", err)
+		return TestConnectResult{}, apperr.Wrap(err, "sshpool.auth_failed", "SSH authentication failed")
 	}
 	client := ssh.NewClient(c, chans, reqs)
 	defer client.Close()
@@ -579,7 +581,7 @@ func (p *Pool) getOrConnect(ctx context.Context, hostID string) (*pooledConn, er
 
 	meta, ok := p.store.GetHost(hostID)
 	if !ok {
-		return nil, fmt.Errorf("未找到主机 %s", hostID)
+		return nil, apperr.New("sshpool.host_not_found", "host {id} not found", "id", hostID)
 	}
 	sec, err := p.vault.GetHostSecretCopy(hostID)
 	if err != nil {
@@ -604,7 +606,7 @@ func (p *Pool) getOrConnect(ctx context.Context, hostID string) (*pooledConn, er
 				return nil
 			}
 			if meta.HostKeyPub != got {
-				return fmt.Errorf("主机 %s 公钥指纹校验失败（已记录指纹与当前远端不一致）", meta.Name)
+				return apperr.New("sshpool.host_key_mismatch", "host key verification failed for {name} (the stored fingerprint does not match the remote host)", "name", meta.Name)
 			}
 			return nil
 		},
@@ -618,7 +620,7 @@ func (p *Pool) getOrConnect(ctx context.Context, hostID string) (*pooledConn, er
 	c, chans, reqs, err := handshakeSSH(ctx, rawConn, addrStr, cfg)
 	if err != nil {
 		_ = rawConn.Close()
-		return nil, fmt.Errorf("连接 %s 认证失败: %w", meta.Name, err)
+		return nil, apperr.Wrap(err, "sshpool.connect_auth_failed", "authentication failed when connecting to {name}", "name", meta.Name)
 	}
 	client := ssh.NewClient(c, chans, reqs)
 	latency := time.Since(start).Milliseconds()
@@ -779,7 +781,7 @@ func (p *Pool) OpenSession(ctx context.Context, hostID string) (*ssh.Session, er
 		}
 		return sess, nil
 	}
-	return nil, errors.New("SSH 会话创建失败")
+	return nil, apperr.New("sshpool.session_failed", "failed to create SSH session")
 }
 
 type backgroundProbeKey struct{}
@@ -848,7 +850,7 @@ func (p *Pool) execRawWithStdin(ctx context.Context, hostID, fullCmd string, std
 		_ = sess.Close()
 		return out, runErr
 	}
-	return "", errors.New("SSH 会话创建失败")
+	return "", apperr.New("sshpool.session_failed", "failed to create SSH session")
 }
 
 // ExecWithGitAgent mounts privKeyPEM into the host's ScopedAgentRouter for a single session only,
@@ -878,7 +880,7 @@ func (p *Pool) execWithGitAgentMode(ctx context.Context, hostID, wslDistro, work
 	}
 	unmount, err := pc.agentRouter.MountTemporary(rawKey, "sshpanel-git-temp")
 	if err != nil {
-		return "", fmt.Errorf("挂载临时 Git 私钥失败: %w", err)
+		return "", apperr.Wrap(err, "sshpool.git_key_mount_failed", "failed to mount temporary Git private key")
 	}
 	defer unmount()
 
@@ -890,7 +892,7 @@ func (p *Pool) execWithGitAgentMode(ctx context.Context, hostID, wslDistro, work
 	defer sess.Close()
 
 	if err := agent.RequestAgentForwarding(sess); err != nil {
-		return "", fmt.Errorf("服务器拒绝 SSH Agent 转发（请检查 sshd_config 中 AllowAgentForwarding 是否为 yes）: %w", err)
+		return "", apperr.Wrap(err, "sshpool.agent_forward_refused", "server refused SSH agent forwarding (check that AllowAgentForwarding is yes in sshd_config)")
 	}
 
 	var fullCmd string
@@ -972,14 +974,14 @@ func runSessionWithContext(ctx context.Context, sess *ssh.Session, cmd string, s
 func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 	if p.IsLocalHost(hostID) {
 		if err := p.vault.RequireUnlocked(); err != nil {
-			return HostMetrics{HostID: hostID, Error: err.Error()}
+			return HostMetrics{HostID: hostID, Error: err.Error(), ErrorInfo: apperr.ToPayload(err)}
 		}
 		return p.collectLocalMetrics(ctx, hostID)
 	}
 	res := HostMetrics{HostID: hostID}
 	pc, err := p.getOrConnect(ctx, hostID)
 	if err != nil {
-		res.Error = err.Error()
+		res.Error, res.ErrorInfo = err.Error(), apperr.ToPayload(err)
 		return res
 	}
 
@@ -993,7 +995,7 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 		res.LatencyMs = lat
 	} else {
 		p.CloseHost(hostID)
-		res.Error = kerr.Error()
+		res.Error, res.ErrorInfo = kerr.Error(), apperr.ToPayload(kerr)
 		return res
 	}
 
@@ -1017,7 +1019,7 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 
 	out, err := p.Exec(ctx, hostID, "", script)
 	if err != nil && out == "" {
-		res.Error = err.Error()
+		res.Error, res.ErrorInfo = err.Error(), apperr.ToPayload(err)
 		return res
 	}
 
@@ -1120,7 +1122,7 @@ if ($nvsmi) {
 `
 	out, err := p.Exec(ctx, hostID, "", ps)
 	if err != nil && out == "" {
-		res.Error = err.Error()
+		res.Error, res.ErrorInfo = err.Error(), apperr.ToPayload(err)
 		return res
 	}
 	res.Online = true

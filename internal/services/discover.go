@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -56,6 +57,24 @@ type WorkbenchLiveStatus struct {
 	ItemID string `json:"itemId"`
 	Status string `json:"status"` // "running" | "stopped" | "attention" | "offline"
 	Detail string `json:"detail"`
+	// probeFailed marks a status caused by a failed probe (timeout / transport / probe error)
+	// rather than a real service state. Not sent to the frontend.
+	probeFailed bool
+}
+
+// dirTagProject is the tag the remote directory scan prints for a plain project directory;
+// localizeDirTag maps it to display text.
+const dirTagProject = "project"
+
+// localizeDirTag turns a scan tag such as "project · Git" into display text.
+func localizeDirTag(tag string) string {
+	parts := strings.Split(tag, " · ")
+	for i, p := range parts {
+		if p == dirTagProject {
+			parts[i] = i18n.T("services.discover.tag_project")
+		}
+	}
+	return strings.Join(parts, " · ")
 }
 
 // ProbeConfirmConfig controls rapid confirmation probing when a normal check detects an anomaly.
@@ -204,7 +223,7 @@ func ListCandidateDirs(ctx context.Context, st *store.Store, pool *sshpool.Pool,
     for d in "$base"/*/; do
       [ -d "$d" ] || continue
       d="${d%/}"
-      tag="项目目录"
+      tag="` + dirTagProject + `"
       [ -f "$d/package.json" ] && tag="Node.js"
       [ -d "$d/.git" ] && tag="$tag · Git"
       [ -f "$d/requirements.txt" ] || [ -d "$d/venv" ] && tag="Python"
@@ -224,12 +243,12 @@ done | head -n 30`
 			continue
 		}
 		seen[parts[0]] = true
-		dirs = append(dirs, CandidateDir{Dir: parts[0], Tag: parts[1]})
+		dirs = append(dirs, CandidateDir{Dir: parts[0], Tag: localizeDirTag(parts[1])})
 	}
 	if meta, ok := st.GetHost(hostID); ok {
 		for _, bm := range meta.Bookmarks {
 			if bm != "/" && !seen[bm] {
-				dirs = append(dirs, CandidateDir{Dir: bm, Tag: "收藏目录"})
+				dirs = append(dirs, CandidateDir{Dir: bm, Tag: i18n.T("services.discover.tag_bookmark")})
 				seen[bm] = true
 			}
 		}
@@ -254,7 +273,7 @@ foreach ($base in $bases) {
   Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue | ForEach-Object {
     if ($count -ge 30) { return }
     $p = $_.FullName
-    $tag = '项目目录'
+    $tag = '` + dirTagProject + `'
     if (Test-Path (Join-Path $p 'package.json')) { $tag = 'Node.js' }
     if ((Test-Path (Join-Path $p 'pyproject.toml')) -or (Test-Path (Join-Path $p 'requirements.txt'))) { $tag = 'Python' }
     if (Test-Path (Join-Path $p '.git')) { $tag = "$tag · Git" }
@@ -275,12 +294,12 @@ foreach ($base in $bases) {
 			continue
 		}
 		seen[norm] = true
-		dirs = append(dirs, CandidateDir{Dir: norm, Tag: parts[1]})
+		dirs = append(dirs, CandidateDir{Dir: norm, Tag: localizeDirTag(parts[1])})
 	}
 	for _, bm := range meta.Bookmarks {
 		norm := sshpool.NormalizeSFTPPath("windows", bm)
 		if norm != "/" && !seen[norm] {
-			dirs = append(dirs, CandidateDir{Dir: norm, Tag: "收藏目录"})
+			dirs = append(dirs, CandidateDir{Dir: norm, Tag: i18n.T("services.discover.tag_bookmark")})
 			seen[norm] = true
 		}
 	}
@@ -317,7 +336,7 @@ func ScanDirScripts(ctx context.Context, pool *sshpool.Pool, hostID, dir string)
 		name := parts[0]
 		if parts[1] == "1" {
 			res.Scripts = append(res.Scripts, ScriptCandidate{
-				Label:      name + "（含 start / stop / restart）",
+				Label:      i18n.T("services.discover.script_with_actions", "name", name),
 				StartCmd:   "./" + name + " start",
 				StopCmd:    "./" + name + " stop",
 				RestartCmd: "./" + name + " restart",
@@ -482,7 +501,7 @@ if (Test-Path 'logs') { Get-ChildItem -Path 'logs' -File -Filter '*.log' -ErrorA
 	}
 	if hasPytest {
 		res.Scripts = append(res.Scripts, ScriptCandidate{
-			Label:      "pytest (Python 测试)",
+			Label:      i18n.T("services.discover.pytest"),
 			StartCmd:   "pytest",
 			RestartCmd: "pytest",
 		})
@@ -607,9 +626,9 @@ func RefreshAllStatusWithOptions(
 
 			items := byHost[host.ID]
 			if !metrics.Online {
-				detail := "主机离线"
+				detail := i18n.T("services.status.host_offline")
 				if hostAttempts > 1 {
-					detail = fmt.Sprintf("主机离线（已连测 %d 次确认）", hostAttempts)
+					detail = i18n.T("services.status.host_offline_confirmed", "n", hostAttempts)
 				}
 				for _, it := range items {
 					if emitWb != nil {
@@ -649,14 +668,14 @@ func RefreshAllStatusWithOptions(
 					func(s WorkbenchLiveStatus) bool {
 						if it.Kind == "git" {
 							// For git repos, only retry on actual probe/transport errors, not dirty/behind states.
-							return s.Status == "running" || !strings.Contains(s.Detail, "超时或异常")
+							return s.Status == "running" || !s.probeFailed
 						}
 						return s.Status == "running"
 					},
 				)
 
 				if status.Status != "running" && attempts > 1 {
-					status.Detail = fmt.Sprintf("%s · 已连测 %d 次确认", status.Detail, attempts)
+					status.Detail = i18n.T("services.status.confirmed_suffix", "detail", status.Detail, "n", attempts)
 				}
 				if emitWb != nil {
 					emitWb(status)
@@ -742,8 +761,8 @@ func probeWorkbenchItem(
 			sshpool.ShellQuote(unit),
 		)
 		out, err := pool.Exec(itemCtx, host.ID, "", probeCmd)
-		status.Status, status.Detail = classifySystemdProbe(unit, out, err)
-		if status.Status == "attention" && strings.HasPrefix(status.Detail, "状态检测") {
+		status.Status, status.Detail, status.probeFailed = classifySystemdProbeResult(unit, out, err)
+		if status.probeFailed {
 			log.Printf("[workbench] systemd probe attention host=%s unit=%q err=%v out=%q", host.Alias, unit, err, strings.TrimSpace(out))
 		}
 	case "pm2":
@@ -753,7 +772,7 @@ func probeWorkbenchItem(
 		}
 		if caches.pm2Err != nil && len(caches.pm2Cache) == 0 {
 			status.Status = "attention"
-			status.Detail = "PM2 状态检测超时或连接异常"
+			status.Detail = i18n.T("services.status.pm2_probe_failed")
 		} else {
 			found := false
 			for _, p := range caches.pm2Cache {
@@ -761,7 +780,7 @@ func probeWorkbenchItem(
 					found = true
 					if p.Status == "online" {
 						status.Status = "running"
-						status.Detail = fmt.Sprintf("%d MB · 已运行 %s", p.MemMB, p.Uptime)
+						status.Detail = i18n.T("services.status.pm2_running", "mem", p.MemMB, "uptime", p.Uptime)
 					} else {
 						status.Status = "stopped"
 						status.Detail = "PM2 " + p.Status
@@ -771,7 +790,7 @@ func probeWorkbenchItem(
 			}
 			if !found {
 				status.Status = "stopped"
-				status.Detail = "未在 PM2 列表中找到"
+				status.Detail = i18n.T("services.status.pm2_not_found")
 			}
 		}
 	case "docker":
@@ -781,7 +800,7 @@ func probeWorkbenchItem(
 		}
 		if caches.dockerErr != nil && len(caches.dockerCache) == 0 {
 			status.Status = "attention"
-			status.Detail = "Docker 状态检测异常"
+			status.Detail = i18n.T("services.status.docker_probe_failed")
 		} else {
 			found := false
 			for _, c := range caches.dockerCache {
@@ -802,7 +821,7 @@ func probeWorkbenchItem(
 			}
 			if !found {
 				status.Status = "stopped"
-				status.Detail = "容器不存在"
+				status.Detail = i18n.T("services.status.container_missing")
 			}
 		}
 	case "compose":
@@ -812,7 +831,7 @@ func probeWorkbenchItem(
 		}
 		if caches.dockerErr != nil && len(caches.dockerCache) == 0 {
 			status.Status = "attention"
-			status.Detail = "Compose 状态检测异常"
+			status.Detail = i18n.T("services.status.compose_probe_failed")
 		} else {
 			projName := it.Title
 			if it.Workdir != "" && (projName == "" || strings.Contains(projName, "/")) {
@@ -829,16 +848,16 @@ func probeWorkbenchItem(
 			}
 			if total == 0 {
 				status.Status = "stopped"
-				status.Detail = "Compose 编排未运行"
+				status.Detail = i18n.T("services.status.compose_not_running")
 			} else if running == total {
 				status.Status = "running"
-				status.Detail = fmt.Sprintf("运行中 (%d/%d 容器)", running, total)
+				status.Detail = i18n.T("services.status.compose_running", "running", running, "total", total)
 			} else if running > 0 {
 				status.Status = "attention"
-				status.Detail = fmt.Sprintf("部分运行 (%d/%d 容器)", running, total)
+				status.Detail = i18n.T("services.status.compose_partial", "running", running, "total", total)
 			} else {
 				status.Status = "stopped"
-				status.Detail = fmt.Sprintf("已停止 (0/%d 容器)", total)
+				status.Detail = i18n.T("services.status.compose_stopped", "total", total)
 			}
 		}
 	case "supervisor":
@@ -848,7 +867,7 @@ func probeWorkbenchItem(
 		}
 		if caches.supErr != nil && len(caches.supCache) == 0 {
 			status.Status = "attention"
-			status.Detail = "Supervisor 状态检测异常"
+			status.Detail = i18n.T("services.status.supervisor_probe_failed")
 		} else {
 			found := false
 			for _, p := range caches.supCache {
@@ -857,7 +876,7 @@ func probeWorkbenchItem(
 					switch p.State {
 					case "RUNNING":
 						status.Status = "running"
-						status.Detail = firstNonEmpty("运行中 · "+p.Uptime, p.Detail)
+						status.Detail = firstNonEmpty(i18n.T("services.status.supervisor_running", "uptime", p.Uptime), p.Detail)
 					case "STOPPED", "EXITED":
 						status.Status = "stopped"
 						status.Detail = p.State
@@ -870,49 +889,50 @@ func probeWorkbenchItem(
 			}
 			if !found {
 				status.Status = "stopped"
-				status.Detail = "未在 Supervisor 中找到"
+				status.Detail = i18n.T("services.status.supervisor_not_found")
 			}
 		}
 	case "caddy":
 		out, err := pool.Exec(itemCtx, host.ID, "", "systemctl is-active caddy 2>/dev/null || (pgrep -x caddy >/dev/null && echo active || echo inactive)")
 		if err != nil && strings.TrimSpace(out) == "" {
 			status.Status = "attention"
-			status.Detail = "Caddy 检测异常"
+			status.Detail = i18n.T("services.status.caddy_probe_failed")
 		} else if strings.TrimSpace(out) == "active" {
 			status.Status = "running"
-			status.Detail = "Caddy 运行中"
+			status.Detail = i18n.T("services.status.caddy_running")
 		} else {
 			status.Status = "stopped"
-			status.Detail = "Caddy 未运行"
+			status.Detail = i18n.T("services.status.caddy_stopped")
 		}
 	case "nginx":
 		ok, _ := TestNginx(itemCtx, pool, host.ID)
 		if ok {
 			status.Status = "running"
-			status.Detail = "Nginx 配置正常"
+			status.Detail = i18n.T("services.status.nginx_ok")
 		} else {
 			status.Status = "attention"
-			status.Detail = "nginx -t 存在告警"
+			status.Detail = i18n.T("services.status.nginx_warn")
 		}
 	case "git":
 		if repo, ok := st.GetGitRepo(it.Target); ok {
 			gs := InspectGitRepo(itemCtx, pool, repo)
 			if gs.Error != "" {
 				status.Status = "attention"
-				status.Detail = "仓库检测超时或异常"
+				status.Detail = i18n.T("services.status.git_probe_failed")
+				status.probeFailed = true
 			} else if gs.Behind > 0 {
 				status.Status = "attention"
-				status.Detail = fmt.Sprintf("分支 %s · 落后 %d 个提交", gs.Branch, gs.Behind)
+				status.Detail = i18n.T("services.status.git_behind", "branch", gs.Branch, "n", gs.Behind)
 			} else if !gs.Clean {
 				status.Status = "attention"
-				status.Detail = fmt.Sprintf("分支 %s · 工作区有修改", gs.Branch)
+				status.Detail = i18n.T("services.status.git_dirty", "branch", gs.Branch)
 			} else {
 				status.Status = "running"
-				status.Detail = fmt.Sprintf("分支 %s · 已是最新", gs.Branch)
+				status.Detail = i18n.T("services.status.git_up_to_date", "branch", gs.Branch)
 			}
 		} else {
 			status.Status = "attention"
-			status.Detail = "未找到绑定仓库"
+			status.Detail = i18n.T("services.status.git_repo_missing")
 		}
 	case "custom":
 		if it.CustomCmds != nil && strings.TrimSpace(it.CustomCmds.StatusCmd) != "" {
@@ -925,7 +945,7 @@ func probeWorkbenchItem(
 			status.Status, status.Detail = classifyCustomStatus(cerr)
 		} else {
 			status.Status = "running"
-			status.Detail = "已挂载（未配置状态检测命令）"
+			status.Detail = i18n.T("services.status.custom_no_status_cmd")
 		}
 	}
 	return status
@@ -944,8 +964,15 @@ func lastNonEmptyLine(s string) string {
 // classifySystemdProbe parses the combined `systemctl is-active` + `systemctl show` output,
 // falling back cleanly across both sources and surfacing actual diagnostics on failure.
 func classifySystemdProbe(unit, out string, err error) (string, string) {
+	st, detail, _ := classifySystemdProbeResult(unit, out, err)
+	return st, detail
+}
+
+// classifySystemdProbeResult is classifySystemdProbe that also reports whether the
+// result comes from a failed probe rather than a real unit state.
+func classifySystemdProbeResult(unit, out string, err error) (string, string, bool) {
 	if strings.TrimSpace(unit) == "" {
-		return "attention", "服务名为空（请编辑卡片）"
+		return "attention", i18n.T("services.status.unit_empty"), false
 	}
 	sec := splitMarkerSections(out)
 	if showBlock, ok := sec["SHOW"]; ok {
@@ -962,47 +989,47 @@ func classifySystemdProbe(unit, out string, err error) (string, string) {
 			}
 		}
 		if loadState == "not-found" {
-			return "attention", fmt.Sprintf("未找到服务 (%s)", unit)
+			return "attention", i18n.T("services.status.unit_not_found", "unit", unit), false
 		}
 		switch activeState {
 		case "active":
 			if subState != "" {
-				return "running", fmt.Sprintf("active (%s)", subState)
+				return "running", fmt.Sprintf("active (%s)", subState), false
 			}
-			return "running", "active (running)"
+			return "running", "active (running)", false
 		case "reloading":
-			return "running", "正在重载 (reloading)"
+			return "running", i18n.T("services.status.reloading"), false
 		case "activating":
-			return "attention", "正在启动 (activating)"
+			return "attention", i18n.T("services.status.activating"), false
 		case "deactivating":
-			return "attention", "正在停止 (deactivating)"
+			return "attention", i18n.T("services.status.deactivating"), false
 		case "failed":
-			return "attention", "启动失败"
+			return "attention", i18n.T("services.status.start_failed"), false
 		case "inactive":
-			return "stopped", "已停止 (inactive)"
+			return "stopped", i18n.T("services.status.stopped_state", "state", "inactive"), false
 		}
 	}
 
 	if activeBlock, ok := sec["ACTIVE"]; ok {
-		st, detail := classifySystemdStatus(activeBlock, err)
-		if st != "attention" || !strings.HasPrefix(detail, "状态检测") {
-			return st, detail
+		st, detail, fail := classifySystemdStatusResult(activeBlock, err)
+		if fail == systemdProbeOK {
+			return st, detail, false
 		}
 		if msg := firstDiagnosticLine(activeBlock); msg != "" {
-			return "attention", "状态检测异常: " + msg
+			return "attention", i18n.T("services.status.probe_error", "msg", msg), true
 		}
 	}
 
-	st, detail := classifySystemdStatus(out, err)
-	if st == "attention" && detail == "状态检测无返回" {
+	st, detail, fail := classifySystemdStatusResult(out, err)
+	if fail == systemdProbeNoOutput {
 		if msg := firstDiagnosticLine(sec["SHOW"]); msg != "" {
-			return "attention", "状态检测异常: " + msg
+			return "attention", i18n.T("services.status.probe_error", "msg", msg), true
 		}
 		if msg := firstDiagnosticLine(out); msg != "" {
-			return "attention", "状态检测异常: " + msg
+			return "attention", i18n.T("services.status.probe_error", "msg", msg), true
 		}
 	}
-	return st, detail
+	return st, detail, fail != systemdProbeOK
 }
 
 func firstDiagnosticLine(s string) string {
@@ -1020,50 +1047,65 @@ func firstDiagnosticLine(s string) string {
 	return ""
 }
 
+// systemdProbeFailure tells why classifySystemdStatusResult could not read a unit state.
+type systemdProbeFailure int
+
+const (
+	systemdProbeOK       systemdProbeFailure = iota // a real unit state was read
+	systemdProbeTimeout                             // SSH timeout / transport error
+	systemdProbeNoOutput                            // command returned nothing
+	systemdProbeError                               // command printed an error
+)
+
 // classifySystemdStatus parses `systemctl is-active` output while distinguishing genuine
 // stopped units from SSH timeouts / transport errors / stderr error text so probe errors never falsely report "stopped".
 func classifySystemdStatus(out string, err error) (string, string) {
+	st, detail, _ := classifySystemdStatusResult(out, err)
+	return st, detail
+}
+
+func classifySystemdStatusResult(out string, err error) (string, string, systemdProbeFailure) {
 	state := lastNonEmptyLine(out)
 	switch state {
 	case "active":
-		return "running", "active (running)"
+		return "running", "active (running)", systemdProbeOK
 	case "reloading":
-		return "running", "正在重载 (reloading)"
+		return "running", i18n.T("services.status.reloading"), systemdProbeOK
 	case "activating":
-		return "attention", "正在启动 (activating)"
+		return "attention", i18n.T("services.status.activating"), systemdProbeOK
 	case "deactivating":
-		return "attention", "正在停止 (deactivating)"
+		return "attention", i18n.T("services.status.deactivating"), systemdProbeOK
 	case "failed":
-		return "attention", "启动失败"
+		return "attention", i18n.T("services.status.start_failed"), systemdProbeOK
 	case "inactive", "dead", "maintenance":
-		return "stopped", "已停止 (" + state + ")"
+		return "stopped", i18n.T("services.status.stopped_state", "state", state), systemdProbeOK
 	}
 	if err != nil {
 		var sshExit *ssh.ExitError
 		var execExit *exec.ExitError
 		if !errors.As(err, &sshExit) && !errors.As(err, &execExit) {
-			return "attention", "状态检测超时或连接异常"
+			return "attention", i18n.T("services.status.probe_timeout"), systemdProbeTimeout
 		}
 	}
 	if state == "" {
-		return "attention", "状态检测无返回"
+		return "attention", i18n.T("services.status.probe_no_output"), systemdProbeNoOutput
 	}
 	if msg := firstDiagnosticLine(out); msg != "" {
-		return "attention", "状态检测异常: " + msg
+		return "attention", i18n.T("services.status.probe_error", "msg", msg), systemdProbeError
 	}
-	return "attention", "状态检测异常: " + state
+	return "attention", i18n.T("services.status.probe_error", "msg", state), systemdProbeError
 }
 
 // classifyCustomStatus distinguishes a non-zero exit code (process not running) from
 // SSH transport / context timeout errors so network jitter never falsely reports "stopped".
 func classifyCustomStatus(err error) (string, string) {
 	if err == nil {
-		return "running", "进程检测正常"
+		return "running", i18n.T("services.status.process_ok")
 	}
 	var sshExit *ssh.ExitError
 	var execExit *exec.ExitError
 	if errors.As(err, &sshExit) || errors.As(err, &execExit) {
-		return "stopped", "未运行"
+		return "stopped", i18n.T("services.status.not_running")
 	}
-	return "attention", "状态检测超时或连接异常"
+	return "attention", i18n.T("services.status.probe_timeout")
 }

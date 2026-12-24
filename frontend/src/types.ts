@@ -1,3 +1,5 @@
+import type { ErrorPayload } from './i18n/errors';
+
 export type VaultState = 'uninitialized' | 'locked' | 'unlocked';
 
 export interface LocalNetStatus {
@@ -13,6 +15,8 @@ export interface Settings {
   agentGlobalEnabled: boolean;
   autoLockMinutes: number;
   theme: 'system' | 'dark' | 'light';
+  /** '' follows the system language. */
+  language?: '' | 'zh-CN' | 'en';
 }
 
 export interface HostMeta {
@@ -85,6 +89,7 @@ export interface RelayRuntimeState {
   namespaceId?: string;
   version?: string;
   lastError?: string;
+  lastErrorInfo?: ErrorPayload;
   nodes: RelayNodeInfo[];
 }
 
@@ -151,6 +156,7 @@ export interface LocalNodeAgentStatus {
   localSshReady: boolean;
   activeStreams: number;
   lastError?: string;
+  lastErrorInfo?: ErrorPayload;
   connectedSince?: number;
   externalOwner?: string;
   externalPid?: number;
@@ -210,6 +216,7 @@ export interface HostMetrics {
   osFamily?: string;
   gpus?: GPUMetric[];
   error?: string;
+  errorInfo?: ErrorPayload;
 }
 
 export interface ServiceGroup {
@@ -341,6 +348,7 @@ export interface TransferProgress {
   done: boolean;
   canceled?: boolean;
   err?: string;
+  errInfo?: ErrorPayload;
 }
 
 export interface DownloadBatchResult {
@@ -409,6 +417,7 @@ export interface NginxDoc {
   domain: string;
   fallbackRaw: boolean;
   fallbackReason?: string;
+  fallbackReasonInfo?: ErrorPayload;
   raw: string;
   nodes: NginxNode[];
 }
@@ -462,6 +471,7 @@ export interface GitRepoStatus {
   behind: number;
   commits: GitCommit[];
   error?: string;
+  errorInfo?: ErrorPayload;
 }
 
 export interface GitPullOptions {
@@ -477,6 +487,7 @@ export interface GitPullStep {
   title: string;
   detail: string;
   status: 'ok' | 'error';
+  errorInfo?: ErrorPayload;
 }
 
 export interface DiscoveredItem {
@@ -538,6 +549,7 @@ export interface ConfigDoc {
   format: ConfigFormat;
   supported: boolean;
   fallbackReason?: string;
+  fallbackReasonInfo?: ErrorPayload;
   raw: string;
   hash: string;
   nodes: ConfigNode[];
@@ -581,6 +593,7 @@ export interface ConfigApplyResult {
   restartOutput?: string;
   warning?: string;
   error?: string;
+  errorInfo?: ErrorPayload;
 }
 
 export interface AgentLog {

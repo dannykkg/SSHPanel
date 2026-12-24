@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/sshpool"
 )
 
@@ -26,11 +27,14 @@ type SupervisorConfFile struct {
 	Path string `json:"path"`
 }
 
+// ErrSupervisorNotInstalled is returned when supervisorctl is missing on the host.
+var ErrSupervisorNotInstalled = apperr.New("services.supervisor_not_installed", "supervisorctl not found (Supervisor is not installed on this host)")
+
 func runSupervisorCmd(ctx context.Context, pool *sshpool.Pool, hostID, cmd string) (string, bool, error) {
 	out, err := pool.Exec(ctx, hostID, "", cmd+" 2>&1")
 	low := strings.ToLower(out)
 	if strings.Contains(low, "command not found") {
-		return out, false, errors.New("未检测到 supervisorctl（该主机未安装 Supervisor）")
+		return out, false, ErrSupervisorNotInstalled
 	}
 	if err != nil && (strings.Contains(low, "permission denied") ||
 		strings.Contains(low, "http://localhost") ||
@@ -46,7 +50,7 @@ func runSupervisorCmd(ctx context.Context, pool *sshpool.Pool, hostID, cmd strin
 func ListSupervisorProcs(ctx context.Context, pool *sshpool.Pool, hostID string) ([]SupervisorProc, error) {
 	out, _, err := runSupervisorCmd(ctx, pool, hostID, "supervisorctl status")
 	if err != nil {
-		if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") || strings.Contains(err.Error(), "未检测到") {
+		if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") || errors.Is(err, ErrSupervisorNotInstalled) {
 			return nil, err
 		}
 		// supervisorctl status exits 3 when a process is stopped/fatal; still parse output if valid lines exist.
@@ -57,7 +61,7 @@ func ListSupervisorProcs(ctx context.Context, pool *sshpool.Pool, hostID string)
 		if strings.TrimSpace(out) == "" {
 			return []SupervisorProc{}, nil
 		}
-		return nil, fmt.Errorf("读取 Supervisor 状态失败: %s", strings.TrimSpace(out))
+		return nil, apperr.New("services.supervisor_status_failed", "failed to read Supervisor status: {detail}", "detail", strings.TrimSpace(out))
 	}
 	return parseSupervisorStatus(out), nil
 }
@@ -90,12 +94,12 @@ func parseSupervisorStatus(out string) []SupervisorProc {
 func ControlSupervisorProc(ctx context.Context, pool *sshpool.Pool, hostID, name, action string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", errors.New("进程名不能为空")
+		return "", apperr.New("services.process_name_required", "process name is required")
 	}
 	switch action {
 	case "start", "stop", "restart":
 	default:
-		return "", fmt.Errorf("不支持的 Supervisor 操作: %s", action)
+		return "", apperr.New("services.supervisor_unsupported_action", "unsupported Supervisor action: {action}", "action", action)
 	}
 	cmd := fmt.Sprintf("supervisorctl %s %s", action, sshpool.ShellQuote(name))
 	out, _, err := runSupervisorCmd(ctx, pool, hostID, cmd)

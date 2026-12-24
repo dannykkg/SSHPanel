@@ -83,6 +83,7 @@ import type {
   WorkbenchItem,
   WSLDistro,
 } from '../types';
+import { toAppError } from '../i18n/errors';
 
 declare global {
   interface Window {
@@ -103,7 +104,11 @@ function appMethod<T>(name: string, ...args: any[]): Promise<T> {
   if (!fn) {
     return Promise.reject(new Error(`Wails backend method ${name} unavailable`));
   }
-  return fn(...args);
+  // Bound methods reject with a coded payload (internal/apperr); turn it into an Error
+  // whose message is already in the current UI language.
+  return fn(...args).catch((e: unknown) => {
+    throw toAppError(e);
+  });
 }
 
 export function onEvent<T = any>(eventName: string, cb: (payload: T) => void): () => void {
@@ -124,6 +129,10 @@ export const api = {
   getLocalNetStatus: () => appMethod<LocalNetStatus>('GetLocalNetStatus'),
   getSettings: () => appMethod<Settings>('GetSettings'),
   saveSettings: (s: Settings) => appMethod<void>('SaveSettings', s),
+  /** Persist the language preference ('' = follow system). Works while the vault is locked. */
+  setLanguage: (pref: string) => appMethod<void>('SetLanguage', pref),
+  /** Tell the backend which language the UI shows (tray, native dialogs, notifications). */
+  setUILanguage: (lang: string) => appMethod<void>('SetUILanguage', lang).catch(() => {}),
 
   // Git Creds
   listGitCreds: () => appMethod<GitCredMeta[]>('ListGitCreds'),

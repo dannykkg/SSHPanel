@@ -11,13 +11,14 @@ import {
   type ServiceFilter,
   type ServiceStatusFilter,
 } from '../utils/scope';
+import { useI18n, type TKey } from '../i18n';
 
-const STATUS_TABS: [ServiceStatusFilter, string][] = [
-  ['all', '全部状态'],
-  ['running', '运行中'],
-  ['attention', '需关注'],
-  ['stopped', '已停止'],
-  ['offline', '离线'],
+const STATUS_TABS: [ServiceStatusFilter, TKey][] = [
+  ['all', 'views.services.allStatus'],
+  ['running', 'views.common.stRunning'],
+  ['attention', 'views.common.stAttention'],
+  ['stopped', 'views.common.stStopped'],
+  ['offline', 'common.offline'],
 ];
 
 export const ServicesView: React.FC<{
@@ -56,6 +57,7 @@ export const ServicesView: React.FC<{
   onDeleteGroup,
   onAddService,
 }) => {
+  const { t } = useI18n();
   const hostMap = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const knownGroupIds = useMemo(() => new Set(hostGroups.map((g) => g.id)), [hostGroups]);
   const scope = validScope(filter.scope, hosts, hostGroups);
@@ -84,31 +86,31 @@ export const ServicesView: React.FC<{
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
     }
-    const t = window.setTimeout(onFocusDone, 1600);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(onFocusDone, 1600);
+    return () => window.clearTimeout(timer);
   }, [focusId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="@container max-w-[1720px] mx-auto px-8 py-8 space-y-5 fade-in">
       <section className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[22px] font-semibold tracking-tight m-0 flex items-baseline gap-2.5">
-          服务
-          <span className="text-[13px] font-normal text-[var(--mut)] num">{workbench.length} 个</span>
+          {t('views.common.services')}
+          <span className="text-[13px] font-normal text-[var(--mut)] num">{t('views.services.count', { n: workbench.length })}</span>
         </h1>
         <div className="flex items-center gap-1">
           {activeGroupId !== 'all' && (
             <button onClick={() => onDeleteGroup(activeGroupId)} className="btn btn-ghost btn-sm">
               <Icon name="trash" className="w-3.5 h-3.5" />
-              <span>删除分组</span>
+              <span>{t('views.services.deleteGroup')}</span>
             </button>
           )}
           <button onClick={onNewGroup} className="btn btn-ghost btn-sm">
             <Icon name="plus" className="w-3.5 h-3.5" />
-            <span>新建分组</span>
+            <span>{t('views.common.newGroup')}</span>
           </button>
           <button onClick={onAddService} className="btn btn-primary btn-sm ml-1">
             <Icon name="plus" className="w-3.5 h-3.5" />
-            <span>添加服务</span>
+            <span>{t('views.common.addService')}</span>
           </button>
         </div>
       </section>
@@ -117,7 +119,7 @@ export const ServicesView: React.FC<{
         <>
           <div className="seg">
             <button className={activeGroupId === 'all' ? 'on' : ''} onClick={() => onSelectGroup('all')}>
-              全部<span className="cnt">{workbench.length}</span>
+              {t('views.common.all')}<span className="cnt">{workbench.length}</span>
             </button>
             {groups.map((g) => (
               <button key={g.id} className={activeGroupId === g.id ? 'on' : ''} onClick={() => onSelectGroup(g.id)}>
@@ -140,7 +142,7 @@ export const ServicesView: React.FC<{
             <div className="seg">
               {STATUS_TABS.map(([k, label]) => (
                 <button key={k} className={filter.status === k ? 'on' : ''} onClick={() => set({ status: k })}>
-                  {label}
+                  {t(label)}
                   <span className="cnt">
                     {k === 'all' ? scoped.length : scoped.filter((w) => statusOf(w) === k).length}
                   </span>
@@ -149,7 +151,9 @@ export const ServicesView: React.FC<{
             </div>
             <div className="flex-1" />
             <span className="text-[12px] text-[var(--mut)] num px-1.5 whitespace-nowrap">
-              {filtering || activeGroupId !== 'all' ? `筛选后 ${visible.length} / 共 ${workbench.length}` : `共 ${workbench.length}`}
+              {filtering || activeGroupId !== 'all'
+                ? t('views.common.filteredCount', { shown: visible.length, total: workbench.length })
+                : t('views.common.totalCount', { total: workbench.length })}
             </span>
             <div className="relative">
               <Icon
@@ -161,12 +165,12 @@ export const ServicesView: React.FC<{
                 style={{ height: 32, width: 220, paddingLeft: 30 }}
                 value={filter.query}
                 onChange={(e) => set({ query: e.target.value })}
-                placeholder="服务名或主机名"
+                placeholder={t('views.services.searchPlaceholder')}
               />
             </div>
             {filtering && (
               <button onClick={() => onFilterChange(EMPTY_SERVICE_FILTER)} className="btn btn-ghost btn-sm">
-                清除
+                {t('views.common.clear')}
               </button>
             )}
           </section>
@@ -179,21 +183,21 @@ export const ServicesView: React.FC<{
             <Tile icon="sparkles" hue="#7c6cff" />
           </div>
           <div className="mt-4 text-[15px] font-semibold">
-            {workbench.length === 0 ? '还没有关注的服务' : '这个分组还是空的'}
+            {workbench.length === 0 ? t('views.services.emptyTitle') : t('views.services.emptyGroup')}
           </div>
-          <div className="mt-1 text-[13px] text-[var(--mut)]">选一台主机，挑个目录，启动脚本会被自动识别。</div>
+          <div className="mt-1 text-[13px] text-[var(--mut)]">{t('views.services.emptyDesc')}</div>
           <div className="mt-5">
             <button onClick={onAddService} className="btn btn-primary">
               <Icon name="plus" className="w-4 h-4" />
-              <span>添加服务</span>
+              <span>{t('views.common.addService')}</span>
             </button>
           </div>
         </div>
       ) : visible.length === 0 ? (
         <div className="panel p-8 text-center text-[13px] text-[var(--mut)]">
-          没有符合筛选条件的服务。
+          {t('views.services.noMatch')}
           <button onClick={() => onFilterChange(EMPTY_SERVICE_FILTER)} className="btn btn-ghost btn-sm ml-2">
-            清除筛选
+            {t('views.common.clearFilter')}
           </button>
         </div>
       ) : (

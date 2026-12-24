@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 	"sshpanel/internal/vault"
@@ -19,14 +21,15 @@ type GitCommit struct {
 }
 
 type GitRepoStatus struct {
-	Binding  store.GitRepoBinding `json:"binding"`
-	Branch   string               `json:"branch"`
-	Branches []string             `json:"branches"`
-	Remote   string               `json:"remote"`
-	Clean    bool                 `json:"clean"`
-	Behind   int                  `json:"behind"`
-	Commits  []GitCommit          `json:"commits"`
-	Error    string               `json:"error,omitempty"`
+	Binding   store.GitRepoBinding `json:"binding"`
+	Branch    string               `json:"branch"`
+	Branches  []string             `json:"branches"`
+	Remote    string               `json:"remote"`
+	Clean     bool                 `json:"clean"`
+	Behind    int                  `json:"behind"`
+	Commits   []GitCommit          `json:"commits"`
+	Error     string               `json:"error,omitempty"`
+	ErrorInfo *apperr.Payload      `json:"errorInfo,omitempty"`
 }
 
 type GitPullOptions struct {
@@ -42,6 +45,8 @@ type GitPullStep struct {
 	Title  string `json:"title"`
 	Detail string `json:"detail"`
 	Status string `json:"status"` // "ok" | "error"
+	// ErrorInfo is set on error steps whose Detail is an error message.
+	ErrorInfo *apperr.Payload `json:"errorInfo,omitempty"`
 }
 
 // Strict host/authority patterns preventing shell metacharacters (quotes, $, backticks, spaces) in rewritten URLs.
@@ -83,7 +88,7 @@ git log -n 5 --pretty=format:"%h%x09%s%x09%cr" 2>$null`
 		}
 	}
 	if err != nil && out == "" {
-		st.Error = err.Error()
+		st.Error, st.ErrorInfo = err.Error(), apperr.ToPayload(err)
 		return st
 	}
 
@@ -126,7 +131,7 @@ git log -n 5 --pretty=format:"%h%x09%s%x09%cr" 2>$null`
 func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *sshpool.Pool, repoID string, opts GitPullOptions, emit func(GitPullStep)) ([]GitPullStep, error) {
 	binding, ok := st.GetGitRepo(repoID)
 	if !ok {
-		return nil, fmt.Errorf("未找到代码仓库 %s", repoID)
+		return nil, apperr.New("services.git_repo_not_found", "Git repository {id} not found", "id", repoID)
 	}
 	branch := opts.Branch
 	if branch == "" {
@@ -171,13 +176,16 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 	}
 
 	var steps []GitPullStep
-	push := func(title, detail, status string) {
+	push := func(title, detail, status string, cause ...error) {
 		step := GitPullStep{
 			RepoID: repoID,
 			Index:  len(steps),
 			Title:  title,
 			Detail: detail,
 			Status: status,
+		}
+		if len(cause) > 0 && cause[0] != nil {
+			step.ErrorInfo = apperr.ToPayload(cause[0])
 		}
 		steps = append(steps, step)
 		if emit != nil {
@@ -214,20 +222,20 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 		}
 
 		if authMode == "" || authMode == "server_local" {
-			push("使用服务器凭据", "沿用服务器上已配置的 Git 密钥或免密仓库", "ok")
+			push(i18n.T("services.git.step_server_creds"), i18n.T("services.git.step_server_creds_detail"), "ok")
 			cmd := "GIT_TERMINAL_PROMPT=0 " + buildPOSIXAction("")
 			pullOut, pullErr = execFn(cmd, nil)
 		} else {
 			gitSec, gerr := v.GetGitSecretCopy(authMode)
 			if gerr != nil {
-				push("读取 Vault 凭据失败", gerr.Error(), "error")
+				push(i18n.T("services.git.step_vault_failed"), gerr.Error(), "error", gerr)
 				return steps, gerr
 			}
 			defer gitSec.Zero()
 
 			if gitSec.Kind == "ssh_key" {
 				extraCfg := alignURLForSSHPOSIX(originURL)
-				push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落服务器磁盘", "ok")
+				push(i18n.T("services.git.step_agent"), i18n.T("services.git.step_agent_detail"), "ok")
 				gitEnv := `export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new" GIT_TERMINAL_PROMPT=0; `
 				cmd := gitEnv + buildPOSIXAction(extraCfg)
 				if isWinWSL {
@@ -241,7 +249,7 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 				if user == "" {
 					user = "x-access-token"
 				}
-				push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进 ps 命令行", "ok")
+				push(i18n.T("services.git.step_token"), i18n.T("services.git.step_token_detail"), "ok")
 				helperFlag := fmt.Sprintf(`%s -c credential.helper='!f() { printf "%%s\n" "username=%s" "password=$_SP_TOK"; }; f'`, extraCfg, sanitizeHelperUser(user))
 				cmd := fmt.Sprintf(`IFS= read -r _SP_TOK && export _SP_TOK GIT_TERMINAL_PROMPT=0 && %s`, buildPOSIXAction(helperFlag))
 				stdinBytes := append(append([]byte{}, gitSec.Token...), '\n')
@@ -252,14 +260,14 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 	}
 
 	if pullErr != nil {
-		push("拉取失败", strings.TrimSpace(pullOut+"\n"+pullErr.Error()), "error")
+		push(i18n.T("services.git.step_pull_failed"), strings.TrimSpace(pullOut+"\n"+pullErr.Error()), "error")
 		return steps, pullErr
 	}
 	briefOut := strings.TrimSpace(pullOut)
 	if briefOut == "" {
 		briefOut = "Already up to date."
 	}
-	push("代码同步完成", briefOut+"（临时鉴权通道已关闭）", "ok")
+	push(i18n.T("services.git.step_pull_done"), i18n.T("services.git.step_pull_done_detail", "output", briefOut), "ok")
 
 	if opts.WithRestart && strings.TrimSpace(binding.PostPullCmd) != "" {
 		var rOut string
@@ -270,10 +278,10 @@ func PullGitRepo(ctx context.Context, st *store.Store, v *vault.Vault, pool *ssh
 			rOut, rErr = pool.Exec(ctx, binding.HostID, binding.Path, binding.PostPullCmd+" 2>&1")
 		}
 		if rErr != nil {
-			push("重启关联服务失败", strings.TrimSpace(rOut+"\n"+rErr.Error()), "error")
+			push(i18n.T("services.git.step_restart_failed"), strings.TrimSpace(rOut+"\n"+rErr.Error()), "error")
 			return steps, rErr
 		}
-		push("已重启关联服务", binding.PostPullCmd, "ok")
+		push(i18n.T("services.git.step_restarted"), binding.PostPullCmd, "ok")
 	}
 
 	return steps, nil
@@ -285,7 +293,7 @@ func pullGitRepoWindowsPS(
 	pool *sshpool.Pool,
 	binding store.GitRepoBinding,
 	branch, strategy, authMode, originURL string,
-	push func(title, detail, status string),
+	push func(title, detail, status string, cause ...error),
 ) (string, error) {
 	qBranch := sshpool.PSQuote(branch)
 	buildAction := func(extraArgsSlice []string) string {
@@ -317,20 +325,20 @@ func pullGitRepoWindowsPS(
 	}
 
 	if authMode == "" || authMode == "server_local" {
-		push("使用服务器凭据", "沿用 Windows 主机上已配置的 Git 凭据管理器或本地密钥", "ok")
+		push(i18n.T("services.git.step_server_creds"), i18n.T("services.git.step_server_creds_detail_win"), "ok")
 		return pool.Exec(ctx, binding.HostID, binding.Path, buildAction(nil))
 	}
 
 	gitSec, gerr := v.GetGitSecretCopy(authMode)
 	if gerr != nil {
-		push("读取 Vault 凭据失败", gerr.Error(), "error")
+		push(i18n.T("services.git.step_vault_failed"), gerr.Error(), "error", gerr)
 		return "", gerr
 	}
 	defer gitSec.Zero()
 
 	if gitSec.Kind == "ssh_key" {
 		extraArgs := alignURLForSSHArgs(originURL)
-		push("建立临时密钥转发", "Vault SSH Agent 转发已激活 · 私钥仅在本地内存签名，不落 Windows 磁盘", "ok")
+		push(i18n.T("services.git.step_agent"), i18n.T("services.git.step_agent_detail_win"), "ok")
 		ps := "$env:GIT_SSH_COMMAND = 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new'\n" + buildAction(extraArgs)
 		return pool.ExecWithGitAgent(ctx, binding.HostID, binding.Path, ps, gitSec.PrivateKeyPEM, gitSec.Passphrase)
 	}
@@ -340,7 +348,7 @@ func pullGitRepoWindowsPS(
 	if user == "" {
 		user = "x-access-token"
 	}
-	push("注入一次性 Token", "经加密 SSH Stdin 通道注入临时凭据 · 不落盘、不进命令行", "ok")
+	push(i18n.T("services.git.step_token"), i18n.T("services.git.step_token_detail_win"), "ok")
 	helperVal := fmt.Sprintf(`credential.helper=!f() { printf '%%s\n' 'username=%s' "password=$_SP_TOK"; }; f`, sanitizeHelperUser(user))
 	extraArgs = append(extraArgs, "-c", helperVal)
 	ps := "$env:_SP_TOK = [Console]::In.ReadLine()\n" + buildAction(extraArgs)

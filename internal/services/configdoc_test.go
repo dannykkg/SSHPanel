@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/store"
 )
 
@@ -190,7 +191,7 @@ func TestBuildAtomicWriteCommandAndReloadCapability(t *testing.T) {
 		t.Fatalf("SaveWorkbenchItem failed: %v", err)
 	}
 	cap1, _ := ResolveReloadCapability(st, "h1", "/opt/worker/config.yaml", noRestart.ID)
-	if cap1.Supported || !strings.Contains(cap1.Warning, "无法确定") {
+	if cap1.Supported || cap1.Warning != i18n.T("services.config.warn_no_restart_cmd") {
 		t.Fatalf("expected unsupported reload with warning, got %+v", cap1)
 	}
 
@@ -256,5 +257,34 @@ func TestConfigDocJSONNumberValidationEnvEscapesAndDuplicateINI(t *testing.T) {
 	}
 	if !strings.Contains(patchedINI, "ALLOW = a\nALLOW = c\n") {
 		t.Fatalf("expected only second duplicate INI key updated:\n%s", patchedINI)
+	}
+}
+
+func TestINIGlobalSectionLabelAcrossLanguages(t *testing.T) {
+	orig := "APP_NAME = Gitea\n\n[server]\nDOMAIN = a.com\n"
+	defer i18n.SetLang(i18n.Lang())
+	i18n.SetLang(i18n.ZH)
+	doc := DetectAndParseConfig("/etc/gitea/app.ini", orig)
+	if !doc.Supported || len(doc.Nodes) != 2 || doc.Nodes[0].Key != i18n.TL(i18n.ZH, iniGlobalSectionKey) {
+		t.Fatalf("unexpected INI nodes: %+v", doc.Nodes)
+	}
+	globalPath := doc.Nodes[0].Children[0].Path
+	// The UI language changes before the patch is sent back.
+	i18n.SetLang(i18n.EN)
+	patched, err := ApplyConfigPatches("/etc/gitea/app.ini", orig, "ini", []ConfigPatch{
+		{Op: "set", Path: globalPath, ValueType: "string", Value: "Forge"},
+		{Op: "add", Path: []string{i18n.T(iniGlobalSectionKey), "RUN_USER"}, ValueType: "string", Value: "git"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyConfigPatches failed: %v", err)
+	}
+	if !strings.HasPrefix(patched, "APP_NAME = Forge\nRUN_USER = git\n") || !strings.Contains(patched, "[server]\nDOMAIN = a.com") {
+		t.Fatalf("global section patch mismatch:\n%s", patched)
+	}
+
+	blocks := ParseINISections(orig)
+	i18n.SetLang(i18n.ZH)
+	if got := CompileINISections(blocks); strings.Contains(got, "(global)") || strings.Contains(got, "[全局配置]") {
+		t.Fatalf("global section header leaked into compiled unit:\n%s", got)
 	}
 }

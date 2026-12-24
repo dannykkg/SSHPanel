@@ -14,6 +14,8 @@ import type {
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { isSudoRequiredError } from '../components/SudoPasswordModal';
 import { Icon, Tile } from '../components/Icons';
+import { useI18n } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 interface Props {
   host: HostMeta;
@@ -34,6 +36,7 @@ export const ContainersTab: React.FC<Props> = ({
   onRequestConfirm,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'containers' | 'compose' | 'images'>('containers');
   const [containers, setContainers] = useState<DockerContainer[]>([]);
   const [statsMap, setStatsMap] = useState<Record<string, DockerContainerStats>>({});
@@ -106,8 +109,8 @@ export const ContainersTab: React.FC<Props> = ({
           .catch(() => {});
       }
     } catch (e: any) {
-      if (!handleErr(e, '读取 Docker 容器列表', loadContainers)) {
-        setDockerErr(String(e?.message || e));
+      if (!handleErr(e, t('containers.sudo.listContainers'), loadContainers)) {
+        setDockerErr(errorText(e));
       }
     } finally {
       setLoading(false);
@@ -120,8 +123,8 @@ export const ContainersTab: React.FC<Props> = ({
       const list = await api.listComposeProjects(host.id);
       setProjects(list);
     } catch (e: any) {
-      if (!handleErr(e, '读取 Compose 项目', loadCompose)) {
-        onToast(`加载 Compose 失败：${e?.message || e}`);
+      if (!handleErr(e, t('containers.sudo.listCompose'), loadCompose)) {
+        onToast(t('containers.toast.loadComposeFailed', { err: errorText(e) }));
       }
     } finally {
       setLoading(false);
@@ -135,8 +138,8 @@ export const ContainersTab: React.FC<Props> = ({
       setImages(imgs);
       setDf(usage);
     } catch (e: any) {
-      if (!handleErr(e, '读取 Docker 镜像', loadImages)) {
-        onToast(`加载镜像失败：${e?.message || e}`);
+      if (!handleErr(e, t('containers.sudo.listImages'), loadImages)) {
+        onToast(t('containers.toast.loadImagesFailed', { err: errorText(e) }));
       }
     } finally {
       setLoading(false);
@@ -155,19 +158,19 @@ export const ContainersTab: React.FC<Props> = ({
     const exec = async () => {
       try {
         await api.controlDockerContainer(host.id, c.id, action);
-        onToast(`容器 ${c.name} 已执行 ${action}`);
+        onToast(t('containers.toast.controlDone', { name: c.name, action }));
         loadContainers();
       } catch (e: any) {
-        if (!handleErr(e, `容器 ${action}`, exec)) {
-          onToast(`操作失败：${e?.message || e}`);
+        if (!handleErr(e, t('containers.sudo.control', { action }), exec)) {
+          onToast(t('containers.toast.opFailed', { err: errorText(e) }));
         }
       }
     };
     if (action === 'rm' || action === 'rm-force') {
       onRequestConfirm({
-        title: `删除容器 ${c.name}`,
-        description: `将删除容器 ${c.name}（${c.image}），容器内未挂载的数据将丢失。`,
-        confirmLabel: '确认删除',
+        title: t('containers.confirm.deleteTitle', { name: c.name }),
+        description: t('containers.confirm.deleteDesc', { name: c.name, image: c.image }),
+        confirmLabel: t('containers.confirm.deleteLabel'),
         risk: 'danger',
         onConfirm: exec,
       });
@@ -180,10 +183,10 @@ export const ContainersTab: React.FC<Props> = ({
     const exec = async () => {
       try {
         const sid = await api.startDockerLogStream(host.id, c.id, 200);
-        onOpenStreamLog(`Docker 日志 · ${c.name}`, sid);
+        onOpenStreamLog(t('containers.logs.dockerTitle', { name: c.name }), sid);
       } catch (e: any) {
-        if (!handleErr(e, '追踪容器日志', exec)) {
-          onToast(`打开日志流失败：${e?.message || e}`);
+        if (!handleErr(e, t('containers.sudo.logs'), exec)) {
+          onToast(t('containers.toast.openLogStreamFailed', { err: errorText(e) }));
         }
       }
     };
@@ -196,8 +199,8 @@ export const ContainersTab: React.FC<Props> = ({
         const cmd = await api.getDockerExecCmd(host.id, c.id, 'bash');
         onOpenExecTerminal(host.id, '', cmd, `docker exec · ${c.name}`);
       } catch (e: any) {
-        if (!handleErr(e, '进入容器 Shell', exec)) {
-          onToast(`无法启动容器 Shell：${e?.message || e}`);
+        if (!handleErr(e, t('containers.sudo.shell'), exec)) {
+          onToast(t('containers.toast.shellFailed', { err: errorText(e) }));
         }
       }
     };
@@ -210,8 +213,8 @@ export const ContainersTab: React.FC<Props> = ({
       setRevealedEnv({});
       setInspectInfo(info);
     } catch (e: any) {
-      if (!handleErr(e, '查看容器详情', () => openInspect(c))) {
-        onToast(`获取详情失败：${e?.message || e}`);
+      if (!handleErr(e, t('containers.sudo.inspect'), () => openInspect(c))) {
+        onToast(t('containers.toast.inspectFailed', { err: errorText(e) }));
       }
     }
   };
@@ -222,26 +225,26 @@ export const ContainersTab: React.FC<Props> = ({
     const existing = forwards.find((f) => f.remoteAddr === remoteAddr);
     if (existing) {
       navigator.clipboard?.writeText(existing.localAddr).catch(() => {});
-      onToast(`端口已转发到本地 ${existing.localAddr}（已复制地址）`);
+      onToast(t('containers.toast.forwardExists', { addr: existing.localAddr }));
       return;
     }
     try {
       const info = await api.startLocalForward(host.id, `${c.name}:${remotePort}`, remoteAddr, 0);
       navigator.clipboard?.writeText(info.localAddr).catch(() => {});
-      onToast(`已将 ${c.name}:${remotePort} 转发到本地 ${info.localAddr}（已复制地址）`);
+      onToast(t('containers.toast.forwardDone', { target: `${c.name}:${remotePort}`, addr: info.localAddr }));
       loadForwards();
     } catch (e: any) {
-      onToast(`端口转发失败：${e?.message || e}`);
+      onToast(t('containers.toast.forwardFailed', { err: errorText(e) }));
     }
   };
 
   const stopForward = async (fwd: TunnelInfo) => {
     try {
       await api.stopLocalForward(fwd.id);
-      onToast(`已关闭本地转发 ${fwd.localAddr}`);
+      onToast(t('containers.toast.forwardStopped', { addr: fwd.localAddr }));
       loadForwards();
     } catch (e: any) {
-      onToast(`关闭转发失败：${e?.message || e}`);
+      onToast(t('containers.toast.stopForwardFailed', { err: errorText(e) }));
     }
   };
 
@@ -252,11 +255,11 @@ export const ContainersTab: React.FC<Props> = ({
     const exec = async () => {
       try {
         const res = await api.readComposeFile(host.id, filePath);
-        const content = res.exists ? res.content : isEnv ? '# 环境变量\n' : '';
+        const content = res.exists ? res.content : isEnv ? t('containers.compose.envFileHeader') + '\n' : '';
         setComposeEditor({ proj, isEnv, filePath, content });
       } catch (e: any) {
-        if (!handleErr(e, `读取 ${filePath}`, exec)) {
-          onToast(`读取文件失败：${e?.message || e}`);
+        if (!handleErr(e, t('containers.sudo.readFile', { path: filePath }), exec)) {
+          onToast(t('containers.toast.readFileFailed', { err: errorText(e) }));
         }
       }
     };
@@ -266,21 +269,21 @@ export const ContainersTab: React.FC<Props> = ({
   const runComposeAct = async (proj: ComposeProject, action: string) => {
     const exec = async () => {
       try {
-        onToast(`正在对 ${proj.name} 执行 ${action}…`);
+        onToast(t('containers.toast.composeRunning', { name: proj.name, action }));
         await api.runComposeAction(host.id, proj.workDir, proj.configFile, action);
-        onToast(`Compose 项目 ${proj.name} 已完成 ${action}`);
+        onToast(t('containers.toast.composeDone', { name: proj.name, action }));
         loadCompose();
       } catch (e: any) {
         if (!handleErr(e, `Compose ${action}`, exec)) {
-          onToast(`执行失败：${e?.message || e}`);
+          onToast(t('containers.toast.runFailed', { err: errorText(e) }));
         }
       }
     };
     if (action === 'down') {
       onRequestConfirm({
-        title: `停止并移除 Compose 项目 ${proj.name}`,
-        description: `将执行 docker compose down，停止并移除该编排下的容器与默认网络（数据卷保留）。`,
-        confirmLabel: '确认 down',
+        title: t('containers.confirm.downTitle', { name: proj.name }),
+        description: t('containers.confirm.downDesc'),
+        confirmLabel: t('containers.confirm.downLabel'),
         risk: 'danger',
         onConfirm: exec,
       });
@@ -305,13 +308,13 @@ export const ContainersTab: React.FC<Props> = ({
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="seg">
           <button type="button" className={subTab === 'containers' ? 'on' : ''} onClick={() => setSubTab('containers')}>
-            容器 ({containers.length})
+            {t('containers.tab.containers', { count: containers.length })}
           </button>
           <button type="button" className={subTab === 'compose' ? 'on' : ''} onClick={() => setSubTab('compose')}>
-            Compose 项目
+            {t('containers.tab.compose')}
           </button>
           <button type="button" className={subTab === 'images' ? 'on' : ''} onClick={() => setSubTab('images')}>
-            镜像与清理
+            {t('containers.tab.images')}
           </button>
         </div>
 
@@ -321,7 +324,7 @@ export const ContainersTab: React.FC<Props> = ({
             style={{ width: 220, height: 32, fontSize: 12.5 }}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索容器名、镜像、Compose…"
+            placeholder={t('containers.list.searchPlaceholder')}
           />
         )}
 
@@ -329,7 +332,7 @@ export const ContainersTab: React.FC<Props> = ({
           {subTab === 'compose' && (
             <button type="button" className="btn btn-primary btn-sm" onClick={() => setBindOpen(true)}>
               <Icon name="plus" className="w-3.5 h-3.5" />
-              绑定 Compose 目录
+              {t('containers.compose.bindDir')}
             </button>
           )}
           <button
@@ -351,7 +354,7 @@ export const ContainersTab: React.FC<Props> = ({
         <div className="panel p-6 text-center space-y-2">
           <div className="text-[13.5px] font-medium text-[var(--warn)]">{dockerErr}</div>
           <div className="text-[12px] text-[var(--mut)]">
-            请确认目标主机已安装 Docker 且当前用户具备访问权限。
+            {t('containers.list.dockerHint')}
           </div>
         </div>
       )}
@@ -359,7 +362,7 @@ export const ContainersTab: React.FC<Props> = ({
       {/* Active local port forwards */}
       {subTab === 'containers' && forwards.length > 0 && (
         <div className="panel px-4 py-2.5 flex flex-wrap items-center gap-2 text-[12px]">
-          <span className="text-[var(--mut)] font-medium shrink-0">活动端口转发 ({forwards.length}):</span>
+          <span className="text-[var(--mut)] font-medium shrink-0">{t('containers.forwards.active', { count: forwards.length })}</span>
           {forwards.map((f) => (
             <div
               key={f.id}
@@ -368,10 +371,10 @@ export const ContainersTab: React.FC<Props> = ({
               <button
                 type="button"
                 className="hover:underline cursor-pointer"
-                title="点击复制本地地址"
+                title={t('containers.forwards.copyTip')}
                 onClick={() => {
                   navigator.clipboard?.writeText(f.localAddr).catch(() => {});
-                  onToast(`已复制 ${f.localAddr}`);
+                  onToast(t('containers.toast.copied', { addr: f.localAddr }));
                 }}
               >
                 {f.label || f.remoteAddr} → {f.localAddr}
@@ -379,7 +382,7 @@ export const ContainersTab: React.FC<Props> = ({
               <button
                 type="button"
                 className="text-[var(--err)] hover:opacity-80 cursor-pointer ml-0.5"
-                title="停止端口转发"
+                title={t('containers.forwards.stop')}
                 onClick={() => stopForward(f)}
               >
                 <Icon name="x" className="w-3 h-3" />
@@ -394,7 +397,7 @@ export const ContainersTab: React.FC<Props> = ({
         <div className="panel divide-y hair">
           {filteredContainers.length === 0 ? (
             <div className="p-10 text-center text-[13px] text-[var(--mut)]">
-              {loading ? '正在加载容器列表…' : '当前主机暂无 Docker 容器'}
+              {loading ? t('containers.list.loading') : t('containers.list.empty')}
             </div>
           ) : (
             filteredContainers.map((c) => {
@@ -419,7 +422,7 @@ export const ContainersTab: React.FC<Props> = ({
                       )}
                       {st && (
                         <span className="mono text-[11.5px] text-[var(--mut)] num">
-                          CPU {st.cpuPerc} · 内存 {st.memUsage}
+                          {t('containers.list.stats', { cpu: st.cpuPerc, mem: st.memUsage })}
                         </span>
                       )}
                     </div>
@@ -433,7 +436,7 @@ export const ContainersTab: React.FC<Props> = ({
                           type="button"
                           onClick={() => forwardPort(c, pm.hostIp, pm.hostPort)}
                           className="chipbtn mono"
-                          title="点击将此端口转发到本地 127.0.0.1"
+                          title={t('containers.list.forwardTip')}
                         >
                           :{pm.hostPort}→{pm.containerPort}
                         </button>
@@ -445,36 +448,36 @@ export const ContainersTab: React.FC<Props> = ({
                     {isRun ? (
                       <>
                         <button type="button" className="btn btn-sm" onClick={() => openContainerLogs(c)}>
-                          实时日志
+                          {t('containers.list.liveLogs')}
                         </button>
                         <button type="button" className="btn btn-sm" onClick={() => openContainerShell(c)}>
                           <Icon name="terminal" className="w-3.5 h-3.5" />
                           Shell
                         </button>
                         <button type="button" className="btn btn-sm" onClick={() => controlContainer(c, 'restart')}>
-                          重启
+                          {t('common.restart')}
                         </button>
                         <button type="button" className="btn btn-sm" onClick={() => controlContainer(c, 'stop')}>
-                          停止
+                          {t('common.stop')}
                         </button>
                       </>
                     ) : isPaused ? (
                       <button type="button" className="btn btn-primary btn-sm" onClick={() => controlContainer(c, 'unpause')}>
-                        恢复
+                        {t('containers.list.resume')}
                       </button>
                     ) : (
                       <button type="button" className="btn btn-primary btn-sm" onClick={() => controlContainer(c, 'start')}>
-                        启动
+                        {t('common.start')}
                       </button>
                     )}
 
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => openInspect(c)}>
-                      详情
+                      {t('containers.list.details')}
                     </button>
                     <button
                       type="button"
                       className="reveal btn btn-ghost btn-sm btn-icon"
-                      title="固定到工作台"
+                      title={t('containers.pinToWorkspace')}
                       onClick={() => onQuickPin('docker', c.name, c.name, '')}
                     >
                       <Icon name="star" className="w-3.5 h-3.5" />
@@ -482,7 +485,7 @@ export const ContainersTab: React.FC<Props> = ({
                     <button
                       type="button"
                       className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
-                      title="删除容器"
+                      title={t('containers.list.deleteContainer')}
                       onClick={() => controlContainer(c, isRun ? 'rm-force' : 'rm')}
                     >
                       <Icon name="trash" className="w-3.5 h-3.5" />
@@ -500,7 +503,7 @@ export const ContainersTab: React.FC<Props> = ({
         <div className="panel divide-y hair">
           {projects.length === 0 ? (
             <div className="p-10 text-center text-[13px] text-[var(--mut)]">
-              {loading ? '正在发现 Compose 项目…' : '暂无 Compose 项目，可点击右上角「绑定 Compose 目录」'}
+              {loading ? t('containers.compose.discovering') : t('containers.compose.empty')}
             </div>
           ) : (
             projects.map((p) => (
@@ -510,10 +513,10 @@ export const ContainersTab: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-[13.5px]">{p.name}</span>
                     <span className={`pill ${p.running > 0 ? 'pill-ok' : ''}`}>{p.status}</span>
-                    <span className="pill">{p.source === 'auto' ? '自动发现' : '手动绑定'}</span>
+                    <span className="pill">{p.source === 'auto' ? t('containers.compose.sourceAuto') : t('containers.compose.sourceManual')}</span>
                   </div>
                   <div className="mono text-[11.5px] text-[var(--mut)] mt-0.5 truncate">
-                    {p.configFile || p.workDir || '未关联编排文件路径'}
+                    {p.configFile || p.workDir || t('containers.compose.noFile')}
                   </div>
                 </div>
 
@@ -532,7 +535,7 @@ export const ContainersTab: React.FC<Props> = ({
                     disabled={!p.workDir && !p.configFile}
                     onClick={() => runComposeAct(p, 'restart')}
                   >
-                    重启
+                    {t('common.restart')}
                   </button>
                   <button
                     type="button"
@@ -540,7 +543,7 @@ export const ContainersTab: React.FC<Props> = ({
                     disabled={!p.workDir && !p.configFile}
                     onClick={() => runComposeAct(p, 'pull-up')}
                   >
-                    拉取更新
+                    {t('containers.compose.pullUp')}
                   </button>
                   <button
                     type="button"
@@ -550,17 +553,17 @@ export const ContainersTab: React.FC<Props> = ({
                       const exec = async () => {
                         try {
                           const sid = await api.startComposeLogStream(host.id, p.workDir, p.configFile, '', 200);
-                          onOpenStreamLog(`Compose 日志 · ${p.name}`, sid);
+                          onOpenStreamLog(t('containers.logs.composeTitle', { name: p.name }), sid);
                         } catch (e: any) {
-                          if (!handleErr(e, `查看 Compose ${p.name} 日志`, exec)) {
-                            onToast(`打开日志失败：${e?.message || e}`);
+                          if (!handleErr(e, t('containers.sudo.composeLogs', { name: p.name }), exec)) {
+                            onToast(t('containers.toast.openLogsFailed', { err: errorText(e) }));
                           }
                         }
                       };
                       await exec();
                     }}
                   >
-                    日志
+                    {t('containers.compose.logs')}
                   </button>
                   {p.workDir && (
                     <>
@@ -583,7 +586,7 @@ export const ContainersTab: React.FC<Props> = ({
                   <button
                     type="button"
                     className="reveal btn btn-ghost btn-sm btn-icon"
-                    title="固定到工作台"
+                    title={t('containers.pinToWorkspace')}
                     onClick={() => onQuickPin('compose', p.configFile || p.name, p.name, p.workDir)}
                   >
                     <Icon name="star" className="w-3.5 h-3.5" />
@@ -592,7 +595,7 @@ export const ContainersTab: React.FC<Props> = ({
                     <button
                       type="button"
                       className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
-                      title="移除绑定"
+                      title={t('containers.compose.unbind')}
                       onClick={async () => {
                         await api.deleteComposeProjectMeta(p.savedId!);
                         loadCompose();
@@ -620,11 +623,11 @@ export const ContainersTab: React.FC<Props> = ({
                 const exec = async () => {
                   try {
                     const sid = await api.startDockerPullStream(host.id, ref);
-                    onOpenStreamLog(`拉取镜像 · ${ref}`, sid);
+                    onOpenStreamLog(t('containers.images.pullTitle', { ref }), sid);
                     setPullRef('');
                   } catch (err: any) {
-                    if (!handleErr(err, '拉取 Docker 镜像', exec)) {
-                      onToast(`拉取失败：${err?.message || err}`);
+                    if (!handleErr(err, t('containers.sudo.pull'), exec)) {
+                      onToast(t('containers.toast.pullFailed', { err: errorText(err) }));
                     }
                   }
                 };
@@ -636,18 +639,18 @@ export const ContainersTab: React.FC<Props> = ({
                 className="field mono flex-1"
                 value={pullRef}
                 onChange={(e) => setPullRef(e.target.value)}
-                placeholder="输入镜像名，如 nginx:alpine / redis:7"
+                placeholder={t('containers.images.pullPlaceholder')}
               />
               <button type="submit" className="btn btn-primary btn-sm shrink-0">
                 <Icon name="download" className="w-3.5 h-3.5" />
-                拉取镜像
+                {t('containers.images.pull')}
               </button>
             </form>
 
             <div className="flex flex-wrap items-center gap-1.5">
               {df && (
                 <span className="pill text-[11.5px]">
-                  镜像 {df.imagesSize || '-'} · 缓存 {df.buildCacheSize || '-'}
+                  {t('containers.images.dfSummary', { images: df.imagesSize || '-', cache: df.buildCacheSize || '-' })}
                 </span>
               )}
               <button
@@ -655,19 +658,19 @@ export const ContainersTab: React.FC<Props> = ({
                 className="btn btn-sm text-[var(--warn)]"
                 onClick={() =>
                   onRequestConfirm({
-                    title: '清理悬空镜像与构建缓存',
-                    description: '将执行 docker image prune -f && docker builder prune -f，不影响正在使用的镜像。',
-                    confirmLabel: '确认清理',
+                    title: t('containers.confirm.pruneTitle'),
+                    description: t('containers.confirm.pruneDesc'),
+                    confirmLabel: t('containers.confirm.pruneLabel'),
                     risk: 'warning',
                     onConfirm: async () => {
                       const exec = async () => {
                         try {
                           await api.pruneDocker(host.id, 'images');
                           const out = await api.pruneDocker(host.id, 'builder');
-                          onToast(out || '清理完成');
+                          onToast(out || t('containers.toast.pruneDone'));
                           loadImages();
                         } catch (e: any) {
-                          if (!handleErr(e, '清理悬空镜像与缓存', exec)) {
+                          if (!handleErr(e, t('containers.sudo.prune'), exec)) {
                             throw e;
                           }
                         }
@@ -677,14 +680,14 @@ export const ContainersTab: React.FC<Props> = ({
                   })
                 }
               >
-                一键清理悬空镜像
+                {t('containers.images.pruneButton')}
               </button>
             </div>
           </div>
 
           <div className="panel divide-y hair">
             {images.length === 0 ? (
-              <div className="p-8 text-center text-[13px] text-[var(--mut)]">暂无本地镜像</div>
+              <div className="p-8 text-center text-[13px] text-[var(--mut)]">{t('containers.images.empty')}</div>
             ) : (
               images.map((img) => (
                 <div key={`${img.id}-${img.repository}-${img.tag}`} className="px-4 py-2.5 flex items-center gap-3 row-hover group">
@@ -693,7 +696,7 @@ export const ContainersTab: React.FC<Props> = ({
                       <span className="mono text-[13px] font-medium truncate">
                         {img.repository}:{img.tag}
                       </span>
-                      {img.inUse && <span className="pill pill-ok">使用中</span>}
+                      {img.inUse && <span className="pill pill-ok">{t('containers.images.inUse')}</span>}
                     </div>
                     <div className="mono text-[11.5px] text-[var(--mut)]">
                       {img.id} · {img.size} · {img.createdSince}
@@ -704,18 +707,18 @@ export const ContainersTab: React.FC<Props> = ({
                     className="reveal btn btn-ghost btn-sm text-[var(--err)]"
                     onClick={() =>
                       onRequestConfirm({
-                        title: `删除镜像 ${img.repository}:${img.tag}`,
-                        description: '确认从主机删除该镜像？',
-                        confirmLabel: '删除',
+                        title: t('containers.images.deleteTitle', { ref: `${img.repository}:${img.tag}` }),
+                        description: t('containers.confirm.deleteImageDesc'),
+                        confirmLabel: t('common.delete'),
                         risk: 'danger',
                         onConfirm: async () => {
                           const exec = async () => {
                             try {
                               await api.removeDockerImage(host.id, img.id, false);
-                              onToast('镜像已删除');
+                              onToast(t('containers.toast.imageDeleted'));
                               loadImages();
                             } catch (e: any) {
-                              if (!handleErr(e, `删除镜像 ${img.repository}:${img.tag}`, exec)) {
+                              if (!handleErr(e, t('containers.images.deleteTitle', { ref: `${img.repository}:${img.tag}` }), exec)) {
                                 throw e;
                               }
                             }
@@ -725,7 +728,7 @@ export const ContainersTab: React.FC<Props> = ({
                       })
                     }
                   >
-                    删除
+                    {t('common.delete')}
                   </button>
                 </div>
               ))
@@ -745,9 +748,9 @@ export const ContainersTab: React.FC<Props> = ({
           <div className="sheet pop-in w-full max-w-[740px] max-h-[86vh] flex flex-col overflow-hidden">
             <div className="px-5 py-4 border-b hair flex items-center justify-between shrink-0">
               <div>
-                <h3 className="text-[15.5px] font-semibold m-0">容器详情 · {inspectInfo.name}</h3>
+                <h3 className="text-[15.5px] font-semibold m-0">{t('containers.inspect.title', { name: inspectInfo.name })}</h3>
                 <div className="mono text-[11.5px] text-[var(--mut)] mt-0.5">
-                  {inspectInfo.id} · {inspectInfo.image} · 重启策略 {inspectInfo.restartPolicy || 'no'}
+                  {inspectInfo.id} · {inspectInfo.image} · {t('containers.inspect.restartPolicy', { policy: inspectInfo.restartPolicy || 'no' })}
                 </div>
               </div>
               <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setInspectInfo(null)}>
@@ -757,18 +760,18 @@ export const ContainersTab: React.FC<Props> = ({
             <div className="flex-1 overflow-auto scroll p-5 space-y-4 text-[12.5px]">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="panel p-3 space-y-1">
-                  <div className="text-[11.5px] text-[var(--mut)]">网络</div>
+                  <div className="text-[11.5px] text-[var(--mut)]">{t('containers.inspect.networks')}</div>
                   <div className="mono">{inspectInfo.networks.join(', ') || inspectInfo.ipAddress || '-'}</div>
                 </div>
                 <div className="panel p-3 space-y-1">
-                  <div className="text-[11.5px] text-[var(--mut)]">端口映射</div>
+                  <div className="text-[11.5px] text-[var(--mut)]">{t('containers.inspect.ports')}</div>
                   <div className="mono">{inspectInfo.ports.join(', ') || '-'}</div>
                 </div>
               </div>
 
               {inspectInfo.mounts.length > 0 && (
                 <div>
-                  <div className="font-medium mb-1.5">挂载卷 ({inspectInfo.mounts.length})</div>
+                  <div className="font-medium mb-1.5">{t('containers.inspect.mounts', { count: inspectInfo.mounts.length })}</div>
                   <div className="panel divide-y hair">
                     {inspectInfo.mounts.map((m, i) => (
                       <div key={i} className="px-3 py-2 mono text-[12px] flex items-center gap-2">
@@ -784,7 +787,7 @@ export const ContainersTab: React.FC<Props> = ({
               )}
 
               <div>
-                <div className="font-medium mb-1.5">环境变量 ({inspectInfo.env.length})</div>
+                <div className="font-medium mb-1.5">{t('containers.inspect.env', { count: inspectInfo.env.length })}</div>
                 <div className="panel divide-y hair">
                   {inspectInfo.env.map((e, i) => {
                     const masked = e.sensitive && !revealedEnv[e.key];
@@ -822,23 +825,23 @@ export const ContainersTab: React.FC<Props> = ({
           }}
         >
           <div className="sheet pop-in w-full max-w-[460px] p-5 space-y-3.5">
-            <h3 className="text-[15.5px] font-semibold m-0">绑定 Compose 项目目录</h3>
+            <h3 className="text-[15.5px] font-semibold m-0">{t('containers.bind.title')}</h3>
             <div className="space-y-2.5">
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">项目名称</label>
-                <input className="field" value={bindName} onChange={(e) => setBindName(e.target.value)} placeholder="例如 shop-stack" />
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('containers.bind.name')}</label>
+                <input className="field" value={bindName} onChange={(e) => setBindName(e.target.value)} placeholder={t('containers.bind.namePlaceholder')} />
               </div>
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">工作目录</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('containers.bind.workdir')}</label>
                 <input className="field mono" value={bindDir} onChange={(e) => setBindDir(e.target.value)} placeholder="/srv/shop" />
               </div>
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">Compose 文件路径（留空默认 docker-compose.yml）</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('containers.bind.file')}</label>
                 <input className="field mono" value={bindFile} onChange={(e) => setBindFile(e.target.value)} placeholder="/srv/shop/docker-compose.yml" />
               </div>
             </div>
             <div className="flex justify-end gap-2">
-              <button type="button" className="btn btn-sm" onClick={() => setBindOpen(false)}>取消</button>
+              <button type="button" className="btn btn-sm" onClick={() => setBindOpen(false)}>{t('common.cancel')}</button>
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -855,11 +858,11 @@ export const ContainersTab: React.FC<Props> = ({
                   setBindName('');
                   setBindDir('');
                   setBindFile('');
-                  onToast('已绑定 Compose 项目');
+                  onToast(t('containers.toast.bound'));
                   loadCompose();
                 }}
               >
-                保存绑定
+                {t('containers.bind.save')}
               </button>
             </div>
           </div>
@@ -878,7 +881,7 @@ export const ContainersTab: React.FC<Props> = ({
             <div className="px-5 py-4 border-b hair flex items-center justify-between shrink-0">
               <div>
                 <h3 className="text-[15.5px] font-semibold m-0">
-                  编辑 {composeEditor.isEnv ? '.env' : 'Compose YAML'} · {composeEditor.proj.name}
+                  {t('containers.editor.title', { file: composeEditor.isEnv ? '.env' : 'Compose YAML', name: composeEditor.proj.name })}
                 </h3>
                 <div className="mono text-[11.5px] text-[var(--mut)]">{composeEditor.filePath}</div>
               </div>
@@ -909,22 +912,22 @@ export const ContainersTab: React.FC<Props> = ({
                         const res = await api.validateComposeFile(host.id, composeEditor.proj.workDir, composeEditor.content);
                         setComposeEditor((cur) => (cur ? { ...cur, validMsg: res.ok ? '✓ ' + res.output : '✗ ' + res.output } : cur));
                       } catch (e: any) {
-                        if (!handleErr(e, '校验 Compose 文件', exec)) {
-                          onToast(`校验失败：${e?.message || e}`);
+                        if (!handleErr(e, t('containers.sudo.validate'), exec)) {
+                          onToast(t('containers.toast.validateFailed', { err: errorText(e) }));
                         }
                       }
                     };
                     await exec();
                   }}
                 >
-                  语法校验 (config -q)
+                  {t('containers.editor.validate')}
                 </button>
               ) : (
                 <span />
               )}
               <div className="flex items-center gap-2">
                 <button type="button" className="btn btn-sm" onClick={() => setComposeEditor(null)}>
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="button"
@@ -946,15 +949,15 @@ export const ContainersTab: React.FC<Props> = ({
                         setComposeEditor(null);
                       } catch (e: any) {
                         setComposeEditor((prev) => (prev ? { ...prev, saving: false } : prev));
-                        if (!handleErr(e, '保存 Compose 配置', exec)) {
-                          setComposeEditor((prev) => (prev ? { ...prev, saving: false, validMsg: '✗ ' + (e?.message || e) } : prev));
+                        if (!handleErr(e, t('containers.sudo.save'), exec)) {
+                          setComposeEditor((prev) => (prev ? { ...prev, saving: false, validMsg: '✗ ' + errorText(e) } : prev));
                         }
                       }
                     };
                     await exec();
                   }}
                 >
-                  {composeEditor.isEnv ? '保存 .env' : '校验并保存'}
+                  {composeEditor.isEnv ? t('containers.editor.saveEnv') : t('containers.editor.validateSave')}
                 </button>
               </div>
             </div>

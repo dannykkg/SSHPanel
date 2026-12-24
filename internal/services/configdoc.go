@@ -14,6 +14,9 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 )
 
 const (
@@ -38,14 +41,16 @@ type ConfigPatch struct {
 }
 
 type ConfigDoc struct {
-	Path           string       `json:"path"`
-	Name           string       `json:"name"`
-	Format         string       `json:"format"` // "json" | "yaml" | "ini" | "env" | "raw"
-	Supported      bool         `json:"supported"`
-	FallbackReason string       `json:"fallbackReason,omitempty"`
-	Raw            string       `json:"raw"`
-	Hash           string       `json:"hash"`
-	Nodes          []ConfigNode `json:"nodes"`
+	Path           string `json:"path"`
+	Name           string `json:"name"`
+	Format         string `json:"format"` // "json" | "yaml" | "ini" | "env" | "raw"
+	Supported      bool   `json:"supported"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
+	// FallbackReasonInfo carries the coded error behind FallbackReason when the fallback came from a parse error.
+	FallbackReasonInfo *apperr.Payload `json:"fallbackReasonInfo,omitempty"`
+	Raw                string          `json:"raw"`
+	Hash               string          `json:"hash"`
+	Nodes              []ConfigNode    `json:"nodes"`
 }
 
 func HashText(s string) string {
@@ -68,7 +73,7 @@ func DetectAndParseConfig(filePath, raw string) ConfigDoc {
 	}
 
 	if len(raw) > MaxStructuredConfigBytes {
-		doc.FallbackReason = "配置文件超过 512 KB 图形化解析上限，已自动切换为源码模式"
+		doc.FallbackReason = i18n.T("services.configdoc.too_large")
 		return doc
 	}
 
@@ -78,7 +83,8 @@ func DetectAndParseConfig(filePath, raw string) ConfigDoc {
 		doc.Format = "json"
 		nodes, err := parseJSONConfig(raw)
 		if err != nil {
-			doc.FallbackReason = "JSON 解析失败（" + err.Error() + "），已降级为源码模式"
+			err = apperr.Wrap(err, "services.json_invalid", "JSON parse failed; switched to source mode")
+			doc.FallbackReason, doc.FallbackReasonInfo = err.Error(), apperr.ToPayload(err)
 			return doc
 		}
 		doc.Supported = true
@@ -89,7 +95,7 @@ func DetectAndParseConfig(filePath, raw string) ConfigDoc {
 		doc.Format = "yaml"
 		nodes, err := parseYAMLConfig(raw)
 		if err != nil {
-			doc.FallbackReason = err.Error()
+			doc.FallbackReason, doc.FallbackReasonInfo = err.Error(), apperr.ToPayload(err)
 			return doc
 		}
 		doc.Supported = true
@@ -100,7 +106,7 @@ func DetectAndParseConfig(filePath, raw string) ConfigDoc {
 		doc.Format = "ini"
 		nodes, err := parseINIConfig(raw)
 		if err != nil {
-			doc.FallbackReason = err.Error()
+			doc.FallbackReason, doc.FallbackReasonInfo = err.Error(), apperr.ToPayload(err)
 			return doc
 		}
 		doc.Supported = true
@@ -111,7 +117,7 @@ func DetectAndParseConfig(filePath, raw string) ConfigDoc {
 		doc.Format = "env"
 		nodes, err := parseEnvConfig(raw)
 		if err != nil {
-			doc.FallbackReason = err.Error()
+			doc.FallbackReason, doc.FallbackReasonInfo = err.Error(), apperr.ToPayload(err)
 			return doc
 		}
 		doc.Supported = true
@@ -119,7 +125,7 @@ func DetectAndParseConfig(filePath, raw string) ConfigDoc {
 		return doc
 
 	default:
-		doc.FallbackReason = "当前文件非受支持的结构化配置（支持 JSON / YAML / INI / .env），已使用源码模式"
+		doc.FallbackReason = i18n.T("services.configdoc.unsupported")
 		return doc
 	}
 }
@@ -213,7 +219,7 @@ func ApplyConfigPatches(filePath, origRaw, format string, patches []ConfigPatch)
 	case "env":
 		return applyEnvPatches(origRaw, patches)
 	default:
-		return "", fmt.Errorf("格式 %q 不支持结构化修改", format)
+		return "", apperr.New("services.format_not_patchable", "format {format} does not support structured edits", "format", strconv.Quote(format))
 	}
 }
 
@@ -238,14 +244,14 @@ func parseOrderedJSON(raw string) (*jsonValue, error) {
 	}
 	// Ensure no trailing garbage
 	if tok, err := dec.Token(); err != io.EOF {
-		return nil, fmt.Errorf("尾部存在多余内容: %v", tok)
+		return nil, apperr.New("services.json_trailing_content", "unexpected trailing content: {token}", "token", fmt.Sprint(tok))
 	}
 	return val, nil
 }
 
 func decodeJSONValue(dec *json.Decoder, depth int) (*jsonValue, error) {
 	if depth > maxConfigNestingDepth {
-		return nil, errors.New("JSON 嵌套层级过深")
+		return nil, apperr.New("services.json_too_deep", "JSON nesting is too deep")
 	}
 	tok, err := dec.Token()
 	if err != nil {
@@ -267,7 +273,7 @@ func decodeJSONFromToken(dec *json.Decoder, tok json.Token, depth int) (*jsonVal
 				}
 				k, ok := kTok.(string)
 				if !ok {
-					return nil, errors.New("JSON 对象键必须为字符串")
+					return nil, apperr.New("services.json_key_not_string", "JSON object keys must be strings")
 				}
 				v, err := decodeJSONValue(dec, depth+1)
 				if err != nil {
@@ -299,7 +305,7 @@ func decodeJSONFromToken(dec *json.Decoder, tok json.Token, depth int) (*jsonVal
 			}
 			return arr, nil
 		}
-		return nil, fmt.Errorf("非法定界符 %v", t)
+		return nil, apperr.New("services.json_invalid_delim", "invalid delimiter {delim}", "delim", t.String())
 	case string:
 		return &jsonValue{kind: "string", strVal: t}, nil
 	case json.Number:
@@ -309,20 +315,20 @@ func decodeJSONFromToken(dec *json.Decoder, tok json.Token, depth int) (*jsonVal
 	case nil:
 		return &jsonValue{kind: "null"}, nil
 	default:
-		return nil, fmt.Errorf("未知 JSON token 类型 %T", tok)
+		return nil, apperr.New("services.json_unknown_token", "unknown JSON token type {type}", "type", fmt.Sprintf("%T", tok))
 	}
 }
 
 func parseJSONConfig(raw string) ([]ConfigNode, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil, errors.New("空文件")
+		return nil, apperr.New("services.json_empty", "the file is empty")
 	}
 	root, err := parseOrderedJSON(raw)
 	if err != nil {
 		return nil, err
 	}
 	if root.kind != "object" && root.kind != "array" {
-		return nil, errors.New("根节点不是 JSON 对象或数组")
+		return nil, apperr.New("services.json_root_not_container", "the root node is not a JSON object or array")
 	}
 	return jsonValueToNodes(root, nil), nil
 }
@@ -401,7 +407,7 @@ func detectIndent(raw string) string {
 func applyJSONPatches(origRaw string, patches []ConfigPatch) (string, error) {
 	root, err := parseOrderedJSON(origRaw)
 	if err != nil {
-		return "", fmt.Errorf("解析原 JSON 失败: %w", err)
+		return "", apperr.Wrap(err, "services.json_parse_original_failed", "failed to parse the original JSON")
 	}
 	for _, patch := range patches {
 		if err := applyJSONPatch(root, patch); err != nil {
@@ -426,13 +432,13 @@ func makeJSONValue(vtype, val string) (*jsonValue, error) {
 	case "number":
 		t := strings.TrimSpace(val)
 		if !rfc8259NumberRe.MatchString(t) {
-			return nil, fmt.Errorf("非法 JSON 数字 %q", val)
+			return nil, apperr.New("services.json_invalid_number", "invalid JSON number {value}", "value", strconv.Quote(val))
 		}
 		return &jsonValue{kind: "number", numVal: t}, nil
 	case "bool":
 		b, err := strconv.ParseBool(strings.TrimSpace(strings.ToLower(val)))
 		if err != nil {
-			return nil, fmt.Errorf("非法布尔值 %q", val)
+			return nil, apperr.New("services.invalid_bool", "invalid boolean {value}", "value", strconv.Quote(val))
 		}
 		return &jsonValue{kind: "bool", boolVal: b}, nil
 	case "null":
@@ -443,7 +449,7 @@ func makeJSONValue(vtype, val string) (*jsonValue, error) {
 		}
 		v, err := parseOrderedJSON(val)
 		if err != nil || v.kind != "object" {
-			return nil, fmt.Errorf("非法 JSON 对象值")
+			return nil, apperr.New("services.json_invalid_object", "invalid JSON object value")
 		}
 		return v, nil
 	case "array":
@@ -452,17 +458,17 @@ func makeJSONValue(vtype, val string) (*jsonValue, error) {
 		}
 		v, err := parseOrderedJSON(val)
 		if err != nil || v.kind != "array" {
-			return nil, fmt.Errorf("非法 JSON 数组值")
+			return nil, apperr.New("services.json_invalid_array", "invalid JSON array value")
 		}
 		return v, nil
 	default:
-		return nil, fmt.Errorf("不支持的值类型 %q", vtype)
+		return nil, apperr.New("services.unsupported_value_type", "unsupported value type {type}", "type", strconv.Quote(vtype))
 	}
 }
 
 func applyJSONPatch(root *jsonValue, patch ConfigPatch) error {
 	if len(patch.Path) == 0 {
-		return errors.New("修改路径不能为空")
+		return apperr.New("services.patch_path_required", "patch path is required")
 	}
 	cur := root
 	for i := 0; i < len(patch.Path)-1; i++ {
@@ -471,17 +477,17 @@ func applyJSONPatch(root *jsonValue, patch ConfigPatch) error {
 		case "object":
 			next, ok := cur.objMap[seg]
 			if !ok {
-				return fmt.Errorf("未找到路径段 %q", seg)
+				return apperr.New("services.json_path_not_found", "path segment {seg} not found", "seg", strconv.Quote(seg))
 			}
 			cur = next
 		case "array":
 			idx, err := strconv.Atoi(seg)
 			if err != nil || idx < 0 || idx >= len(cur.arrItems) {
-				return fmt.Errorf("数组下标越界: %s", seg)
+				return apperr.New("services.json_index_out_of_range", "array index out of range: {index}", "index", seg)
 			}
 			cur = cur.arrItems[idx]
 		default:
-			return fmt.Errorf("路径段 %q 不是容器类型", seg)
+			return apperr.New("services.json_path_not_container", "path segment {seg} is not a container", "seg", strconv.Quote(seg))
 		}
 	}
 
@@ -506,12 +512,12 @@ func applyJSONPatch(root *jsonValue, patch ConfigPatch) error {
 			}
 			idx, err := strconv.Atoi(last)
 			if err != nil || idx < 0 || idx >= len(cur.arrItems) {
-				return fmt.Errorf("数组下标越界: %s", last)
+				return apperr.New("services.json_index_out_of_range", "array index out of range: {index}", "index", last)
 			}
 			cur.arrItems[idx] = newVal
 			return nil
 		}
-		return errors.New("目标父节点不是对象或数组")
+		return apperr.New("services.json_parent_not_container", "the target parent is not an object or array")
 
 	case "delete":
 		if cur.kind == "object" {
@@ -528,14 +534,14 @@ func applyJSONPatch(root *jsonValue, patch ConfigPatch) error {
 		if cur.kind == "array" {
 			idx, err := strconv.Atoi(last)
 			if err != nil || idx < 0 || idx >= len(cur.arrItems) {
-				return fmt.Errorf("数组下标越界: %s", last)
+				return apperr.New("services.json_index_out_of_range", "array index out of range: {index}", "index", last)
 			}
 			cur.arrItems = append(cur.arrItems[:idx], cur.arrItems[idx+1:]...)
 			return nil
 		}
-		return errors.New("目标父节点不是对象或数组")
+		return apperr.New("services.json_parent_not_container", "the target parent is not an object or array")
 	default:
-		return fmt.Errorf("不支持的操作 %q", patch.Op)
+		return apperr.New("services.unsupported_patch_op", "unsupported operation {op}", "op", strconv.Quote(patch.Op))
 	}
 }
 
@@ -615,24 +621,24 @@ func countYAMLDocuments(raw string) int {
 
 func parseYAMLConfig(raw string) ([]ConfigNode, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil, errors.New("YAML 文件为空，已降级为源码模式")
+		return nil, apperr.New("services.yaml_empty", "the YAML file is empty; switched to source mode")
 	}
 	if docCount := countYAMLDocuments(raw); docCount > 1 {
-		return nil, errors.New("检测到多文档 YAML (---)，为避免格式失真已降级为源码模式")
+		return nil, apperr.New("services.yaml_multi_doc", "multi-document YAML (---) found; switched to source mode to keep the formatting intact")
 	}
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(raw), &root); err != nil {
-		return nil, fmt.Errorf("YAML 解析失败（%v），已降级为源码模式", err)
+		return nil, apperr.Wrap(err, "services.yaml_invalid", "YAML parse failed; switched to source mode")
 	}
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
-		return nil, errors.New("YAML 根节点为空，已降级为源码模式")
+		return nil, apperr.New("services.yaml_root_empty", "the YAML root node is empty; switched to source mode")
 	}
 	top := root.Content[0]
 	if top.Kind != yaml.MappingNode && top.Kind != yaml.SequenceNode {
-		return nil, errors.New("YAML 根节点非键值映射或列表，已降级为源码模式")
+		return nil, apperr.New("services.yaml_root_not_container", "the YAML root is not a mapping or list; switched to source mode")
 	}
 	if yamlContainsAlias(top, 0) {
-		return nil, errors.New("检测到 YAML 锚点引用 (*alias)，为避免引用失效已降级为源码模式")
+		return nil, apperr.New("services.yaml_alias", "YAML aliases (*alias) found; switched to source mode to keep references intact")
 	}
 	nodes, err := yamlNodeToConfigNodes(top, nil, 0)
 	if err != nil {
@@ -658,7 +664,7 @@ func yamlContainsAlias(n *yaml.Node, depth int) bool {
 
 func yamlNodeToConfigNodes(n *yaml.Node, parentPath []string, depth int) ([]ConfigNode, error) {
 	if depth > maxConfigNestingDepth {
-		return nil, errors.New("YAML 嵌套层级过深，已降级为源码模式")
+		return nil, apperr.New("services.yaml_too_deep", "YAML nesting is too deep; switched to source mode")
 	}
 	switch n.Kind {
 	case yaml.MappingNode:
@@ -779,10 +785,10 @@ func detectYAMLIndent(raw string) int {
 func applyYAMLPatches(origRaw string, patches []ConfigPatch) (string, error) {
 	var root yaml.Node
 	if err := yaml.Unmarshal([]byte(origRaw), &root); err != nil {
-		return "", fmt.Errorf("解析原 YAML 失败: %w", err)
+		return "", apperr.Wrap(err, "services.yaml_parse_original_failed", "failed to parse the original YAML")
 	}
 	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
-		return "", errors.New("YAML 文档为空")
+		return "", apperr.New("services.yaml_doc_empty", "the YAML document is empty")
 	}
 	top := root.Content[0]
 	for _, patch := range patches {
@@ -807,7 +813,7 @@ func makeYAMLScalarNode(vtype, val string) (*yaml.Node, error) {
 	case "bool":
 		b, err := strconv.ParseBool(strings.TrimSpace(strings.ToLower(val)))
 		if err != nil {
-			return nil, fmt.Errorf("非法布尔值 %q", val)
+			return nil, apperr.New("services.invalid_bool", "invalid boolean {value}", "value", strconv.Quote(val))
 		}
 		s := "false"
 		if b {
@@ -822,7 +828,7 @@ func makeYAMLScalarNode(vtype, val string) (*yaml.Node, error) {
 		if _, err := strconv.ParseFloat(t, 64); err == nil {
 			return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!float", Value: t}, nil
 		}
-		return nil, fmt.Errorf("非法数字 %q", val)
+		return nil, apperr.New("services.invalid_number", "invalid number {value}", "value", strconv.Quote(val))
 	case "null":
 		return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"}, nil
 	case "object":
@@ -855,7 +861,7 @@ func updateYAMLScalarInPlace(target *yaml.Node, vtype, val string) error {
 
 func applyYAMLPatch(root *yaml.Node, patch ConfigPatch) error {
 	if len(patch.Path) == 0 {
-		return errors.New("修改路径不能为空")
+		return apperr.New("services.patch_path_required", "patch path is required")
 	}
 	cur := root
 	for i := 0; i < len(patch.Path)-1; i++ {
@@ -870,17 +876,17 @@ func applyYAMLPatch(root *yaml.Node, patch ConfigPatch) error {
 				}
 			}
 			if found == nil {
-				return fmt.Errorf("未找到 YAML 路径段 %q", seg)
+				return apperr.New("services.yaml_path_not_found", "YAML path segment {seg} not found", "seg", strconv.Quote(seg))
 			}
 			cur = found
 		case yaml.SequenceNode:
 			idx, err := strconv.Atoi(seg)
 			if err != nil || idx < 0 || idx >= len(cur.Content) {
-				return fmt.Errorf("YAML 数组下标越界: %s", seg)
+				return apperr.New("services.yaml_index_out_of_range", "YAML array index out of range: {index}", "index", seg)
 			}
 			cur = cur.Content[idx]
 		default:
-			return fmt.Errorf("YAML 路径段 %q 不是容器节点", seg)
+			return apperr.New("services.yaml_path_not_container", "YAML path segment {seg} is not a container node", "seg", strconv.Quote(seg))
 		}
 	}
 
@@ -912,11 +918,11 @@ func applyYAMLPatch(root *yaml.Node, patch ConfigPatch) error {
 			}
 			idx, err := strconv.Atoi(last)
 			if err != nil || idx < 0 || idx >= len(cur.Content) {
-				return fmt.Errorf("YAML 数组下标越界: %s", last)
+				return apperr.New("services.yaml_index_out_of_range", "YAML array index out of range: {index}", "index", last)
 			}
 			return updateYAMLScalarInPlace(cur.Content[idx], patch.ValueType, patch.Value)
 		}
-		return errors.New("目标父节点不是 YAML 对象或列表")
+		return apperr.New("services.yaml_parent_not_container", "the target parent is not a YAML mapping or list")
 
 	case "delete":
 		if cur.Kind == yaml.MappingNode {
@@ -931,20 +937,40 @@ func applyYAMLPatch(root *yaml.Node, patch ConfigPatch) error {
 		if cur.Kind == yaml.SequenceNode {
 			idx, err := strconv.Atoi(last)
 			if err != nil || idx < 0 || idx >= len(cur.Content) {
-				return fmt.Errorf("YAML 数组下标越界: %s", last)
+				return apperr.New("services.yaml_index_out_of_range", "YAML array index out of range: {index}", "index", last)
 			}
 			cur.Content = append(cur.Content[:idx], cur.Content[idx+1:]...)
 			return nil
 		}
-		return errors.New("目标父节点不是 YAML 对象或列表")
+		return apperr.New("services.yaml_parent_not_container", "the target parent is not a YAML mapping or list")
 	default:
-		return fmt.Errorf("不支持的操作 %q", patch.Op)
+		return apperr.New("services.unsupported_patch_op", "unsupported operation {op}", "op", strconv.Quote(patch.Op))
 	}
 }
 
 // ==================== LINE-PRESERVING INI ====================
 
-const iniGlobalSection = "[全局配置]"
+// iniGlobalSection is the internal id of entries before the first [section]. Real
+// section headers always start with "[", so the empty string cannot collide.
+const iniGlobalSection = ""
+
+// iniGlobalSectionKey is the i18n key of the global section's display name, used as
+// its path segment in the INI editor and as its header in systemd unit blocks.
+const iniGlobalSectionKey = "services.ini.global_section"
+
+// iniSectionLabel returns the name shown (and sent back in patch paths) for sec.
+func iniSectionLabel(sec string) string {
+	if sec == iniGlobalSection {
+		return i18n.T(iniGlobalSectionKey)
+	}
+	return sec
+}
+
+// isINIGlobalSectionLabel accepts the global-section label in any language, since the
+// frontend may send back a label produced before the UI language changed.
+func isINIGlobalSectionLabel(s string) bool {
+	return s == i18n.TL(i18n.ZH, iniGlobalSectionKey) || s == i18n.TL(i18n.EN, iniGlobalSectionKey)
+}
 
 func parseINIConfig(raw string) ([]ConfigNode, error) {
 	type secData struct {
@@ -1007,9 +1033,10 @@ func parseINIConfig(raw string) ([]ConfigNode, error) {
 		}
 		occ := keyOcc[curSec][key]
 		keyOcc[curSec][key] = occ + 1
-		nodePath := []string{curSec, key}
+		secLabel := iniSectionLabel(curSec)
+		nodePath := []string{secLabel, key}
 		if occ > 0 {
-			nodePath = []string{curSec, key, strconv.Itoa(occ)}
+			nodePath = []string{secLabel, key, strconv.Itoa(occ)}
 		}
 
 		sec := getOrCreate(curSec)
@@ -1024,15 +1051,16 @@ func parseINIConfig(raw string) ([]ConfigNode, error) {
 	}
 
 	if kvTotal == 0 && len(order) == 0 {
-		return nil, errors.New("未在文件中识别到 INI 配置项，已降级为源码模式")
+		return nil, apperr.New("services.ini_no_entries", "no INI entries found in the file; switched to source mode")
 	}
 
 	nodes := make([]ConfigNode, 0, len(order))
 	for _, secName := range order {
 		d := bySec[secName]
+		label := iniSectionLabel(secName)
 		nodes = append(nodes, ConfigNode{
-			Path:      []string{secName},
-			Key:       secName,
+			Path:      []string{label},
+			Key:       label,
 			ValueType: "object",
 			Children:  d.items,
 		})
@@ -1054,14 +1082,17 @@ func applyINIPatches(origRaw string, patches []ConfigPatch) (string, error) {
 			continue
 		}
 		if len(patch.Path) != 2 && len(patch.Path) != 3 {
-			return "", fmt.Errorf("INI 修改路径格式非法: %v", patch.Path)
+			return "", apperr.New("services.ini_invalid_path", "invalid INI patch path: {path}", "path", fmt.Sprint(patch.Path))
 		}
 		targetSec, targetKey := patch.Path[0], patch.Path[1]
+		if isINIGlobalSectionLabel(targetSec) {
+			targetSec = iniGlobalSection
+		}
 		targetOcc := 0
 		if len(patch.Path) == 3 {
 			occ, err := strconv.Atoi(patch.Path[2])
 			if err != nil || occ < 0 {
-				return "", fmt.Errorf("INI 重复键序号非法: %v", patch.Path)
+				return "", apperr.New("services.ini_invalid_occurrence", "invalid INI duplicate-key index: {path}", "path", fmt.Sprint(patch.Path))
 			}
 			targetOcc = occ
 		}
@@ -1128,7 +1159,7 @@ func applyINIPatches(origRaw string, patches []ConfigPatch) (string, error) {
 				lines = append(lines[:foundIdx], lines[foundIdx+1:]...)
 			}
 		default:
-			return "", fmt.Errorf("不支持的操作 %q", patch.Op)
+			return "", apperr.New("services.unsupported_patch_op", "unsupported operation {op}", "op", strconv.Quote(patch.Op))
 		}
 	}
 
@@ -1186,7 +1217,7 @@ func parseEnvConfig(raw string) ([]ConfigNode, error) {
 	}
 
 	if len(nodes) == 0 && strings.TrimSpace(raw) != "" {
-		return nil, errors.New("未在文件中识别到 KEY=VALUE 配置项，已降级为源码模式")
+		return nil, apperr.New("services.env_no_entries", "no KEY=VALUE entries found in the file; switched to source mode")
 	}
 	return nodes, nil
 }
@@ -1223,7 +1254,7 @@ func applyEnvPatches(origRaw string, patches []ConfigPatch) (string, error) {
 
 	for _, patch := range patches {
 		if len(patch.Path) != 1 {
-			return "", fmt.Errorf("ENV 修改路径格式非法: %v", patch.Path)
+			return "", apperr.New("services.env_invalid_path", "invalid ENV patch path: {path}", "path", fmt.Sprint(patch.Path))
 		}
 		targetKey := patch.Path[0]
 		foundIdx := -1
@@ -1254,7 +1285,7 @@ func applyEnvPatches(origRaw string, patches []ConfigPatch) (string, error) {
 				lines = append(lines[:foundIdx], lines[foundIdx+1:]...)
 			}
 		default:
-			return "", fmt.Errorf("不支持的操作 %q", patch.Op)
+			return "", apperr.New("services.unsupported_patch_op", "unsupported operation {op}", "op", strconv.Quote(patch.Op))
 		}
 	}
 

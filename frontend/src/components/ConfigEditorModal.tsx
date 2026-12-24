@@ -10,6 +10,8 @@ import type {
 } from '../types';
 import { ConfigDiffConfirmModal, type StructuredChangeSummary } from './ConfigDiffConfirmModal';
 import { Icon } from './Icons';
+import { useI18n } from '../i18n';
+import { errorText, payloadText } from '../i18n/errors';
 
 interface Props {
   hostId: string;
@@ -31,7 +33,6 @@ const FORMAT_LABELS: Record<string, string> = {
   yaml: 'YAML',
   ini: 'INI',
   env: '.ENV',
-  raw: '纯文本',
 };
 
 function pathKey(p: string[]): string {
@@ -175,6 +176,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
   onToast,
   onNeedSudo,
 }) => {
+  const { t } = useI18n();
   const [loading, setLoading] = useState(!readOnly || initialRawReadOnly === undefined);
   const [loadError, setLoadError] = useState('');
   const [inspect, setInspect] = useState<ConfigInspectResult | null>(null);
@@ -220,7 +222,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
         });
         return;
       }
-      setLoadError(String(err?.message || err));
+      setLoadError(errorText(err));
     } finally {
       setLoading(false);
     }
@@ -282,7 +284,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
           );
           setRawText(preview);
         } catch (err: any) {
-          onToast(`生成源码预览失败：${err?.message || err}`);
+          onToast(t('config.editor.previewFailed', { err: errorText(err) }));
           return;
         }
       } else {
@@ -291,7 +293,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
       setMode('raw');
     } else {
       if (rawEdited) {
-        onToast('你在源码模式下做了直接编辑；如需回到图形化请先重置或直接保存源码');
+        onToast(t('config.editor.rawEditedNoVisual'));
         return;
       }
       setMode('visual');
@@ -334,7 +336,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
     let nextContent = rawText;
     if (mode === 'visual' && !rawEdited) {
       if (patches.length === 0) {
-        onToast('配置未发生变化');
+        onToast(t('config.editor.noChanges'));
         return;
       }
       try {
@@ -345,13 +347,13 @@ export const ConfigEditorModal: React.FC<Props> = ({
           patches,
         );
       } catch (err: any) {
-        onToast(`合成配置失败：${err?.message || err}`);
+        onToast(t('config.editor.buildFailed', { err: errorText(err) }));
         return;
       }
     }
 
     if (nextContent === inspect.doc.raw) {
-      onToast('配置内容未发生变化');
+      onToast(t('config.editor.contentUnchanged'));
       return;
     }
 
@@ -393,11 +395,11 @@ export const ConfigEditorModal: React.FC<Props> = ({
       }
       if (res.ok) {
         if (res.restarted) {
-          onToast(`已保存 ${inspect.doc.name} 并重启「${inspect.reloadCapability.serviceName}」`);
+          onToast(t('config.editor.savedRestarted', { name: inspect.doc.name, service: inspect.reloadCapability.serviceName }));
         } else if (res.warning) {
           onToast(res.warning);
         } else {
-          onToast(`已保存配置 ${inspect.doc.name}`);
+          onToast(t('config.editor.saved', { name: inspect.doc.name }));
         }
         setDiffOpen(false);
         onApplied?.();
@@ -427,7 +429,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
         restarted: false,
         restartAttempt: false,
         writeCommand: inspect.writeCmdPreview,
-        error: String(err?.message || err),
+        error: errorText(err),
       });
     } finally {
       setApplying(false);
@@ -438,7 +440,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
     setRollingBack(true);
     try {
       await api.rollbackConfigBackup(hostId, filePath, backupPath);
-      onToast('已回滚至修改前的原始配置');
+      onToast(t('config.editor.rolledBack'));
       setDiffOpen(false);
       await loadConfig();
     } catch (err: any) {
@@ -448,7 +450,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
         });
         return;
       }
-      onToast(`回滚失败：${err?.message || err}`);
+      onToast(t('config.editor.rollbackFailed', { err: errorText(err) }));
     } finally {
       setRollingBack(false);
     }
@@ -501,7 +503,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                 {node.key}
               </span>
               <span className="pill num" style={{ height: 18, fontSize: 11, padding: '0 6px' }}>
-                {node.valueType === 'array' ? `[${childCount}]` : `${childCount} 项`}
+                {node.valueType === 'array' ? `[${childCount}]` : t('config.editor.itemCount', { count: childCount })}
               </span>
               {node.comment && (
                 <span className="text-[11.5px] text-[var(--mut)] truncate">{node.comment}</span>
@@ -522,7 +524,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                   style={{ height: 24, padding: '0 8px', fontSize: 11.5 }}
                 >
                   <Icon name="plus" className="w-3 h-3" />
-                  <span>{node.valueType === 'array' ? '加项' : '加键'}</span>
+                  <span>{node.valueType === 'array' ? t('config.editor.addItem') : t('config.editor.addKey')}</span>
                 </button>
                 {inspect?.doc.format !== 'ini' && depth > 0 && (
                   <button
@@ -530,7 +532,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                     onClick={() => recordPatch({ op: 'delete', path: node.path })}
                     className="btn btn-danger btn-sm btn-icon"
                     style={{ height: 24, width: 24 }}
-                    title="删除此分组"
+                    title={t('config.editor.deleteGroup')}
                   >
                     <Icon name="trash" className="w-3 h-3" />
                   </button>
@@ -542,7 +544,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
           {!isCollapsed && (
             <div className="px-3.5 pb-3.5 space-y-2 border-t hair pt-2.5">
               {childCount === 0 && !isAddingHere && (
-                <div className="text-[12px] text-[var(--mut)] py-1">（空）</div>
+                <div className="text-[12px] text-[var(--mut)] py-1">{t('config.editor.empty')}</div>
               )}
               {(node.children || []).map((child) => renderNode(child, depth + 1))}
 
@@ -554,7 +556,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                       style={{ height: 30, fontSize: 12 }}
                       value={addKey}
                       onChange={(e) => setAddKey(e.target.value)}
-                      placeholder="键名"
+                      placeholder={t('config.editor.keyPlaceholder')}
                     />
                   )}
                   {inspect?.doc.format !== 'ini' && inspect?.doc.format !== 'env' && (
@@ -564,9 +566,9 @@ export const ConfigEditorModal: React.FC<Props> = ({
                       value={addType}
                       onChange={(e) => setAddType(e.target.value as ConfigValueType)}
                     >
-                      <option value="string">文本</option>
-                      <option value="number">数字</option>
-                      <option value="bool">布尔</option>
+                      <option value="string">{t('config.editor.typeText')}</option>
+                      <option value="number">{t('config.editor.typeNumber')}</option>
+                      <option value="bool">{t('config.editor.typeBool')}</option>
                     </select>
                   )}
                   {addType === 'bool' ? (
@@ -585,7 +587,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                       style={{ height: 30, fontSize: 12 }}
                       value={addVal}
                       onChange={(e) => setAddVal(e.target.value)}
-                      placeholder="值"
+                      placeholder={t('config.editor.valuePlaceholder')}
                     />
                   )}
                   <button
@@ -593,14 +595,14 @@ export const ConfigEditorModal: React.FC<Props> = ({
                     onClick={() => submitAddField(node.path, node.valueType as 'object' | 'array')}
                     className="btn btn-primary btn-sm"
                   >
-                    确定
+                    {t('config.editor.ok')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setAddingAt(null)}
                     className="btn btn-ghost btn-sm"
                   >
-                    取消
+                    {t('common.cancel')}
                   </button>
                 </div>
               )}
@@ -633,7 +635,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
               {isDirty && (
                 <span
                   className="w-1.5 h-1.5 rounded-full bg-[var(--acc)] shrink-0"
-                  title="已修改"
+                  title={t('config.editor.modified')}
                 />
               )}
             </div>
@@ -721,7 +723,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                     type="button"
                     onClick={() => setRevealed((p) => ({ ...p, [pk]: !p[pk] }))}
                     className="btn btn-ghost btn-sm btn-icon shrink-0"
-                    title={isRevealed ? '隐藏敏感值' : '显示明文'}
+                    title={isRevealed ? t('config.editor.hideSecret') : t('config.editor.showSecret')}
                   >
                     <Icon name={isRevealed ? 'eyeOff' : 'eye'} className="w-3.5 h-3.5" />
                   </button>
@@ -735,7 +737,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
               type="button"
               onClick={() => recordPatch({ op: 'delete', path: node.path })}
               className="btn btn-danger btn-sm btn-icon shrink-0 opacity-60 hover:opacity-100"
-              title="删除此配置项"
+              title={t('config.editor.deleteItem')}
             >
               <Icon name="trash" className="w-3.5 h-3.5" />
             </button>
@@ -768,17 +770,17 @@ export const ConfigEditorModal: React.FC<Props> = ({
                 </h3>
                 {inspect && (
                   <span className="pill pill-acc">
-                    {FORMAT_LABELS[inspect.doc.format] || inspect.doc.format.toUpperCase()}
+                    {inspect.doc.format === 'raw' ? t('config.editor.formatRaw') : FORMAT_LABELS[inspect.doc.format] || inspect.doc.format.toUpperCase()}
                   </span>
                 )}
-                {readOnly && <span className="pill">只读</span>}
+                {readOnly && <span className="pill">{t('config.editor.readOnly')}</span>}
                 {inspect && !readOnly && (
                   inspect.reloadCapability.supported ? (
                     <span className="pill pill-ok">
-                      已关联 {inspect.reloadCapability.serviceName} · 支持重启
+                      {t('config.editor.linkedRestart', { service: inspect.reloadCapability.serviceName })}
                     </span>
                   ) : (
-                    <span className="pill pill-warn">未配置重启命令 · 仅改配置</span>
+                    <span className="pill pill-warn">{t('config.editor.noRestart')}</span>
                   )
                 )}
               </div>
@@ -793,7 +795,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
 
           {/* Body */}
           {loading ? (
-            <div className="p-12 text-center text-[13px] text-[var(--mut)]">正在读取并识别配置格式…</div>
+            <div className="p-12 text-center text-[13px] text-[var(--mut)]">{t('config.editor.loading')}</div>
           ) : loadError ? (
             <div className="p-6">
               <div className="px-4 py-3 rounded-xl bn-err text-[13px] break-all">{loadError}</div>
@@ -804,7 +806,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
               {inspect && !inspect.doc.supported && !readOnly && (
                 <div className="px-3.5 py-2 rounded-xl bn-warn text-[12px] flex items-center gap-2 shrink-0">
                   <Icon name="alert" className="w-3.5 h-3.5 shrink-0" />
-                  <span>{inspect.doc.fallbackReason || '当前文件不支持图形化解析，已使用源码模式编辑'}</span>
+                  <span>{payloadText(inspect.doc.fallbackReasonInfo, inspect.doc.fallbackReason) || t('config.editor.unsupported')}</span>
                 </div>
               )}
 
@@ -820,7 +822,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                           onClick={() => switchMode('visual')}
                         >
                           <Icon name="blocks" className="w-3.5 h-3.5" />
-                          图形化表单
+                          {t('config.editor.modeVisual')}
                         </button>
                         <button
                           type="button"
@@ -828,7 +830,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                           onClick={() => switchMode('raw')}
                         >
                           <Icon name="code" className="w-3.5 h-3.5" />
-                          源码
+                          {t('config.modeRaw')}
                         </button>
                       </div>
                     )}
@@ -837,10 +839,10 @@ export const ConfigEditorModal: React.FC<Props> = ({
                         type="button"
                         onClick={resetChanges}
                         className="btn btn-ghost btn-sm"
-                        title="撤销本次全部未保存修改"
+                        title={t('config.editor.resetTip')}
                       >
                         <Icon name="undo" className="w-3.5 h-3.5" />
-                        <span>重置改动</span>
+                        <span>{t('config.editor.reset')}</span>
                       </button>
                     )}
                   </div>
@@ -856,7 +858,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                           style={{ paddingLeft: 30, height: 30, fontSize: 12.5 }}
                           value={query}
                           onChange={(e) => setQuery(e.target.value)}
-                          placeholder="搜索键名、值或注释…"
+                          placeholder={t('config.editor.searchPlaceholder')}
                         />
                       </div>
                       <button
@@ -870,7 +872,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                         className="btn btn-secondary btn-sm"
                       >
                         <Icon name="plus" className="w-3.5 h-3.5" />
-                        <span>{inspect.doc.format === 'ini' ? '新增配置段' : '新增项'}</span>
+                        <span>{inspect.doc.format === 'ini' ? t('config.editor.addSection') : t('config.editor.addEntry')}</span>
                       </button>
                     </div>
                   )}
@@ -889,7 +891,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                           value={addKey}
                           onChange={(e) => setAddKey(e.target.value)}
                           placeholder={
-                            inspect.doc.format === 'ini' ? '配置段名称，如 [cache]' : '顶层键名'
+                            inspect.doc.format === 'ini' ? t('config.editor.sectionPlaceholder') : t('config.editor.topKeyPlaceholder')
                           }
                         />
                       )}
@@ -908,9 +910,9 @@ export const ConfigEditorModal: React.FC<Props> = ({
                                 }
                               }}
                             >
-                              <option value="string">文本</option>
-                              <option value="number">数字</option>
-                              <option value="bool">布尔</option>
+                              <option value="string">{t('config.editor.typeText')}</option>
+                              <option value="number">{t('config.editor.typeNumber')}</option>
+                              <option value="bool">{t('config.editor.typeBool')}</option>
                             </select>
                           )}
                           {addType === 'bool' && inspect.doc.format !== 'env' ? (
@@ -929,7 +931,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                               style={{ height: 32, fontSize: 12.5 }}
                               value={addVal}
                               onChange={(e) => setAddVal(e.target.value)}
-                              placeholder={isRootArray ? '数组元素值' : '值'}
+                              placeholder={isRootArray ? t('config.editor.arrayValuePlaceholder') : t('config.editor.valuePlaceholder')}
                             />
                           )}
                         </>
@@ -962,21 +964,21 @@ export const ConfigEditorModal: React.FC<Props> = ({
                         }}
                         className="btn btn-primary btn-sm"
                       >
-                        确定添加
+                        {t('config.editor.confirmAdd')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setAddingAt(null)}
                         className="btn btn-ghost btn-sm"
                       >
-                        取消
+                        {t('common.cancel')}
                       </button>
                     </div>
                   )}
 
                   {filteredNodes.length === 0 ? (
                     <div className="py-10 text-center text-[13px] text-[var(--mut)]">
-                      没有匹配的配置项
+                      {t('config.editor.noMatch')}
                     </div>
                   ) : (
                     filteredNodes.map((n) => renderNode(n, 0))
@@ -1001,14 +1003,14 @@ export const ConfigEditorModal: React.FC<Props> = ({
           <div className="px-6 py-4 border-t hair flex items-center justify-between gap-2 bg-[var(--s1)] shrink-0">
             <span className="text-[12px] text-[var(--mut)]">
               {readOnly
-                ? '只读查看模式'
+                ? t('config.editor.footerReadOnly')
                 : hasPendingChanges
-                ? '点击保存将先弹出 Diff 对比与命令确认框'
-                : '尚未做出修改'}
+                ? t('config.editor.footerPending')
+                : t('config.editor.footerNoEdits')}
             </span>
             <div className="flex items-center gap-2">
               <button type="button" onClick={onClose} className="btn btn-ghost">
-                {readOnly ? '关闭' : '取消'}
+                {readOnly ? t('common.close') : t('common.cancel')}
               </button>
               {!readOnly && !loading && !loadError && (
                 <button
@@ -1018,7 +1020,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
                   className="btn btn-primary"
                 >
                   <Icon name="check" className="w-4 h-4" />
-                  <span>对比并保存</span>
+                  <span>{t('config.editor.diffAndSave')}</span>
                 </button>
               )}
             </div>

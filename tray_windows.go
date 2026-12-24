@@ -13,6 +13,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"sshpanel/internal/i18n"
 )
 
 const (
@@ -176,7 +178,7 @@ func startSysTray(iconPNG []byte, hooks trayHooks) *sysTray {
 		hooks:     hooks,
 		iconPNG:   iconPNG,
 		tooltip:   "SSHPanel",
-		menuLabel: "本机 Relay 节点：未运行",
+		menuLabel: i18n.T("app.tray.menu_stopped"),
 		done:      make(chan struct{}),
 	}
 	ready := make(chan bool, 1)
@@ -434,13 +436,13 @@ func (t *sysTray) showContextMenu(hwnd uintptr) {
 	statusLabel := t.menuLabel
 	t.mu.Unlock()
 
-	appendMenuText(hMenu, mfString, cmdShowWindow, "打开 SSHPanel")
+	appendMenuText(hMenu, mfString, cmdShowWindow, i18n.T("app.tray.open"))
 	procSetMenuDefaultItem.Call(hMenu, cmdShowWindow, 0)
 	if statusLabel != "" {
 		appendMenuText(hMenu, mfString|mfGrayed, cmdStatusInfo, statusLabel)
 	}
 	procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
-	appendMenuText(hMenu, mfString, cmdQuitApp, "彻底退出 SSHPanel")
+	appendMenuText(hMenu, mfString, cmdQuitApp, i18n.T("app.tray.quit"))
 
 	var pt winPoint
 	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))

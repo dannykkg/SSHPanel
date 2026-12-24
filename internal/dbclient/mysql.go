@@ -7,7 +7,6 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -124,7 +125,7 @@ func (m *Manager) MysqlOverview(ctx context.Context, connID string) (SQLOverview
 func (m *Manager) MysqlKillProcess(ctx context.Context, connID, processID string) error {
 	pid, err := strconv.ParseInt(strings.TrimSpace(processID), 10, 64)
 	if err != nil || pid <= 0 {
-		return errors.New("无效的进程 ID")
+		return apperr.New("dbclient.invalid_process_id", "invalid process ID")
 	}
 	db, _, err := m.getMySQLDB(ctx, connID)
 	if err != nil {
@@ -289,7 +290,7 @@ func (m *Manager) MysqlMutateRow(ctx context.Context, connID, dbName, table stri
 	switch mut.Op {
 	case "insert":
 		if len(mut.Values) == 0 {
-			return 0, errors.New("插入数据为空")
+			return 0, apperr.New("dbclient.insert_empty", "no data to insert")
 		}
 		cols := sortedKeys(mut.Values)
 		var qCols, placeholders []string
@@ -313,10 +314,10 @@ func (m *Manager) MysqlMutateRow(ctx context.Context, connID, dbName, table stri
 
 	case "update":
 		if len(mut.Keys) == 0 {
-			return 0, errors.New("更新行需要主键值定位")
+			return 0, apperr.New("dbclient.update_pk_required", "updating a row needs primary key values to locate it")
 		}
 		if len(mut.Values) == 0 {
-			return 0, errors.New("没有需要修改的字段")
+			return 0, apperr.New("dbclient.no_fields_to_update", "no fields to update")
 		}
 		var sets, wheres []string
 		var args []any
@@ -346,7 +347,7 @@ func (m *Manager) MysqlMutateRow(ctx context.Context, connID, dbName, table stri
 
 	case "delete":
 		if len(mut.Keys) == 0 {
-			return 0, errors.New("删除行需要主键值定位")
+			return 0, apperr.New("dbclient.delete_pk_required", "deleting a row needs primary key values to locate it")
 		}
 		var wheres []string
 		var args []any
@@ -367,14 +368,14 @@ func (m *Manager) MysqlMutateRow(ctx context.Context, connID, dbName, table stri
 		return n, nil
 
 	default:
-		return 0, fmt.Errorf("不支持的操作: %s", mut.Op)
+		return 0, apperr.New("dbclient.mutation_unsupported", "unsupported operation: {op}", "op", mut.Op)
 	}
 }
 
 func (m *Manager) MysqlExecSQL(ctx context.Context, connID, dbName, sqlText string, maxRows int) (QueryResult, error) {
 	sqlText = strings.TrimSpace(sqlText)
 	if sqlText == "" {
-		return QueryResult{}, errors.New("SQL 语句为空")
+		return QueryResult{}, apperr.New("dbclient.sql_empty", "SQL statement is empty")
 	}
 	if maxRows <= 0 || maxRows > 2000 {
 		maxRows = defaultConsoleMaxRows
@@ -399,7 +400,7 @@ func (m *Manager) MysqlExecSQL(ctx context.Context, connID, dbName, sqlText stri
 
 	stmts := splitSQLStatements(sqlText)
 	if len(stmts) == 0 {
-		return QueryResult{}, errors.New("未识别到可执行 SQL")
+		return QueryResult{}, apperr.New("dbclient.no_executable_sql", "no executable SQL found")
 	}
 
 	t0 := time.Now()
@@ -429,7 +430,7 @@ func (m *Manager) MysqlExecSQL(ctx context.Context, connID, dbName, sqlText stri
 				Columns:      []QueryColumn{},
 				Rows:         [][]QueryCell{},
 				AffectedRows: totalAffected,
-				Message:      fmt.Sprintf("执行成功，影响 %d 行", totalAffected),
+				Message:      i18n.T("dbclient.exec_ok_affected", "count", totalAffected),
 			}
 		}
 	}
@@ -547,7 +548,7 @@ func (m *Manager) MysqlBackup(ctx context.Context, connID, dbName, localPath str
 		if onProgress != nil {
 			onProgress(BackupProgress{TaskID: taskID, ConnID: connID, Database: dbName, Bytes: total, Done: true, Error: errMsg})
 		}
-		return 0, fmt.Errorf("备份失败: %s", errMsg)
+		return 0, apperr.New("dbclient.backup_failed", "{tool} backup failed: {output}", "tool", "mysqldump", "output", errMsg)
 	}
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		_ = os.Remove(tmpPath)
@@ -621,7 +622,7 @@ func ExportQueryResult(res QueryResult, format, localPath string) error {
 		return w.Error()
 
 	default:
-		return fmt.Errorf("不支持的导出格式: %s", format)
+		return apperr.New("dbclient.export_format_unsupported", "unsupported export format: {format}", "format", format)
 	}
 }
 

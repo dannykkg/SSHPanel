@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { AgentApprovalRequest } from '../types';
 import { Icon, Tile } from './Icons';
+import { useI18n } from '../i18n';
 
 interface Props {
   request: AgentApprovalRequest;
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onResolve }) => {
+  const { t } = useI18n();
   const [remainSec, setRemainSec] = useState(() =>
     Math.max(0, Math.ceil((request.expiresAt - Date.now()) / 1000)),
   );
@@ -41,14 +43,14 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-[17px] font-semibold tracking-tight m-0">
-                AI Agent 请求访问服务器
+                {t('modals.agentApproval.title')}
               </h3>
               {queuedCount > 1 && (
-                <span className="pill pill-warn">还有 {queuedCount - 1} 条待确认</span>
+                <span className="pill pill-warn">{t('modals.agentApproval.queued', { n: queuedCount - 1 })}</span>
               )}
             </div>
             <p className="mt-1 text-[13px] text-[var(--mut)] m-0 leading-relaxed">
-              本次 Vault 解锁期间首次访问该主机，允许后在锁定或退出前不再重复弹窗。
+              {t('modals.agentApproval.desc')}
             </p>
           </div>
         </div>
@@ -60,11 +62,11 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
               <div className="flex items-center gap-2 mt-0.5 text-[12px] text-[var(--mut)]">
                 <span className="mono">{request.alias}</span>
                 <span className="opacity-40">·</span>
-                <span>{request.authType === 'ssh_key' ? '单次密钥代签' : '内置安全通道'}</span>
+                <span>{request.authType === 'ssh_key' ? t('modals.agentApproval.keySign') : t('modals.agentApproval.builtinChannel')}</span>
                 {request.bypassTun && (
                   <>
                     <span className="opacity-40">·</span>
-                    <span>绕过 TUN</span>
+                    <span>{t('modals.agentApproval.bypassTun')}</span>
                   </>
                 )}
               </div>
@@ -73,7 +75,7 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
           </div>
 
           <div>
-            <div className="label">AI 请求执行的命令</div>
+            <div className="label">{t('modals.agentApproval.command')}</div>
             <pre className="code p-3 m-0 whitespace-pre-wrap break-all selectable max-h-[140px] overflow-auto">
               {request.command}
             </pre>
@@ -82,7 +84,7 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
 
         <div className="px-6 py-4 border-t hair flex items-center justify-between gap-3 bg-[var(--s1)]">
           <span className="text-[12px] text-[var(--mut)]">
-            锁定 Vault 或关闭 AI 开关将立即撤销授权
+            {t('modals.agentApproval.revokeHint')}
           </span>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -91,7 +93,7 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
               onClick={() => handle(false)}
               className="btn btn-secondary"
             >
-              拒绝
+              {t('modals.agentApproval.deny')}
             </button>
             <button
               type="button"
@@ -100,7 +102,7 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
               className="btn btn-primary"
             >
               <Icon name="check" className="w-3.5 h-3.5" />
-              <span>允许本次解锁期间访问</span>
+              <span>{t('modals.agentApproval.allow')}</span>
             </button>
           </div>
         </div>

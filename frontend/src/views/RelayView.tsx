@@ -12,6 +12,8 @@ import type {
 import { Icon, Tile } from '../components/Icons';
 import { ModalShell } from '../components/Modals';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
+import { useI18n, type TKey } from '../i18n';
+import { errorText, hasErrorMarker, payloadText } from '../i18n/errors';
 
 interface Props {
   hosts: HostMeta[];
@@ -37,15 +39,23 @@ interface UnifiedRelayCard {
   hasNode: boolean;
 }
 
-const NODE_STATE_LABEL: Record<string, { text: string; dot: string; tone: 'ok' | 'warn' | 'err' | 'off' }> = {
-  connected: { text: '被控在线', dot: 'dot-ok', tone: 'ok' },
-  external: { text: 'sp-node 接管在线', dot: 'dot-ok', tone: 'ok' },
-  connecting: { text: '正在连接…', dot: 'dot-warn', tone: 'warn' },
-  reconnecting: { text: '断线重连中…', dot: 'dot-warn', tone: 'warn' },
-  revoked: { text: '已被吊销', dot: 'dot-err dot-still', tone: 'err' },
-  error: { text: '连接异常', dot: 'dot-err dot-still', tone: 'err' },
-  stopped: { text: '已断开', dot: 'dot-off dot-still', tone: 'off' },
+const NODE_STATE_LABEL: Record<string, { textKey: TKey; dot: string; tone: 'ok' | 'warn' | 'err' | 'off' }> = {
+  connected: { textKey: 'relay.nodeState.connected', dot: 'dot-ok', tone: 'ok' },
+  external: { textKey: 'relay.nodeState.external', dot: 'dot-ok', tone: 'ok' },
+  connecting: { textKey: 'relay.nodeState.connecting', dot: 'dot-warn', tone: 'warn' },
+  reconnecting: { textKey: 'relay.nodeState.reconnecting', dot: 'dot-warn', tone: 'warn' },
+  revoked: { textKey: 'relay.nodeState.revoked', dot: 'dot-err dot-still', tone: 'err' },
+  error: { textKey: 'relay.nodeState.error', dot: 'dot-err dot-still', tone: 'err' },
+  stopped: { textKey: 'relay.nodeState.stopped', dot: 'dot-off dot-still', tone: 'off' },
 };
+
+/** Fill {name} slots in a translated template with React nodes (for inline <b>/<code>). */
+function richText(tmpl: string, parts: Record<string, React.ReactNode>): React.ReactNode[] {
+  return tmpl.split(/(\{\w+\})/).map((seg, i) => {
+    const m = /^\{(\w+)\}$/.exec(seg);
+    return m && m[1] in parts ? <React.Fragment key={i}>{parts[m[1]]}</React.Fragment> : seg;
+  });
+}
 
 function normEndpoint(raw?: string): string {
   return (raw || '').trim().replace(/\/+$/, '').toLowerCase();
@@ -117,6 +127,7 @@ export const RelayView: React.FC<Props> = ({
   onRequestConfirm,
   onToast,
 }) => {
+  const { t } = useI18n();
   // Modals
   const [showDeploy, setShowDeploy] = useState(false);
   const [editRelay, setEditRelay] = useState<RelayProfile | null | undefined>(undefined);
@@ -183,6 +194,7 @@ export const RelayView: React.FC<Props> = ({
   const localPaired = Boolean(localNode?.config.nodeToken && localNode?.config.relayEndpoint);
   const localEndpointNorm = normEndpoint(localNode?.config.relayEndpoint);
   const localStatusMeta = NODE_STATE_LABEL[localNode?.status.state || 'stopped'] || NODE_STATE_LABEL.stopped;
+  const localStatusText = t(localStatusMeta.textKey);
   const localOnline = localNode?.status.state === 'connected' || localNode?.status.state === 'external';
 
   // Build unified Relay card list: every Relay this machine participates in (Master, Controlled, or Full-Duplex Both)
@@ -262,7 +274,7 @@ export const RelayView: React.FC<Props> = ({
       const res = await api.createRelayJoinBundle(rp.id, '', 30, 1);
       setJoinResult(res);
     } catch (err: any) {
-      onToast(`生成配对串失败：${err?.message || err}`);
+      onToast(t('relay.pair.genFailed', { err: errorText(err) }));
     } finally {
       setJoinBusy(false);
     }
@@ -271,7 +283,7 @@ export const RelayView: React.FC<Props> = ({
   const runDeploy = async () => {
     const target = deployableHosts.find((h) => h.id === depHostId);
     if (!target) {
-      onToast('请先选择一台 Linux 公网主机');
+      onToast(t('relay.deploy.selectHost'));
       return;
     }
     setDeploying(true);
@@ -285,19 +297,18 @@ export const RelayView: React.FC<Props> = ({
       });
       await onRelaysChanged();
       setShowDeploy(false);
-      onToast(`Relay「${saved.name}」部署成功！`);
+      onToast(t('relay.deploy.done', { name: saved.name }));
       void openPairModal(
         saved,
-        `已在「${target.name}」成功部署并启动 Relay（请确保云服务器安全组已放行 TCP 端口 ${depPort || 7443}，若使用 Nginx/Caddy 反代请编辑地址为 wss://域名）。下面已自动为你生成被控机配对串与安装命令：`,
+        t('relay.deploy.postNote', { host: target.name, port: depPort || 7443 }),
       );
     } catch (err: any) {
-      const msg = String(err?.message || err);
-      if (msg.includes('SUDO_PASSWORD_REQUIRED')) {
-        onNeedSudo(target, `在 ${target.name} 上安装并启动 sp-relay 服务`, () => {
+      if (hasErrorMarker(err, 'SUDO_PASSWORD_REQUIRED')) {
+        onNeedSudo(target, t('relay.deploy.sudoAction', { host: target.name }), () => {
           void runDeploy();
         });
       } else {
-        onToast(`部署失败：${msg}`);
+        onToast(t('relay.deploy.failed', { err: errorText(err) }));
       }
     } finally {
       setDeploying(false);
@@ -320,10 +331,15 @@ export const RelayView: React.FC<Props> = ({
       }
       setRpBanner({
         ok: true,
-        msg: `连接成功 · 版本 v${st.version} · 空间 ${st.namespaceId} · 在线节点 ${st.onlineNodes}/${st.totalNodes}`,
+        msg: t('relay.edit.testOk', {
+          version: st.version,
+          ns: st.namespaceId,
+          online: st.onlineNodes,
+          total: st.totalNodes,
+        }),
       });
     } catch (err: any) {
-      setRpBanner({ ok: false, msg: String(err?.message || err) });
+      setRpBanner({ ok: false, msg: errorText(err) });
     } finally {
       setRpTesting(false);
     }
@@ -348,9 +364,9 @@ export const RelayView: React.FC<Props> = ({
       });
       await onRelaysChanged();
       setEditRelay(undefined);
-      onToast(editRelay ? '已更新 Relay 配置' : '已连接 Relay（主控身份）');
+      onToast(editRelay ? t('relay.edit.updated') : t('relay.edit.connected'));
     } catch (err: any) {
-      setRpBanner({ ok: false, msg: String(err?.message || err) });
+      setRpBanner({ ok: false, msg: errorText(err) });
     } finally {
       setRpSaving(false);
     }
@@ -362,23 +378,22 @@ export const RelayView: React.FC<Props> = ({
       try {
         const res = await api.manageRemoteRelay(rp.id, action);
         if (action === 'logs') {
-          onOpenLogs(`${rp.name} · sp-relay 服务日志`, res.logs || '(暂无日志输出)');
+          onOpenLogs(t('relay.remote.logsTitle', { name: rp.name }), res.logs || t('relay.remote.noLogs'));
         } else if (action === 'restart') {
-          onToast(`已重启 ${rp.name} (${res.serviceState})`);
+          onToast(t('relay.remote.restarted', { name: rp.name, state: res.serviceState }));
           await onRelaysChanged();
         } else if (action === 'uninstall') {
-          onToast(`已从远程主机卸载并清除 ${rp.name}`);
+          onToast(t('relay.remote.uninstalled', { name: rp.name }));
           await onRelaysChanged();
         }
       } catch (err: any) {
-        const msg = String(err?.message || err);
         const target = hosts.find((h) => h.id === rp.managedHostId);
-        if (msg.includes('SUDO_PASSWORD_REQUIRED') && target) {
-          onNeedSudo(target, `管理 ${rp.name} 的 sp-relay 服务`, () => {
+        if (hasErrorMarker(err, 'SUDO_PASSWORD_REQUIRED') && target) {
+          onNeedSudo(target, t('relay.remote.sudoAction', { name: rp.name }), () => {
             void run();
           });
         } else {
-          onToast(`操作失败：${msg}`);
+          onToast(t('relay.opFailed', { err: errorText(err) }));
         }
       } finally {
         setRemoteBusyId('');
@@ -387,11 +402,10 @@ export const RelayView: React.FC<Props> = ({
 
     if (action === 'uninstall') {
       onRequestConfirm({
-        title: `彻底卸载并清除自建 Relay「${rp.name}」？`,
-        description:
-          '将停止并彻底删除远端服务器上的 sp-relay 服务、二进制文件、/etc/sp-relay 配置与 /var/lib/sp-relay 证书/节点数据，同时移除本地配置与令牌。',
+        title: t('relay.remote.uninstallTitle', { name: rp.name }),
+        description: t('relay.remote.uninstallDesc'),
         risk: 'danger',
-        confirmLabel: '确认卸载并清除',
+        confirmLabel: t('relay.remote.uninstallConfirm'),
         onConfirm: run,
       });
       return;
@@ -404,9 +418,9 @@ export const RelayView: React.FC<Props> = ({
     try {
       const res = await api.setLocalNodeEnabled(next);
       onLocalNodeChanged(res);
-      onToast(next ? '本机已开启被控模式，正在连接 Relay…' : '已断开本机被控通道');
+      onToast(next ? t('relay.local.enabledToast') : t('relay.local.disabledToast'));
     } catch (err: any) {
-      onToast(String(err?.message || err));
+      onToast(errorText(err));
     } finally {
       setNodeBusy(false);
     }
@@ -418,10 +432,10 @@ export const RelayView: React.FC<Props> = ({
       const port = Number(localPort) || 22;
       const res = await api.pairLocalNodeWithRelay(rp.id, localName.trim(), port);
       onLocalNodeChanged(res);
-      onToast(`本机已作为被控端加入「${rp.name}」（全双工互控已就绪）`);
+      onToast(t('relay.local.joinedExisting', { name: rp.name }));
       await onRelaysChanged();
     } catch (err: any) {
-      onToast(`加入失败：${err?.message || err}`);
+      onToast(t('relay.local.joinFailed', { err: errorText(err) }));
     } finally {
       setNodeBusy(false);
     }
@@ -430,7 +444,7 @@ export const RelayView: React.FC<Props> = ({
   const handlePairWithBundleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pairBundle.trim()) {
-      onToast('请粘贴配对串 (spr1....)');
+      onToast(t('relay.local.pasteBundle'));
       return;
     }
     setNodeBusy(true);
@@ -440,10 +454,10 @@ export const RelayView: React.FC<Props> = ({
       onLocalNodeChanged(res);
       setPairBundle('');
       setShowJoinAsNode(false);
-      onToast(`本机已加入 Relay 并上线（${res.config.nodeName}）`);
+      onToast(t('relay.local.paired', { name: res.config.nodeName }));
       await onRelaysChanged();
     } catch (err: any) {
-      onToast(`配对失败：${err?.message || err}`);
+      onToast(t('relay.local.pairFailed', { err: errorText(err) }));
     } finally {
       setNodeBusy(false);
     }
@@ -457,9 +471,9 @@ export const RelayView: React.FC<Props> = ({
       onLocalNodeChanged(res);
       const guide = await api.getLocalSSHGuide(port);
       setSshGuide(guide);
-      onToast('已更新本机被控配置');
+      onToast(t('relay.local.settingsSaved'));
     } catch (err: any) {
-      onToast(`保存失败：${err?.message || err}`);
+      onToast(t('relay.saveFailed', { err: errorText(err) }));
     } finally {
       setNodeBusy(false);
     }
@@ -471,15 +485,15 @@ export const RelayView: React.FC<Props> = ({
       <section className="flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5 flex-wrap">
-            <h1 className="text-[22px] font-semibold tracking-tight m-0">中转网络</h1>
+            <h1 className="text-[22px] font-semibold tracking-tight m-0">{t('relay.header.title')}</h1>
             <span className="pill pill-acc">
               <Icon name="route" className="w-3.5 h-3.5" />
-              端到端 SSH 加密 · 全双工互控
+              {t('relay.header.badge')}
             </span>
             {totalOnlineNodes > 0 && (
               <span className="pill">
                 <span className="dot dot-ok dot-still" />
-                {totalOnlineNodes} 台在线设备
+                {t('relay.header.onlineDevices', { count: totalOnlineNodes })}
               </span>
             )}
             {localPaired && (
@@ -488,12 +502,16 @@ export const RelayView: React.FC<Props> = ({
                 style={toneBadgeStyle(localStatusMeta.tone)}
               >
                 <span className={`dot ${localStatusMeta.dot}`} />
-                本机：{localStatusMeta.text}
+                {t('relay.header.localStatus', { status: localStatusText })}
               </span>
             )}
           </div>
           <p className="mt-1.5 text-[13px] text-[var(--mut)] m-0 max-w-[72ch] leading-relaxed">
-            连入 Relay 后，这台设备可作为<b>主控</b>管理内网机器、作为<b>被控</b>被其他电脑安全接入，也可<b>双向同时开启</b>。
+            {richText(t('relay.header.summary'), {
+              controller: <b>{t('relay.header.summaryController')}</b>,
+              managed: <b>{t('relay.header.summaryManaged')}</b>,
+              both: <b>{t('relay.header.summaryBoth')}</b>,
+            })}
           </p>
         </div>
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -504,20 +522,20 @@ export const RelayView: React.FC<Props> = ({
             disabled={deployableHosts.length === 0}
             title={
               deployableHosts.length === 0
-                ? '请先在「主机」页添加一台公网 Linux 主机'
-                : '将已有公网 Linux 主机一键安装为自建 Relay'
+                ? t('relay.header.deployNoHostTip')
+                : t('relay.header.deployTip')
             }
           >
             <Icon name="sparkles" className="w-3.5 h-3.5" />
-            <span>一键部署自建 Relay</span>
+            <span>{t('relay.header.deploy')}</span>
           </button>
           <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary btn-sm">
             <Icon name="globe" className="w-3.5 h-3.5" />
-            <span>以主控连接 (spm1.)</span>
+            <span>{t('relay.header.connectMaster')}</span>
           </button>
           <button type="button" onClick={() => setShowJoinAsNode(true)} className="btn btn-secondary btn-sm">
             <Icon name="laptop" className="w-3.5 h-3.5" />
-            <span>{localPaired ? '更换被控 Relay' : '以被控加入 (spr1.)'}</span>
+            <span>{localPaired ? t('relay.header.changeNodeRelay') : t('relay.header.joinAsNode')}</span>
           </button>
         </div>
       </section>
@@ -536,25 +554,30 @@ export const RelayView: React.FC<Props> = ({
               <Tile icon="route" hue="#10b981" size={52} />
             </div>
             <div>
-              <h3 className="text-[16px] font-semibold m-0">还没有接入任何 Relay 中转服务器</h3>
+              <h3 className="text-[16px] font-semibold m-0">{t('relay.empty.title')}</h3>
               <p className="text-[13px] text-[var(--mut)] mt-1.5 max-w-[500px] mx-auto m-0">
-                如果你要把这台电脑作为<b>主控机</b>，可以一键在公网 Linux 主机部署自建 Relay 或粘贴 <code className="mono">spm1.</code> 主控串；如果你要把这台电脑作为<b>被控机</b>，直接粘贴主控端生成的 <code className="mono">spr1.</code> 配对串即可上线。
+                {richText(t('relay.empty.desc'), {
+                  controllerMachine: <b>{t('relay.empty.controllerMachine')}</b>,
+                  managedMachine: <b>{t('relay.empty.managedMachine')}</b>,
+                  spm1: <code className="mono">spm1.</code>,
+                  spr1: <code className="mono">spr1.</code>,
+                })}
               </p>
             </div>
             <div className="flex items-center justify-center gap-2.5 pt-1 flex-wrap">
               {deployableHosts.length > 0 && (
                 <button type="button" onClick={openDeployModal} className="btn btn-primary">
                   <Icon name="sparkles" className="w-4 h-4" />
-                  <span>一键部署自建 Relay</span>
+                  <span>{t('relay.header.deploy')}</span>
                 </button>
               )}
               <button type="button" onClick={() => openEditModal(null)} className="btn btn-secondary">
                 <Icon name="globe" className="w-4 h-4" />
-                <span>以主控连接 (spm1.)</span>
+                <span>{t('relay.header.connectMaster')}</span>
               </button>
               <button type="button" onClick={() => setShowJoinAsNode(true)} className="btn btn-secondary">
                 <Icon name="laptop" className="w-4 h-4" />
-                <span>以被控加入 (spr1.)</span>
+                <span>{t('relay.header.joinAsNode')}</span>
               </button>
             </div>
           </div>
@@ -595,7 +618,13 @@ export const RelayView: React.FC<Props> = ({
                                     : 'dot-err dot-still'
                               }`}
                             />
-                            主控 · {!rp?.enabled ? '已停用' : st?.connected ? '已连接' : '未连接'}
+                            {t('relay.card.masterBadge', {
+                              state: !rp?.enabled
+                                ? t('relay.card.masterDisabled')
+                                : st?.connected
+                                  ? t('relay.card.masterConnected')
+                                  : t('relay.card.masterDisconnected'),
+                            })}
                           </span>
                         )}
 
@@ -605,14 +634,14 @@ export const RelayView: React.FC<Props> = ({
                             style={toneBadgeStyle(localStatusMeta.tone)}
                           >
                             <span className={`dot ${localStatusMeta.dot}`} />
-                            本机 · {localStatusMeta.text}
+                            {t('relay.card.localBadge', { status: localStatusText })}
                           </span>
                         )}
 
                         {rp?.certFingerprint && (
                           <span className="pill text-[11px]" title={rp.certFingerprint}>
                             <Icon name="shield" className="w-3 h-3" />
-                            TLS 指纹锁定
+                            {t('relay.card.fpPinned')}
                           </span>
                         )}
                         {st?.version && (
@@ -622,8 +651,8 @@ export const RelayView: React.FC<Props> = ({
 
                       <div className="mt-1 text-[12px] text-[var(--mut)] mono truncate">
                         {card.endpoint}
-                        {managedHost ? ` · 托管主机：${managedHost.name}` : ''}
-                        {st?.lastError ? ` · 主控错误：${st.lastError}` : ''}
+                        {managedHost ? t('relay.card.managedHost', { name: managedHost.name }) : ''}
+                        {st?.lastError ? t('relay.card.masterError', { err: payloadText(st.lastErrorInfo, st.lastError) }) : ''}
                       </div>
                     </div>
                   </div>
@@ -639,36 +668,36 @@ export const RelayView: React.FC<Props> = ({
                           disabled={!rp.enabled}
                         >
                           <Icon name="link" className="w-3.5 h-3.5" />
-                          <span>获取配对串 / 安装命令</span>
+                          <span>{t('relay.card.getPairing')}</span>
                         </button>
                         <button
                           type="button"
                           onClick={async () => {
                             try {
                               const bundle = await api.exportRelayMasterBundle(rp.id);
-                              copyText(bundle, '已复制主控连接串 (spm1...)，可在另一台主控电脑粘贴导入');
+                              copyText(bundle, t('relay.card.masterBundleCopied'));
                             } catch (err: any) {
-                              onToast(`导出失败：${err?.message || err}`);
+                              onToast(t('relay.card.exportFailed', { err: errorText(err) }));
                             }
                           }}
                           className="btn btn-secondary btn-sm"
-                          title="复制主控一键导入串 (spm1...)，给另一台主控电脑使用"
+                          title={t('relay.card.masterBundleTip')}
                         >
                           <Icon name="copy" className="w-3.5 h-3.5" />
-                          <span>主控连接串</span>
+                          <span>{t('relay.card.masterBundle')}</span>
                         </button>
                         <button
                           type="button"
                           onClick={async () => {
                             try {
                               await api.refreshRelayNodes(rp.id);
-                              onToast(`已刷新 ${rp.name} 的设备列表`);
+                              onToast(t('relay.card.refreshed', { name: rp.name }));
                             } catch (err: any) {
-                              onToast(`刷新失败：${err?.message || err}`);
+                              onToast(t('relay.card.refreshFailed', { err: errorText(err) }));
                             }
                           }}
                           className="btn btn-secondary btn-sm btn-icon"
-                          title="刷新节点列表"
+                          title={t('relay.card.refreshTip')}
                         >
                           <Icon name="refresh" className="w-3.5 h-3.5" />
                         </button>
@@ -680,7 +709,7 @@ export const RelayView: React.FC<Props> = ({
                               onClick={() => handleManageRemote(rp, 'restart')}
                               className="btn btn-secondary btn-sm"
                             >
-                              重启服务
+                              {t('relay.card.restartService')}
                             </button>
                             <button
                               type="button"
@@ -688,7 +717,7 @@ export const RelayView: React.FC<Props> = ({
                               onClick={() => handleManageRemote(rp, 'logs')}
                               className="btn btn-secondary btn-sm"
                             >
-                              日志
+                              {t('relay.card.logs')}
                             </button>
                           </>
                         )}
@@ -696,7 +725,7 @@ export const RelayView: React.FC<Props> = ({
                           type="button"
                           onClick={() => openEditModal(rp)}
                           className="btn btn-ghost btn-sm btn-icon"
-                          title="编辑配置"
+                          title={t('relay.card.editTip')}
                         >
                           <Icon name="edit" className="w-3.5 h-3.5" />
                         </button>
@@ -706,32 +735,32 @@ export const RelayView: React.FC<Props> = ({
                             disabled={busy}
                             onClick={() => handleManageRemote(rp, 'uninstall')}
                             className="btn btn-danger btn-sm"
-                            title="停止服务并彻底清除远端 sp-relay 文件与本地配置"
+                            title={t('relay.card.uninstallTip')}
                           >
                             <Icon name="trash" className="w-3.5 h-3.5" />
-                            <span>卸载清除</span>
+                            <span>{t('relay.card.uninstall')}</span>
                           </button>
                         ) : (
                           <button
                             type="button"
                             onClick={() =>
                               onRequestConfirm({
-                                title: `移除主控 Relay「${rp.name}」？`,
-                                description: '仅从本地移除该中转服务器的主控配置与 Master Token，不会影响远端服务。',
+                                title: t('relay.card.removeTitle', { name: rp.name }),
+                                description: t('relay.card.removeDesc'),
                                 risk: 'danger',
-                                confirmLabel: '确认移除',
+                                confirmLabel: t('relay.card.removeConfirm'),
                                 onConfirm: async () => {
                                   await api.deleteRelayProfile(rp.id);
                                   await onRelaysChanged();
-                                  onToast(`已移除 ${rp.name}`);
+                                  onToast(t('relay.card.removed', { name: rp.name }));
                                 },
                               })
                             }
                             className="btn btn-danger btn-sm"
-                            title="从本地移除该主控 Relay 配置"
+                            title={t('relay.card.removeTip')}
                           >
                             <Icon name="trash" className="w-3.5 h-3.5" />
-                            <span>移除</span>
+                            <span>{t('relay.card.remove')}</span>
                           </button>
                         )}
                       </>
@@ -748,10 +777,10 @@ export const RelayView: React.FC<Props> = ({
                             })
                           }
                           className="btn btn-secondary btn-sm"
-                          title="导入此 Relay 的 Master Token 后，本机也可同时管理该 Relay 下的其他设备"
+                          title={t('relay.card.enableMasterTip')}
                         >
                           <Icon name="globe" className="w-3.5 h-3.5" />
-                          <span>同时开启主控 (spm1.)</span>
+                          <span>{t('relay.card.enableMaster')}</span>
                         </button>
                       </>
                     )}
@@ -804,14 +833,14 @@ export const RelayView: React.FC<Props> = ({
                           >
                             <span>
                               {localNode.status.state === 'connected'
-                                ? `本机「${localNode.config.nodeName}」已连上此 Relay · 主控端可直接连接`
+                                ? t('relay.local.stateConnected', { name: localNode.config.nodeName })
                                 : localNode.status.state === 'external'
-                                  ? `本机「${localNode.config.nodeName}」正由 sp-node 后台进程接管在线`
+                                  ? t('relay.local.stateExternal', { name: localNode.config.nodeName })
                                   : localNode.status.state === 'stopped'
-                                    ? `本机「${localNode.config.nodeName}」被控通道已断开`
+                                    ? t('relay.local.stateStopped', { name: localNode.config.nodeName })
                                     : localNode.status.state === 'revoked'
-                                      ? `本机「${localNode.config.nodeName}」凭证已被主控端吊销`
-                                      : `本机「${localNode.config.nodeName}」正在连接 Relay…`}
+                                      ? t('relay.local.stateRevoked', { name: localNode.config.nodeName })
+                                      : t('relay.local.stateConnecting', { name: localNode.config.nodeName })}
                             </span>
                             {localOnline && (
                               <span
@@ -825,13 +854,15 @@ export const RelayView: React.FC<Props> = ({
                           <div className="text-[12px] text-[var(--mut)] mono mt-0.5 truncate">
                             NodeID: {localNode.config.nodeId}
                             {localNode.status.connectedSince
-                              ? ` · 上线 ${formatConnectedTime(localNode.status.connectedSince)}`
+                              ? t('relay.local.onlineSince', { time: formatConnectedTime(localNode.status.connectedSince) })
                               : ''}
-                            {localOnline ? ` · 当前远控会话 ${localNode.status.activeStreams || 0}` : ''}
+                            {localOnline ? t('relay.local.activeSessions', { count: localNode.status.activeStreams || 0 }) : ''}
                             {localNode.status.state === 'external' && localNode.status.externalPid
-                              ? ` · 进程 PID ${localNode.status.externalPid}`
+                              ? t('relay.local.pid', { pid: localNode.status.externalPid })
                               : ''}
-                            {localNode.status.lastError ? ` · ${localNode.status.lastError}` : ''}
+                            {localNode.status.lastError
+                              ? ` · ${payloadText(localNode.status.lastErrorInfo, localNode.status.lastError)}`
+                              : ''}
                           </div>
                         </div>
                       </div>
@@ -846,14 +877,14 @@ export const RelayView: React.FC<Props> = ({
                               onLocalNodeChanged(res);
                               onToast(
                                 res.status.state === 'external'
-                                  ? `仍由外部 sp-node (PID ${res.status.externalPid || '?'}) 接管中`
-                                  : '外部 sp-node 已停止，可点击「启动被控在线」由 Desktop 接管',
+                                  ? t('relay.local.stillExternal', { pid: res.status.externalPid || '?' })
+                                  : t('relay.local.externalStopped'),
                               );
                             }}
                             className="btn btn-secondary btn-sm"
                           >
                             <Icon name="refresh" className="w-3.5 h-3.5" />
-                            <span>刷新状态</span>
+                            <span>{t('relay.local.refreshStatus')}</span>
                           </button>
                         ) : (
                           <button
@@ -867,7 +898,7 @@ export const RelayView: React.FC<Props> = ({
                             }
                           >
                             <Icon name={localNode.config.enabled ? 'stop' : 'play'} className="w-3.5 h-3.5" />
-                            <span>{localNode.config.enabled ? '断开被控' : '启动被控在线'}</span>
+                            <span>{localNode.config.enabled ? t('relay.local.disconnect') : t('relay.local.goOnline')}</span>
                           </button>
                         )}
                         <button
@@ -876,7 +907,7 @@ export const RelayView: React.FC<Props> = ({
                           className="btn btn-secondary btn-sm"
                         >
                           <Icon name="cog" className="w-3.5 h-3.5" />
-                          <span>{showNodeSettings ? '收起设置' : '本机设置'}</span>
+                          <span>{showNodeSettings ? t('relay.local.hideSettings') : t('relay.local.settings')}</span>
                         </button>
                       </div>
                     </div>
@@ -905,7 +936,7 @@ export const RelayView: React.FC<Props> = ({
                           <div className="min-w-0">
                             <span className="font-medium">
                               {sshGuide.title} (127.0.0.1:{sshGuide.port}) ·{' '}
-                              {sshGuide.ready ? '已就绪' : '未检测到监听'}
+                              {sshGuide.ready ? t('relay.local.sshReady') : t('relay.local.sshNotListening')}
                             </span>
                             {!sshGuide.ready && (
                               <span className="text-[var(--mut)] ml-2">{sshGuide.description}</span>
@@ -919,7 +950,7 @@ export const RelayView: React.FC<Props> = ({
                               onClick={() => api.openLocalSSHSettings().catch(() => {})}
                               className="btn btn-primary btn-sm"
                             >
-                              去开启 SSH
+                              {t('relay.local.enableSsh')}
                             </button>
                           )}
                           <button
@@ -927,11 +958,11 @@ export const RelayView: React.FC<Props> = ({
                             onClick={async () => {
                               const g = await api.getLocalSSHGuide(Number(localPort) || 22);
                               setSshGuide(g);
-                              onToast(g.ready ? '检测通过：本机 SSH 已就绪' : '仍未检测到本机 SSH 监听');
+                              onToast(g.ready ? t('relay.local.sshCheckOk') : t('relay.local.sshCheckFail'));
                             }}
                             className="btn btn-ghost btn-sm"
                           >
-                            重新检测
+                            {t('relay.local.recheck')}
                           </button>
                         </div>
                       </div>
@@ -942,7 +973,7 @@ export const RelayView: React.FC<Props> = ({
                       <div className="rounded-[12px] bg-[var(--s2)] border hair p-4 space-y-4">
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                           <div>
-                            <label className="label">本机显示名称</label>
+                            <label className="label">{t('relay.local.displayName')}</label>
                             <input
                               className="field"
                               value={localName}
@@ -950,7 +981,7 @@ export const RelayView: React.FC<Props> = ({
                             />
                           </div>
                           <div>
-                            <label className="label">本机 SSH 端口</label>
+                            <label className="label">{t('relay.local.sshPort')}</label>
                             <input
                               className="field mono"
                               type="number"
@@ -966,7 +997,7 @@ export const RelayView: React.FC<Props> = ({
                               checked={localAutoStart}
                               onChange={(e) => setLocalAutoStart(e.target.checked)}
                             />
-                            <span>启动 SSHPanel 时自动连上 Relay</span>
+                            <span>{t('relay.local.autoStart')}</span>
                           </label>
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
@@ -974,7 +1005,7 @@ export const RelayView: React.FC<Props> = ({
                               checked={localBypassTun}
                               onChange={(e) => setLocalBypassTun(e.target.checked)}
                             />
-                            <span>绕过本机 TUN 物理网卡直连 Relay</span>
+                            <span>{t('relay.local.bypassTun')}</span>
                           </label>
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
@@ -983,22 +1014,21 @@ export const RelayView: React.FC<Props> = ({
                             disabled={nodeBusy}
                             onClick={() =>
                               onRequestConfirm({
-                                title: '解除本机被控配对？',
-                                description:
-                                  '将断开本机被控通道并清空本地 NodeToken，如需再次被远程接入请重新使用 spr1. 配对。',
+                                title: t('relay.local.unpairTitle'),
+                                description: t('relay.local.unpairDesc'),
                                 risk: 'danger',
-                                confirmLabel: '确认解除',
+                                confirmLabel: t('relay.local.unpairConfirm'),
                                 onConfirm: async () => {
                                   const res = await api.unpairLocalNode();
                                   onLocalNodeChanged(res);
                                   setShowNodeSettings(false);
-                                  onToast('已解除本机配对');
+                                  onToast(t('relay.local.unpaired'));
                                 },
                               })
                             }
                             className="btn btn-danger btn-sm"
                           >
-                            解除本机配对
+                            {t('relay.local.unpair')}
                           </button>
                           <button
                             type="button"
@@ -1006,7 +1036,7 @@ export const RelayView: React.FC<Props> = ({
                             onClick={handleSaveLocalNodeSettings}
                             className="btn btn-primary btn-sm"
                           >
-                            保存本机配置
+                            {t('relay.local.saveSettings')}
                           </button>
                         </div>
                       </div>
@@ -1019,7 +1049,7 @@ export const RelayView: React.FC<Props> = ({
                   <div className="p-5 space-y-3">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <span className="text-[12px] font-medium text-[var(--mut)]">
-                        已接入此 Relay 的被控设备（在线 {onlineCount} / 总计 {nodes.length}）
+                        {t('relay.nodes.heading', { online: onlineCount, total: nodes.length })}
                       </span>
                       {!localPaired && (
                         <button
@@ -1027,17 +1057,17 @@ export const RelayView: React.FC<Props> = ({
                           disabled={nodeBusy || !st?.connected}
                           onClick={() => handleJoinLocalToExistingRelay(rp)}
                           className="btn btn-ghost btn-sm text-[12px]"
-                          title="将本机也作为被控端加入此 Relay，实现双向互控"
+                          title={t('relay.nodes.joinSelfTip')}
                         >
                           <Icon name="laptop" className="w-3.5 h-3.5" />
-                          <span>将本机也加入为被控端</span>
+                          <span>{t('relay.nodes.joinSelf')}</span>
                         </button>
                       )}
                     </div>
 
                     {nodes.length === 0 ? (
                       <div className="rounded-[12px] bg-[var(--s2)] border hair px-4 py-4 text-[13px] text-[var(--mut)]">
-                        当前尚无接入该 Relay 的被控设备。点击上方「获取配对串 / 安装命令」（或在 Relay 服务器终端执行 <code className="mono">sp-relay invite</code>）即可接入被控机。
+                        {richText(t('relay.nodes.empty'), { cmd: <code className="mono">sp-relay invite</code> })}
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -1059,7 +1089,7 @@ export const RelayView: React.FC<Props> = ({
                                   <div className="flex items-center gap-2 flex-wrap">
                                     <span className="text-[14px] font-medium truncate">{n.name}</span>
                                     {isSelfNode && (
-                                      <span className="pill pill-acc text-[11px]">本机</span>
+                                      <span className="pill pill-acc text-[11px]">{t('relay.nodes.self')}</span>
                                     )}
                                     <span className="pill text-[11px]">
                                       {n.mode === 'desktop' ? 'Desktop' : 'CLI'}
@@ -1075,16 +1105,16 @@ export const RelayView: React.FC<Props> = ({
                                         }}
                                       >
                                         {n.sshReady
-                                          ? `SSH :${n.sshPort || 22} 就绪`
-                                          : `本机 SSH :${n.sshPort || 22} 未开启`}
+                                          ? t('relay.nodes.sshReady', { port: n.sshPort || 22 })
+                                          : t('relay.nodes.sshOff', { port: n.sshPort || 22 })}
                                       </span>
                                     )}
                                   </div>
                                   <div className="text-[12px] text-[var(--mut)] mono mt-0.5 truncate">
                                     ID: {n.nodeId}
                                     {n.hostname ? ` · ${n.hostname}` : ''}
-                                    {n.remoteIp ? ` · 来源 ${n.remoteIp}` : ''}
-                                    {n.activeStreams > 0 ? ` · 活跃通道 ${n.activeStreams}` : ''}
+                                    {n.remoteIp ? t('relay.nodes.from', { ip: n.remoteIp }) : ''}
+                                    {n.activeStreams > 0 ? t('relay.nodes.activeStreams', { count: n.activeStreams }) : ''}
                                   </div>
                                 </div>
                               </div>
@@ -1097,7 +1127,7 @@ export const RelayView: React.FC<Props> = ({
                                     className="btn btn-secondary btn-sm"
                                   >
                                     <Icon name="terminal" className="w-3.5 h-3.5" />
-                                    <span>打开主机</span>
+                                    <span>{t('relay.nodes.openHost')}</span>
                                   </button>
                                 ) : (
                                   <button
@@ -1106,26 +1136,25 @@ export const RelayView: React.FC<Props> = ({
                                     className="btn btn-primary btn-sm"
                                   >
                                     <Icon name="plus" className="w-3.5 h-3.5" />
-                                    <span>添加到主机列表</span>
+                                    <span>{t('relay.nodes.addHost')}</span>
                                   </button>
                                 )}
                                 <button
                                   type="button"
                                   onClick={() =>
                                     onRequestConfirm({
-                                      title: `吊销被控设备「${n.name}」？`,
-                                      description:
-                                        '将立即踢下线并永久吊销该设备的 Node Token，之后需要重新配对才能上线。',
+                                      title: t('relay.nodes.revokeTitle', { name: n.name }),
+                                      description: t('relay.nodes.revokeDesc'),
                                       risk: 'danger',
-                                      confirmLabel: '确认吊销',
+                                      confirmLabel: t('relay.nodes.revokeConfirm'),
                                       onConfirm: async () => {
                                         await api.revokeRelayNode(rp.id, n.nodeId);
-                                        onToast(`已吊销设备 ${n.name}`);
+                                        onToast(t('relay.nodes.revoked', { name: n.name }));
                                       },
                                     })
                                   }
                                   className="btn btn-ghost btn-sm btn-icon text-[var(--mut)] hover:text-red-400"
-                                  title="吊销并踢下线"
+                                  title={t('relay.nodes.revokeTip')}
                                 >
                                   <Icon name="trash" className="w-3.5 h-3.5" />
                                 </button>
@@ -1146,8 +1175,8 @@ export const RelayView: React.FC<Props> = ({
       {/* MODAL 1: ONE-CLICK DEPLOY SELF-HOSTED RELAY */}
       {showDeploy && (
         <ModalShell
-          title="一键部署自建 Relay"
-          sub="自动上传随安装包内置的 sp-relay 与 sp-node 二进制、生成自签 TLS 证书并配置 systemd 开机自启。"
+          title={t('relay.header.deploy')}
+          sub={t('relay.deploy.sub')}
           closeOnBackdrop={false}
           onClose={() => !deploying && setShowDeploy(false)}
           footer={
@@ -1158,7 +1187,7 @@ export const RelayView: React.FC<Props> = ({
                 onClick={() => setShowDeploy(false)}
                 className="btn btn-ghost"
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1166,13 +1195,13 @@ export const RelayView: React.FC<Props> = ({
                 onClick={runDeploy}
                 className="btn btn-primary"
               >
-                {deploying ? '正在部署（上传并启动服务）…' : '开始一键部署'}
+                {deploying ? t('relay.deploy.deploying') : t('relay.deploy.start')}
               </button>
             </>
           }
         >
           <div>
-            <label className="label">选择目标公网 Linux 主机</label>
+            <label className="label">{t('relay.deploy.targetHost')}</label>
             <select
               className="field"
               value={depHostId}
@@ -1195,16 +1224,16 @@ export const RelayView: React.FC<Props> = ({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="label">Relay 显示名称</label>
+              <label className="label">{t('relay.deploy.name')}</label>
               <input
                 className="field"
                 value={depName}
                 onChange={(e) => setDepName(e.target.value)}
-                placeholder="阿里云中转节点"
+                placeholder={t('relay.deploy.namePh')}
               />
             </div>
             <div>
-              <label className="label">监听端口（需在云服务器安全组放行 TCP）</label>
+              <label className="label">{t('relay.deploy.port')}</label>
               <input
                 className="field mono"
                 type="number"
@@ -1214,12 +1243,12 @@ export const RelayView: React.FC<Props> = ({
             </div>
           </div>
           <div>
-            <label className="label">对外访问 IP 或域名</label>
+            <label className="label">{t('relay.deploy.publicHost')}</label>
             <input
               className="field mono"
               value={depPublicHost}
               onChange={(e) => setDepPublicHost(e.target.value)}
-              placeholder="默认自动使用该主机的公网 IP"
+              placeholder={t('relay.deploy.publicHostPh')}
             />
           </div>
           <label className="flex items-center gap-2 text-[13px] cursor-pointer">
@@ -1228,7 +1257,7 @@ export const RelayView: React.FC<Props> = ({
               checked={depNoTls}
               onChange={(e) => setDepNoTls(e.target.checked)}
             />
-            <span>仅监听 HTTP/WS（仅当你在前端用 Nginx/Caddy 自行终结 HTTPS 时勾选）</span>
+            <span>{t('relay.deploy.noTls')}</span>
           </label>
         </ModalShell>
       )}
@@ -1237,7 +1266,7 @@ export const RelayView: React.FC<Props> = ({
       {editRelay !== undefined && (
         <form onSubmit={handleSaveRelay}>
           <ModalShell
-            title={editRelay ? '编辑 Relay 主控配置' : '以主控身份连接 Relay'}
+            title={editRelay ? t('relay.edit.titleEdit') : t('relay.edit.titleNew')}
             closeOnBackdrop={false}
             onClose={() => setEditRelay(undefined)}
             footer={
@@ -1249,7 +1278,7 @@ export const RelayView: React.FC<Props> = ({
                     onClick={handleTestRelay}
                     className="btn btn-secondary"
                   >
-                    {rpTesting ? '测试中…' : '测试连接'}
+                    {rpTesting ? t('relay.edit.testing') : t('relay.edit.test')}
                   </button>
                   {editRelay && (
                     <button
@@ -1257,31 +1286,30 @@ export const RelayView: React.FC<Props> = ({
                       onClick={() => {
                         const target = editRelay;
                         onRequestConfirm({
-                          title: `仅从本地移除「${target.name}」？`,
-                          description:
-                            '直接删除本地 Relay 配置与加密 Token（不操作远端服务器，适用于远端主机已释放或仅需断开连接的场景）。',
+                          title: t('relay.edit.removeLocalTitle', { name: target.name }),
+                          description: t('relay.edit.removeLocalDesc'),
                           risk: 'danger',
-                          confirmLabel: '仅本地移除',
+                          confirmLabel: t('relay.edit.removeLocal'),
                           onConfirm: async () => {
                             await api.deleteRelayProfile(target.id);
                             setEditRelay(undefined);
                             await onRelaysChanged();
-                            onToast(`已从本地移除 ${target.name}`);
+                            onToast(t('relay.edit.removedLocal', { name: target.name }));
                           },
                         });
                       }}
                       className="btn btn-danger btn-sm"
                     >
-                      仅本地移除
+                      {t('relay.edit.removeLocal')}
                     </button>
                   )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button type="button" onClick={() => setEditRelay(undefined)} className="btn btn-ghost">
-                    取消
+                    {t('common.cancel')}
                   </button>
                   <button type="submit" disabled={rpSaving} className="btn btn-primary">
-                    {rpSaving ? '保存中…' : '保存'}
+                    {rpSaving ? t('common.saving') : t('common.save')}
                   </button>
                 </div>
               </div>
@@ -1290,14 +1318,17 @@ export const RelayView: React.FC<Props> = ({
             {!editRelay && (
               <div className="rounded-[12px] bg-[var(--s2)] border hair p-3.5 space-y-2">
                 <div className="text-[12px] font-medium text-[var(--mut)]">
-                  快捷导入：粘贴另一台主控机复制的「主控连接串」或服务器 <code className="mono">sp-relay info</code> 输出的 <code className="mono">spm1...</code>
+                  {richText(t('relay.edit.quickImport'), {
+                    cmd: <code className="mono">sp-relay info</code>,
+                    spm1: <code className="mono">spm1...</code>,
+                  })}
                 </div>
                 <div className="flex items-center gap-2">
                   <input
                     className="field mono flex-1"
                     value={rpImportStr}
                     onChange={(e) => setRpImportStr(e.target.value)}
-                    placeholder="spm1.xxxx（可选，粘贴后点击解析填充）"
+                    placeholder={t('relay.edit.importPh')}
                   />
                   <button
                     type="button"
@@ -1312,51 +1343,51 @@ export const RelayView: React.FC<Props> = ({
                         setRpToken(parsed.masterToken || '');
                         setRpBanner({
                           ok: true,
-                          msg: '已从主控连接串自动填充地址、指纹与 Token，可直接测试或保存。',
+                          msg: t('relay.edit.imported'),
                         });
                       } catch (err: any) {
-                        setRpBanner({ ok: false, msg: String(err?.message || err) });
+                        setRpBanner({ ok: false, msg: errorText(err) });
                       }
                     }}
                     className="btn btn-secondary btn-sm shrink-0"
                   >
-                    解析填充
+                    {t('relay.edit.parse')}
                   </button>
                 </div>
               </div>
             )}
             <div>
-              <label className="label">Relay 类型</label>
+              <label className="label">{t('relay.edit.kind')}</label>
               <div className="seg">
                 <button
                   type="button"
                   className={rpKind === 'official' ? 'on' : ''}
                   onClick={() => setRpKind('official')}
                 >
-                  官方统一 Relay
+                  {t('relay.edit.kindOfficial')}
                 </button>
                 <button
                   type="button"
                   className={rpKind === 'self_hosted' ? 'on' : ''}
                   onClick={() => setRpKind('self_hosted')}
                 >
-                  自建 Relay
+                  {t('relay.edit.kindSelfHosted')}
                 </button>
               </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="label">显示名称</label>
+                <label className="label">{t('relay.edit.name')}</label>
                 <input
                   className="field"
                   required
                   value={rpName}
                   onChange={(e) => setRpName(e.target.value)}
-                  placeholder={rpKind === 'official' ? '官方中转服务' : '自建新加坡中转'}
+                  placeholder={rpKind === 'official' ? t('relay.edit.namePhOfficial') : t('relay.edit.namePhSelfHosted')}
                 />
               </div>
               <div>
-                <label className="label">Relay 地址（wss:// 或 https://）</label>
+                <label className="label">{t('relay.edit.endpoint')}</label>
                 <input
                   className="field mono"
                   required
@@ -1367,18 +1398,18 @@ export const RelayView: React.FC<Props> = ({
               </div>
             </div>
             <div>
-              <label className="label">Master Token（加密存入 Vault）</label>
+              <label className="label">{t('relay.edit.token')}</label>
               <input
                 type="password"
                 className="field mono"
                 required={!editRelay}
                 value={rpToken}
                 onChange={(e) => setRpToken(e.target.value)}
-                placeholder={editRelay ? '留空则沿用已加密保存的 Token' : 'spm_...'}
+                placeholder={editRelay ? t('relay.edit.tokenPhKeep') : 'spm_...'}
               />
             </div>
             <div>
-              <label className="label">TLS 证书指纹（自签证书纯 IP 必填，公网域名留空）</label>
+              <label className="label">{t('relay.edit.fp')}</label>
               <input
                 className="field mono"
                 value={rpFp}
@@ -1393,7 +1424,7 @@ export const RelayView: React.FC<Props> = ({
                   checked={rpEnabled}
                   onChange={(e) => setRpEnabled(e.target.checked)}
                 />
-                <span>启用此 Relay</span>
+                <span>{t('relay.edit.enabled')}</span>
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
@@ -1401,7 +1432,7 @@ export const RelayView: React.FC<Props> = ({
                   checked={rpBypassTun}
                   onChange={(e) => setRpBypassTun(e.target.checked)}
                 />
-                <span>绕过本机 TUN 直连</span>
+                <span>{t('relay.edit.bypassTun')}</span>
               </label>
             </div>
             {rpBanner && (
@@ -1420,8 +1451,8 @@ export const RelayView: React.FC<Props> = ({
       {showJoinAsNode && (
         <form onSubmit={handlePairWithBundleSubmit}>
           <ModalShell
-            title={localPaired ? '更换本机接入的 Relay（被控身份）' : '以被控身份加入 Relay'}
-            sub="粘贴主控端「获取配对串」或服务器 sp-relay invite 生成的 spr1. 配对串，本机即可作为被控端上线。"
+            title={localPaired ? t('relay.join.titleChange') : t('relay.join.titleNew')}
+            sub={t('relay.join.sub')}
             closeOnBackdrop={false}
             onClose={() => !nodeBusy && setShowJoinAsNode(false)}
             footer={
@@ -1432,20 +1463,20 @@ export const RelayView: React.FC<Props> = ({
                   onClick={() => setShowJoinAsNode(false)}
                   className="btn btn-ghost"
                 >
-                  取消
+                  {t('common.cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={nodeBusy || !pairBundle.trim()}
                   className="btn btn-primary"
                 >
-                  {nodeBusy ? '正在配对上线…' : '配对并上线'}
+                  {nodeBusy ? t('relay.join.pairing') : t('relay.join.submit')}
                 </button>
               </>
             }
           >
             <div>
-              <label className="label">被控配对串（spr1. 开头）</label>
+              <label className="label">{t('relay.join.bundle')}</label>
               <textarea
                 className="code"
                 rows={3}
@@ -1453,21 +1484,21 @@ export const RelayView: React.FC<Props> = ({
                 required
                 value={pairBundle}
                 onChange={(e) => setPairBundle(e.target.value)}
-                placeholder="粘贴主控端生成的 spr1.xxxx 配对串…"
+                placeholder={t('relay.join.bundlePh')}
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="label">本机显示名称</label>
+                <label className="label">{t('relay.local.displayName')}</label>
                 <input
                   className="field"
                   value={localName}
                   onChange={(e) => setLocalName(e.target.value)}
-                  placeholder="例如：公司 Windows 工作站"
+                  placeholder={t('relay.join.namePh')}
                 />
               </div>
               <div>
-                <label className="label">本机 SSH 端口</label>
+                <label className="label">{t('relay.local.sshPort')}</label>
                 <input
                   className="field mono"
                   type="number"
@@ -1482,7 +1513,7 @@ export const RelayView: React.FC<Props> = ({
                 checked={localBypassTun}
                 onChange={(e) => setLocalBypassTun(e.target.checked)}
               />
-              <span>绕过本机 TUN 物理网卡直连 Relay</span>
+              <span>{t('relay.local.bypassTun')}</span>
             </label>
           </ModalShell>
         </form>
@@ -1491,8 +1522,8 @@ export const RelayView: React.FC<Props> = ({
       {/* MODAL 4: GENERATE PAIR BUNDLE / HEADLESS CLI INSTALL COMMAND */}
       {pairTarget && (
         <ModalShell
-          title={`获取「${pairTarget.name}」的被控机配对串与安装命令`}
-          sub="复制到对面被控机使用；也可在 Relay 服务器终端随时运行 sp-relay invite 生成。"
+          title={t('relay.pair.title', { name: pairTarget.name })}
+          sub={t('relay.pair.sub')}
           wide
           onClose={() => {
             setPairTarget(null);
@@ -1507,7 +1538,7 @@ export const RelayView: React.FC<Props> = ({
               }}
               className="btn btn-primary"
             >
-              完成
+              {t('common.done')}
             </button>
           }
         >
@@ -1521,16 +1552,16 @@ export const RelayView: React.FC<Props> = ({
           )}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
             <div>
-              <label className="label">设备备注名（可选）</label>
+              <label className="label">{t('relay.pair.label')}</label>
               <input
                 className="field"
                 value={joinLabel}
                 onChange={(e) => setJoinLabel(e.target.value)}
-                placeholder="例如：home-nas"
+                placeholder={t('relay.pair.labelPh')}
               />
             </div>
             <div>
-              <label className="label">有效期（分钟）</label>
+              <label className="label">{t('relay.pair.ttl')}</label>
               <input
                 className="field mono"
                 type="number"
@@ -1540,7 +1571,7 @@ export const RelayView: React.FC<Props> = ({
             </div>
             <div className="flex items-end gap-2">
               <div className="flex-1">
-                <label className="label">可用次数</label>
+                <label className="label">{t('relay.pair.maxUses')}</label>
                 <input
                   className="field mono"
                   type="number"
@@ -1562,14 +1593,14 @@ export const RelayView: React.FC<Props> = ({
                     );
                     setJoinResult(res);
                   } catch (err: any) {
-                    onToast(`重新生成失败：${err?.message || err}`);
+                    onToast(t('relay.pair.regenFailed', { err: errorText(err) }));
                   } finally {
                     setJoinBusy(false);
                   }
                 }}
                 className="btn btn-secondary"
               >
-                {joinBusy ? '生成中…' : '重新生成'}
+                {joinBusy ? t('relay.pair.generating') : t('relay.pair.regen')}
               </button>
             </div>
           </div>
@@ -1578,14 +1609,14 @@ export const RelayView: React.FC<Props> = ({
             <div className="space-y-4">
               <div className="rounded-[12px] bg-[var(--s2)] border hair p-4 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] font-medium">方式一：SSHPanel Desktop 被控端配对串</span>
+                  <span className="text-[13px] font-medium">{t('relay.pair.opt1')}</span>
                   <button
                     type="button"
-                    onClick={() => copyText(joinResult.bundle, '已复制配对串')}
+                    onClick={() => copyText(joinResult.bundle, t('relay.pair.bundleCopied'))}
                     className="btn btn-secondary btn-sm"
                   >
                     <Icon name="copy" className="w-3.5 h-3.5" />
-                    <span>复制配对串</span>
+                    <span>{t('relay.pair.copyBundle')}</span>
                   </button>
                 </div>
                 <textarea className="code text-[12px]" rows={2} readOnly value={joinResult.bundle} />
@@ -1594,15 +1625,15 @@ export const RelayView: React.FC<Props> = ({
               <div className="rounded-[12px] bg-[var(--s2)] border hair p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-medium">
-                    方式二：无界面 Linux 主机一行安装命令（自动下载 sp-node + 注册 systemd 自启）
+                    {t('relay.pair.opt2')}
                   </span>
                   <button
                     type="button"
-                    onClick={() => copyText(joinResult.installCommand, '已复制一行安装命令')}
+                    onClick={() => copyText(joinResult.installCommand, t('relay.pair.installCopied'))}
                     className="btn btn-primary btn-sm"
                   >
                     <Icon name="copy" className="w-3.5 h-3.5" />
-                    <span>复制命令</span>
+                    <span>{t('relay.pair.copyCmd')}</span>
                   </button>
                 </div>
                 <textarea className="code text-[12px]" rows={3} readOnly value={joinResult.installCommand} />
@@ -1611,20 +1642,20 @@ export const RelayView: React.FC<Props> = ({
               <div className="rounded-[12px] bg-[var(--s2)] border hair p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-[13px] font-medium">
-                    方式三：已手动安装 sp-node 时直接执行配对命令
+                    {t('relay.pair.opt3')}
                   </span>
                   <button
                     type="button"
                     onClick={() =>
                       copyText(
                         `sp-node join --bundle "${joinResult.bundle}"${joinLabel.trim() ? ` --name "${joinLabel.trim()}"` : ''}`,
-                        '已复制 sp-node join 命令',
+                        t('relay.pair.joinCopied'),
                       )
                     }
                     className="btn btn-secondary btn-sm"
                   >
                     <Icon name="copy" className="w-3.5 h-3.5" />
-                    <span>复制命令</span>
+                    <span>{t('relay.pair.copyCmd')}</span>
                   </button>
                 </div>
                 <textarea

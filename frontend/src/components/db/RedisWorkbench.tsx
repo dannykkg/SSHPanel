@@ -4,6 +4,8 @@ import type { DBConnMeta, RedisKeyMeta, RedisKeyValue, RedisOverview } from '../
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
 import { Icon } from '../Icons';
 import { JsonTreeView } from '../JsonTreeView';
+import { t as tr, useI18n } from '../../i18n';
+import { errorText } from '../../i18n/errors';
 
 interface Props {
   conn: DBConnMeta;
@@ -20,14 +22,15 @@ const TYPE_COLOR: Record<string, string> = {
 };
 
 function fmtTTL(sec: number): string {
-  if (sec === -1) return '永不过期';
-  if (sec === -2) return '已过期';
+  if (sec === -1) return tr('db.redis.noExpiry');
+  if (sec === -2) return tr('db.redis.expired');
   if (sec >= 86400) return `${Math.floor(sec / 86400)}d ${Math.floor((sec % 86400) / 3600)}h`;
   if (sec >= 3600) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`;
   return `${sec}s`;
 }
 
 export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast }) => {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<'keys' | 'console'>('keys');
   const [dbIndex, setDbIndex] = useState(() => Number.parseInt(conn.defaultDb || '0', 10) || 0);
   const [overview, setOverview] = useState<RedisOverview | null>(null);
@@ -78,7 +81,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setCursor(scan.cursor);
       setScanDone(scan.done);
     } catch (e: any) {
-      if (connEpochRef.current === epoch) onToast(`Redis 连接失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch) onToast(t('db.redis.connectFailed', { err: errorText(e) }));
     } finally {
       if (connEpochRef.current === epoch) setScanning(false);
     }
@@ -108,7 +111,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setCursor(res.cursor);
       setScanDone(res.done);
     } catch (e: any) {
-      onToast(`加载失败：${e?.message || e}`);
+      onToast(t('db.redis.loadFailed', { err: errorText(e) }));
     } finally {
       setScanning(false);
     }
@@ -136,7 +139,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         }
       }
     } catch (e: any) {
-      onToast(`读取 Key 失败：${e?.message || e}`);
+      onToast(t('db.redis.readKeyFailed', { err: errorText(e) }));
     } finally {
       setLoadingVal(false);
     }
@@ -155,10 +158,10 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
     if (!keyVal) return;
     try {
       await api.redisSetString(conn.id, dbIndex, keyVal.key, strEdit, -1, true);
-      onToast('已保存 String 值');
+      onToast(t('db.redis.stringSaved'));
       inspectKey(keyVal.key);
     } catch (e: any) {
-      onToast(`保存失败：${e?.message || e}`);
+      onToast(t('db.redis.saveFailed', { err: errorText(e) }));
     }
   };
 
@@ -168,22 +171,22 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
     if (!Number.isFinite(n)) return;
     try {
       await api.redisSetTTL(conn.id, dbIndex, keyVal.key, n);
-      onToast(n < 0 ? '已设为永不过期' : `TTL 已设为 ${n} 秒`);
+      onToast(n < 0 ? t('db.redis.ttlPersisted') : t('db.redis.ttlSet', { n }));
       inspectKey(keyVal.key);
     } catch (e: any) {
-      onToast(`修改 TTL 失败：${e?.message || e}`);
+      onToast(t('db.redis.ttlFailed', { err: errorText(e) }));
     }
   };
 
   const deleteKey = (k: string) => {
     onRequestConfirm({
-      title: `删除 Key: ${k}`,
-      description: `将在 db${dbIndex} 中执行 UNLINK 删除该键。`,
-      confirmLabel: '确认删除',
+      title: t('db.redis.deleteKeyTitle', { key: k }),
+      description: t('db.redis.deleteKeyDesc', { db: dbIndex }),
+      confirmLabel: t('db.redis.confirmDelete'),
       risk: 'danger',
       onConfirm: async () => {
         await api.redisDeleteKeys(conn.id, dbIndex, [k]);
-        onToast(`已删除 ${k}`);
+        onToast(t('db.redis.keyDeleted', { key: k }));
         setKeys((p) => p.filter((x) => x.key !== k));
         if (selectedKey === k) {
           setSelectedKey('');
@@ -196,17 +199,17 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
   const deleteCurrentPrefix = () => {
     const p = pattern.trim();
     if (!p || p === '*') {
-      onToast('请先输入具体前缀（如 session:*）再执行按前缀删除');
+      onToast(t('db.redis.prefixRequired'));
       return;
     }
     onRequestConfirm({
-      title: `按前缀批量删除: ${p}`,
-      description: `将在 db${dbIndex} 中扫描匹配 ${p} 的所有 Key 并删除。`,
-      confirmLabel: '确认删除',
+      title: t('db.redis.deletePrefixTitle', { pattern: p }),
+      description: t('db.redis.deletePrefixDesc', { db: dbIndex, pattern: p }),
+      confirmLabel: t('db.redis.confirmDelete'),
       risk: 'danger',
       onConfirm: async () => {
         const n = await api.redisDeletePrefix(conn.id, dbIndex, p);
-        onToast(`已批量删除 ${n} 个 Key`);
+        onToast(t('db.redis.prefixDeleted', { n }));
         setSelectedKey('');
         setKeyVal(null);
         loadOverviewAndScan(dbIndex, p);
@@ -232,7 +235,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         });
         if (ttl > 0) await api.redisSetTTL(conn.id, dbIndex, k, ttl);
       }
-      onToast(`已创建 Key: ${k}`);
+      onToast(t('db.redis.keyCreated', { key: k }));
       setNewKeyOpen(false);
       setNkName('');
       setNkField('');
@@ -240,7 +243,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       loadOverviewAndScan(dbIndex, pattern);
       inspectKey(k);
     } catch (e: any) {
-      onToast(`创建失败：${e?.message || e}`);
+      onToast(t('db.redis.createFailed', { err: errorText(e) }));
     }
   };
 
@@ -252,7 +255,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       const res = await api.redisExecCommand(conn.id, dbIndex, line);
       setCmdLogs((prev) => [{ cmd: line, out: res.output, ms: res.durationMs }, ...prev.slice(0, 39)]);
     } catch (e: any) {
-      setCmdLogs((prev) => [{ cmd: line, out: `ERROR: ${e?.message || e}`, ms: 0 }, ...prev.slice(0, 39)]);
+      setCmdLogs((prev) => [{ cmd: line, out: `ERROR: ${errorText(e)}`, ms: 0 }, ...prev.slice(0, 39)]);
     } finally {
       setRunningCmd(false);
     }
@@ -264,13 +267,13 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       {overview && (
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <div className="panel p-3">
-            <div className="text-[11px] text-[var(--mut)]">Redis 版本</div>
+            <div className="text-[11px] text-[var(--mut)]">{t('db.redis.version')}</div>
             <div className="mono text-[14px] font-semibold mt-0.5">
               {overview.version} <span className="text-[11px] text-[var(--mut)]">{overview.mode}</span>
             </div>
           </div>
           <div className="panel p-3">
-            <div className="text-[11px] text-[var(--mut)]">内存占用</div>
+            <div className="text-[11px] text-[var(--mut)]">{t('db.redis.memory')}</div>
             <div className="text-[14px] font-semibold mt-0.5 num">
               {overview.usedMemoryHuman}
               {overview.maxMemory > 0 && (
@@ -279,17 +282,17 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
             </div>
           </div>
           <div className="panel p-3">
-            <div className="text-[11px] text-[var(--mut)]">命中率</div>
+            <div className="text-[11px] text-[var(--mut)]">{t('db.redis.hitRate')}</div>
             <div className="text-[14px] font-semibold mt-0.5 num">{overview.hitRate.toFixed(1)}%</div>
           </div>
           <div className="panel p-3">
-            <div className="text-[11px] text-[var(--mut)]">OPS / 连接数</div>
+            <div className="text-[11px] text-[var(--mut)]">{t('db.redis.opsClients')}</div>
             <div className="text-[14px] font-semibold mt-0.5 num">
               {overview.opsPerSec}/s · {overview.connectedClients}
             </div>
           </div>
           <div className="panel p-3">
-            <div className="text-[11px] text-[var(--mut)]">总 Key 数</div>
+            <div className="text-[11px] text-[var(--mut)]">{t('db.redis.totalKeys')}</div>
             <div className="text-[14px] font-semibold mt-0.5 num">{overview.totalKeys}</div>
           </div>
         </div>
@@ -299,10 +302,10 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="seg">
           <button type="button" className={subTab === 'keys' ? 'on' : ''} onClick={() => setSubTab('keys')}>
-            Key 浏览
+            {t('db.redis.tabKeys')}
           </button>
           <button type="button" className={subTab === 'console' ? 'on' : ''} onClick={() => setSubTab('console')}>
-            命令终端
+            {t('db.redis.tabConsole')}
           </button>
         </div>
 
@@ -331,7 +334,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         <div className="ml-auto flex items-center gap-2">
           <button type="button" className="btn btn-primary btn-sm" onClick={() => setNewKeyOpen(true)}>
             <Icon name="plus" className="w-3.5 h-3.5" />
-            新建 Key
+            {t('db.redis.newKey')}
           </button>
           <button
             type="button"
@@ -360,16 +363,16 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                 style={{ height: 28, fontSize: 12 }}
                 value={pattern}
                 onChange={(e) => setPattern(e.target.value)}
-                placeholder="SCAN 模式，如 user:*"
+                placeholder={t('db.redis.scanPh')}
               />
               <button type="submit" className="btn btn-sm shrink-0">
-                扫描
+                {t('db.redis.scan')}
               </button>
               {pattern.trim() && pattern.trim() !== '*' && (
                 <button
                   type="button"
                   className="btn btn-sm btn-icon text-[var(--err)] shrink-0"
-                  title="删除匹配前缀的所有 Key"
+                  title={t('db.redis.deletePrefixTip')}
                   onClick={deleteCurrentPrefix}
                 >
                   <Icon name="trash" className="w-3.5 h-3.5" />
@@ -379,7 +382,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
             <div className="flex-1 overflow-auto scroll divide-y hair">
               {keys.length === 0 ? (
                 <div className="p-8 text-center text-[12px] text-[var(--mut)]">
-                  {scanning ? '扫描中…' : '当前数据库暂无匹配的 Key'}
+                  {scanning ? t('db.redis.scanning') : t('db.redis.noKeys')}
                 </div>
               ) : (
                 keys.map((k) => (
@@ -408,7 +411,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
             {!scanDone && (
               <div className="p-2 border-t hair text-center">
                 <button type="button" className="btn btn-sm w-full" onClick={loadMoreKeys} disabled={scanning}>
-                  {scanning ? '加载中…' : '加载更多 Key'}
+                  {scanning ? t('common.loading') : t('db.redis.loadMore')}
                 </button>
               </div>
             )}
@@ -418,7 +421,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
           <div className="panel flex flex-col max-h-[560px] overflow-hidden min-w-0">
             {!keyVal ? (
               <div className="p-12 text-center text-[13px] text-[var(--mut)]">
-                {loadingVal ? '读取键值中…' : '从左侧选择一个 Key 查看或编辑'}
+                {loadingVal ? t('db.redis.readingValue') : t('db.redis.pickKey')}
               </div>
             ) : (
               <>
@@ -426,7 +429,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                   <span className={`pill uppercase ${TYPE_COLOR[keyVal.type] || ''}`}>{keyVal.type}</span>
                   <span className="mono text-[13.5px] font-semibold break-all flex-1">{keyVal.key}</span>
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11.5px] text-[var(--mut)]">TTL(秒):</span>
+                    <span className="text-[11.5px] text-[var(--mut)]">{t('db.redis.ttlLabel')}</span>
                     <input
                       className="field mono num"
                       style={{ width: 84, height: 26, fontSize: 12 }}
@@ -434,23 +437,23 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                       onChange={(e) => setTtlInput(e.target.value)}
                     />
                     <button type="button" className="btn btn-sm" onClick={saveTTL}>
-                      设置
+                      {t('db.redis.setTtl')}
                     </button>
                     <button
                       type="button"
                       className="btn btn-sm text-[var(--err)]"
                       onClick={() => deleteKey(keyVal.key)}
                     >
-                      删除
+                      {t('common.delete')}
                     </button>
                   </div>
                 </div>
 
                 <div className="flex-1 overflow-auto scroll p-4 space-y-3">
                   <div className="text-[11.5px] text-[var(--mut)] flex items-center gap-3">
-                    <span>当前 TTL：{fmtTTL(keyVal.ttlSec)}</span>
-                    <span>大小/元素数：{keyVal.size}</span>
-                    {keyVal.truncated && <span className="text-[var(--warn)]">值过大，仅预览前段内容</span>}
+                    <span>{t('db.redis.currentTtl', { ttl: fmtTTL(keyVal.ttlSec) })}</span>
+                    <span>{t('db.redis.size', { size: keyVal.size })}</span>
+                    {keyVal.truncated && <span className="text-[var(--warn)]">{t('db.redis.valueTruncated')}</span>}
                   </div>
 
                   {/* String */}
@@ -459,7 +462,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                       <div className="flex items-center justify-between">
                         <div className="seg">
                           <button type="button" className={strMode === 'raw' ? 'on' : ''} onClick={() => setStrMode('raw')}>
-                            文本编辑
+                            {t('db.redis.rawEdit')}
                           </button>
                           <button
                             type="button"
@@ -467,7 +470,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                             disabled={!parsedJsonVal}
                             onClick={() => setStrMode('json')}
                           >
-                            JSON 树
+                            {t('db.redis.jsonTree')}
                           </button>
                         </div>
                         <button
@@ -476,16 +479,16 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                           disabled={keyVal.truncated}
                           onClick={saveString}
                         >
-                          保存修改
+                          {t('db.redis.saveChanges')}
                         </button>
                       </div>
                       {strMode === 'json' && parsedJsonVal !== null ? (
                         <div className="code p-3.5 rounded-lg text-[12.5px] overflow-auto max-h-[380px] selectable">
                           <JsonTreeView
                             value={parsedJsonVal}
-                            onCopy={(t) => {
-                              navigator.clipboard?.writeText(t);
-                              onToast('已复制');
+                            onCopy={(text) => {
+                              navigator.clipboard?.writeText(text);
+                              onToast(t('common.copied'));
                             }}
                           />
                         </div>
@@ -536,11 +539,11 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               setAddVal('');
                               inspectKey(keyVal.key);
                             } catch (e: any) {
-                              onToast(`写入失败：${e?.message || e}`);
+                              onToast(t('db.redis.writeFailed', { err: errorText(e) }));
                             }
                           }}
                         >
-                          写入
+                          {t('db.redis.write')}
                         </button>
                       </div>
                       <div className="panel divide-y hair text-[12px]">
@@ -563,7 +566,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   });
                                   inspectKey(keyVal.key);
                                 } catch (e: any) {
-                                  onToast(`删除失败：${e?.message || e}`);
+                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }));
                                 }
                               }}
                             >
@@ -584,7 +587,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                           style={{ height: 28, fontSize: 12 }}
                           value={addVal}
                           onChange={(e) => setAddVal(e.target.value)}
-                          placeholder="新增元素值"
+                          placeholder={t('db.redis.newItemPh')}
                         />
                         <button
                           type="button"
@@ -601,11 +604,11 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               setAddVal('');
                               inspectKey(keyVal.key);
                             } catch (e: any) {
-                              onToast(`追加失败：${e?.message || e}`);
+                              onToast(t('db.redis.appendFailed', { err: errorText(e) }));
                             }
                           }}
                         >
-                          追加
+                          {t('db.redis.append')}
                         </button>
                       </div>
                       <div className="panel divide-y hair text-[12px]">
@@ -627,7 +630,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   });
                                   inspectKey(keyVal.key);
                                 } catch (e: any) {
-                                  onToast(`删除失败：${e?.message || e}`);
+                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }));
                                 }
                               }}
                             >
@@ -673,11 +676,11 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               setAddVal('');
                               inspectKey(keyVal.key);
                             } catch (e: any) {
-                              onToast(`写入失败：${e?.message || e}`);
+                              onToast(t('db.redis.writeFailed', { err: errorText(e) }));
                             }
                           }}
                         >
-                          写入
+                          {t('db.redis.write')}
                         </button>
                       </div>
                       <div className="panel divide-y hair text-[12px]">
@@ -698,7 +701,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   });
                                   inspectKey(keyVal.key);
                                 } catch (e: any) {
-                                  onToast(`删除失败：${e?.message || e}`);
+                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }));
                                 }
                               }}
                             >
@@ -730,16 +733,16 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
               className="field mono flex-1"
               value={cmdInput}
               onChange={(e) => setCmdInput(e.target.value)}
-              placeholder='输入 Redis 命令，如 GET mykey / HGETALL user:1 / CLIENT LIST'
+              placeholder={t('db.redis.cmdPh')}
             />
             <button type="submit" className="btn btn-primary btn-sm" disabled={runningCmd}>
               <Icon name="play" className="w-3.5 h-3.5" />
-              执行
+              {t('db.redis.run')}
             </button>
           </form>
           <div className="code p-4 rounded-lg max-h-[420px] overflow-auto scroll space-y-3 text-[12.5px] selectable">
             {cmdLogs.length === 0 ? (
-              <div className="text-[#8a94a8]">在上方输入命令执行（当前数据库 db{dbIndex}）</div>
+              <div className="text-[#8a94a8]">{t('db.redis.cmdHint', { db: dbIndex })}</div>
             ) : (
               cmdLogs.map((l, i) => (
                 <div key={i} className="border-b border-white/[.06] pb-2.5 last:border-0">
@@ -765,19 +768,19 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         >
           <div className="sheet pop-in w-full max-w-[460px] p-5 space-y-3.5">
             <div className="flex items-center justify-between">
-              <h3 className="text-[15px] font-semibold m-0">新建 Redis Key (db{dbIndex})</h3>
+              <h3 className="text-[15px] font-semibold m-0">{t('db.redis.newKeyTitle', { db: dbIndex })}</h3>
               <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setNewKeyOpen(false)}>
                 <Icon name="x" className="w-4 h-4" />
               </button>
             </div>
             <div className="space-y-2.5">
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">Key 名称</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.redis.keyName')}</label>
                 <input className="field mono" value={nkName} onChange={(e) => setNkName(e.target.value)} placeholder="app:config:flag" />
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">类型</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.redis.type')}</label>
                   <select
                     className="field"
                     value={nkType}
@@ -791,33 +794,33 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">TTL 秒（-1 永不过期）</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.redis.ttlSec')}</label>
                   <input className="field mono num" value={nkTTL} onChange={(e) => setNkTTL(e.target.value)} />
                 </div>
               </div>
               {nkType === 'hash' && (
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">初始 Field</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.redis.initField')}</label>
                   <input className="field mono" value={nkField} onChange={(e) => setNkField(e.target.value)} />
                 </div>
               )}
               {nkType === 'zset' && (
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">初始 Score</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.redis.initScore')}</label>
                   <input className="field mono num" value={nkScore} onChange={(e) => setNkScore(e.target.value)} />
                 </div>
               )}
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">初始值</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('db.redis.initValue')}</label>
                 <textarea className="field mono" rows={4} value={nkValue} onChange={(e) => setNkValue(e.target.value)} />
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button type="button" className="btn btn-sm" onClick={() => setNewKeyOpen(false)}>
-                取消
+                {t('common.cancel')}
               </button>
               <button type="button" className="btn btn-primary btn-sm" disabled={!nkName.trim()} onClick={createNewKey}>
-                创建
+                {t('common.create')}
               </button>
             </div>
           </div>

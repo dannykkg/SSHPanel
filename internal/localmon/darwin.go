@@ -607,6 +607,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/unix"
+
+	"sshpanel/internal/i18n"
 )
 
 func sysctlString(name string) string {
@@ -782,7 +784,7 @@ func readDarwinVolumes() []DiskVolume {
 		if mp == "/System/Volumes/Data" {
 			v := DiskVolume{
 				MountPoint: mp,
-				Name:       "Macintosh HD (数据卷)",
+				Name:       i18n.T("localmon.disk.data_volume"),
 				FSType:     fsType,
 				TotalBytes: total,
 				UsedBytes:  used,
@@ -797,7 +799,7 @@ func readDarwinVolumes() []DiskVolume {
 		if mp == "/" {
 			v := DiskVolume{
 				MountPoint: mp,
-				Name:       "系统卷 (/)",
+				Name:       i18n.T("localmon.disk.system_volume"),
 				FSType:     fsType,
 				TotalBytes: total,
 				UsedBytes:  used,

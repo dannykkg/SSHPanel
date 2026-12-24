@@ -51,6 +51,47 @@ export namespace agentvault {
 
 }
 
+export namespace apperr {
+	
+	export class Payload {
+	    code?: string;
+	    message: string;
+	    params?: Record<string, any>;
+	    cause?: Payload;
+	
+	    static createFrom(source: any = {}) {
+	        return new Payload(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.code = source["code"];
+	        this.message = source["message"];
+	        this.params = source["params"];
+	        this.cause = this.convertValues(source["cause"], Payload);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
+}
+
 export namespace client {
 	
 	export class JoinBundleResult {
@@ -81,6 +122,7 @@ export namespace client {
 	    namespaceId?: string;
 	    version?: string;
 	    lastError?: string;
+	    lastErrorInfo?: apperr.Payload;
 	    nodes: proto.NodeInfo[];
 	
 	    static createFrom(source: any = {}) {
@@ -94,6 +136,7 @@ export namespace client {
 	        this.namespaceId = source["namespaceId"];
 	        this.version = source["version"];
 	        this.lastError = source["lastError"];
+	        this.lastErrorInfo = this.convertValues(source["lastErrorInfo"], apperr.Payload);
 	        this.nodes = this.convertValues(source["nodes"], proto.NodeInfo);
 	    }
 	
@@ -1534,6 +1577,7 @@ export namespace node {
 	    localSshReady: boolean;
 	    activeStreams: number;
 	    lastError?: string;
+	    lastErrorInfo?: apperr.Payload;
 	    connectedSince?: number;
 	    externalOwner?: string;
 	    externalPid?: number;
@@ -1555,11 +1599,30 @@ export namespace node {
 	        this.localSshReady = source["localSshReady"];
 	        this.activeStreams = source["activeStreams"];
 	        this.lastError = source["lastError"];
+	        this.lastErrorInfo = this.convertValues(source["lastErrorInfo"], apperr.Payload);
 	        this.connectedSince = source["connectedSince"];
 	        this.externalOwner = source["externalOwner"];
 	        this.externalPid = source["externalPid"];
 	        this.osFamily = source["osFamily"];
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class NodeConfig {
 	    enabled: boolean;
@@ -1839,6 +1902,7 @@ export namespace services {
 	    restartOutput?: string;
 	    warning?: string;
 	    error?: string;
+	    errorInfo?: apperr.Payload;
 	
 	    static createFrom(source: any = {}) {
 	        return new ConfigApplyResult(source);
@@ -1858,7 +1922,26 @@ export namespace services {
 	        this.restartOutput = source["restartOutput"];
 	        this.warning = source["warning"];
 	        this.error = source["error"];
+	        this.errorInfo = this.convertValues(source["errorInfo"], apperr.Payload);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class ConfigCandidate {
 	    path: string;
@@ -1922,6 +2005,7 @@ export namespace services {
 	    format: string;
 	    supported: boolean;
 	    fallbackReason?: string;
+	    fallbackReasonInfo?: apperr.Payload;
 	    raw: string;
 	    hash: string;
 	    nodes: ConfigNode[];
@@ -1937,6 +2021,7 @@ export namespace services {
 	        this.format = source["format"];
 	        this.supported = source["supported"];
 	        this.fallbackReason = source["fallbackReason"];
+	        this.fallbackReasonInfo = this.convertValues(source["fallbackReasonInfo"], apperr.Payload);
 	        this.raw = source["raw"];
 	        this.hash = source["hash"];
 	        this.nodes = this.convertValues(source["nodes"], ConfigNode);
@@ -2555,6 +2640,7 @@ export namespace services {
 	    title: string;
 	    detail: string;
 	    status: string;
+	    errorInfo?: apperr.Payload;
 	
 	    static createFrom(source: any = {}) {
 	        return new GitPullStep(source);
@@ -2567,7 +2653,26 @@ export namespace services {
 	        this.title = source["title"];
 	        this.detail = source["detail"];
 	        this.status = source["status"];
+	        this.errorInfo = this.convertValues(source["errorInfo"], apperr.Payload);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class GitRepoStatus {
 	    binding: store.GitRepoBinding;
@@ -2578,6 +2683,7 @@ export namespace services {
 	    behind: number;
 	    commits: GitCommit[];
 	    error?: string;
+	    errorInfo?: apperr.Payload;
 	
 	    static createFrom(source: any = {}) {
 	        return new GitRepoStatus(source);
@@ -2593,6 +2699,7 @@ export namespace services {
 	        this.behind = source["behind"];
 	        this.commits = this.convertValues(source["commits"], GitCommit);
 	        this.error = source["error"];
+	        this.errorInfo = this.convertValues(source["errorInfo"], apperr.Payload);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -2686,6 +2793,7 @@ export namespace services {
 	    domain: string;
 	    fallbackRaw: boolean;
 	    fallbackReason?: string;
+	    fallbackReasonInfo?: apperr.Payload;
 	    raw: string;
 	    nodes: NginxNode[];
 	
@@ -2700,6 +2808,7 @@ export namespace services {
 	        this.domain = source["domain"];
 	        this.fallbackRaw = source["fallbackRaw"];
 	        this.fallbackReason = source["fallbackReason"];
+	        this.fallbackReasonInfo = this.convertValues(source["fallbackReasonInfo"], apperr.Payload);
 	        this.raw = source["raw"];
 	        this.nodes = this.convertValues(source["nodes"], NginxNode);
 	    }
@@ -3060,6 +3169,7 @@ export namespace sshpool {
 	    osFamily?: string;
 	    gpus?: GPUMetric[];
 	    error?: string;
+	    errorInfo?: apperr.Payload;
 	
 	    static createFrom(source: any = {}) {
 	        return new HostMetrics(source);
@@ -3080,6 +3190,7 @@ export namespace sshpool {
 	        this.osFamily = source["osFamily"];
 	        this.gpus = this.convertValues(source["gpus"], GPUMetric);
 	        this.error = source["error"];
+	        this.errorInfo = this.convertValues(source["errorInfo"], apperr.Payload);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -3427,6 +3538,7 @@ export namespace store {
 	    agentGlobalEnabled: boolean;
 	    autoLockMinutes: number;
 	    theme: string;
+	    language?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -3437,6 +3549,7 @@ export namespace store {
 	        this.agentGlobalEnabled = source["agentGlobalEnabled"];
 	        this.autoLockMinutes = source["autoLockMinutes"];
 	        this.theme = source["theme"];
+	        this.language = source["language"];
 	    }
 	}
 	export class WorkbenchItem {

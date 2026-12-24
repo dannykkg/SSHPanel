@@ -2,14 +2,15 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/dbclient"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/store"
 	"sshpanel/internal/vault"
 )
@@ -147,7 +148,7 @@ func (a *App) MysqlBackupDialog(connID, dbName string) (string, error) {
 	defName := fmt.Sprintf("%s_%s.sql.gz", name, time.Now().Format("20060102_150405"))
 	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:                "导出 MySQL 备份 (.sql.gz)",
+		Title:                i18n.T("app.dialog.export_mysql"),
 		DefaultDirectory:     defaultDownloadDir(),
 		DefaultFilename:      defName,
 		CanCreateDirectories: true,
@@ -296,7 +297,7 @@ func (a *App) PgBackupDialog(connID, dbName string) (string, error) {
 	defName := fmt.Sprintf("%s_%s.sql.gz", name, time.Now().Format("20060102_150405"))
 	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:                "导出 PostgreSQL 备份 (.sql.gz)",
+		Title:                i18n.T("app.dialog.export_postgres"),
 		DefaultDirectory:     defaultDownloadDir(),
 		DefaultFilename:      defName,
 		CanCreateDirectories: true,
@@ -364,7 +365,7 @@ func (a *App) MongoBackupDialog(connID, dbName string) (string, error) {
 	defName := fmt.Sprintf("%s_%s.archive.gz", name, time.Now().Format("20060102_150405"))
 	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:                "导出 MongoDB 备份 (.archive.gz)",
+		Title:                i18n.T("app.dialog.export_mongo"),
 		DefaultDirectory:     defaultDownloadDir(),
 		DefaultFilename:      defName,
 		CanCreateDirectories: true,
@@ -387,7 +388,7 @@ func (a *App) MongoBackupDialog(connID, dbName string) (string, error) {
 
 func (a *App) ExportQueryResultDialog(res dbclient.QueryResult, format, baseName string) (string, error) {
 	if format != "csv" && format != "json" {
-		return "", errors.New("仅支持导出 csv 或 json 格式")
+		return "", apperr.New("app.export_format_unsupported", "only csv or json export is supported")
 	}
 	if strings.TrimSpace(baseName) == "" {
 		baseName = "query_result"
@@ -395,7 +396,7 @@ func (a *App) ExportQueryResultDialog(res dbclient.QueryResult, format, baseName
 	defName := fmt.Sprintf("%s_%s.%s", baseName, time.Now().Format("20060102_150405"), format)
 	sanitizeMacWindowAppearance()
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:                "导出查询结果",
+		Title:                i18n.T("app.dialog.export_query_result"),
 		DefaultDirectory:     defaultDownloadDir(),
 		DefaultFilename:      defName,
 		CanCreateDirectories: true,

@@ -2,6 +2,7 @@ import React from 'react';
 import type { HostMeta, WorkbenchItem, WorkbenchLiveStatus } from '../types';
 import { Icon, KIND_META, Tile } from './Icons';
 import { serviceStatus } from '../utils/scope';
+import { useI18n, type TKey } from '../i18n';
 
 /** Callbacks a service card needs; App.tsx builds this once and shares it. */
 export interface ServiceCardActions {
@@ -18,12 +19,12 @@ export interface ServiceCardActions {
   onUsed: (item: WorkbenchItem) => void;
 }
 
-const ST_LABEL: Record<string, [string, string]> = {
-  running: ['ok', '运行中'],
-  attention: ['warn', '需关注'],
-  stopped: ['off', '已停止'],
-  offline: ['err', '离线'],
-  checking: ['off', '检测中'],
+const ST_LABEL: Record<string, [string, TKey]> = {
+  running: ['ok', 'components.svcCard.stRunning'],
+  attention: ['warn', 'components.svcCard.stAttention'],
+  stopped: ['off', 'components.svcCard.stStopped'],
+  offline: ['err', 'common.offline'],
+  checking: ['off', 'components.svcCard.stChecking'],
 };
 
 export const serviceCardDomId = (itemId: string) => `svc-card-${itemId}`;
@@ -37,9 +38,11 @@ export const ServiceCard: React.FC<{
   actions: ServiceCardActions;
   highlight?: boolean;
 }> = ({ item, host, live, actions: a, highlight }) => {
+  const { t } = useI18n();
   const km = KIND_META[item.kind];
   const stKey = serviceStatus(live);
-  const [dotKind, stText] = ST_LABEL[stKey] || ST_LABEL.checking;
+  const [dotKind, stTextKey] = ST_LABEL[stKey] || ST_LABEL.checking;
+  const stText = t(stTextKey);
   const detail = live?.detail || item.note || km.label;
   // Every action except "remove" counts as using the service.
   const use =
@@ -63,20 +66,20 @@ export const ServiceCard: React.FC<{
           <h3 className="text-[14.5px] font-semibold tracking-tight truncate m-0" title={item.note || ''}>
             {item.title}
           </h3>
-          <div className="mt-0.5 text-[12px] text-[var(--mut)] truncate">{host?.name || '未知主机'}</div>
+          <div className="mt-0.5 text-[12px] text-[var(--mut)] truncate">{host?.name || t('components.svcCard.unknownHost')}</div>
         </div>
         <div className="flex items-center -mr-1.5">
           <button
             onClick={use(() => a.onEditItem(item))}
             className="btn btn-ghost btn-sm btn-icon"
-            title="编辑卡片（挂接网址、配置文件、快捷动作）"
+            title={t('components.svcCard.editCard')}
           >
             <Icon name="edit" className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={() => a.onRemoveItem(item.id)}
             className="btn btn-ghost btn-sm btn-icon hover:!text-[var(--error)]"
-            title="删除服务卡片（不影响服务器上的服务）"
+            title={t('components.svcCard.deleteCard')}
           >
             <Icon name="trash" className="w-3.5 h-3.5" />
           </button>
@@ -109,7 +112,7 @@ export const ServiceCard: React.FC<{
                 title={item.webUrl}
               >
                 <Icon name="globe" className="w-3 h-3" />
-                <span>打开网页</span>
+                <span>{t('components.svcCard.openWeb')}</span>
               </button>
             )}
             {item.configPath && (
@@ -120,7 +123,7 @@ export const ServiceCard: React.FC<{
                 title={item.configPath}
               >
                 <Icon name="blocks" className="w-3 h-3" />
-                <span>改配置</span>
+                <span>{t('components.svcCard.editConfigShort')}</span>
               </button>
             )}
             {(item.quickActions || []).map((qa) => (
@@ -144,44 +147,44 @@ export const ServiceCard: React.FC<{
           <>
             <button onClick={act('pull')} className="btn btn-primary btn-sm">
               <Icon name="download" className="w-3.5 h-3.5" />
-              <span>拉取</span>
+              <span>{t('components.svcCard.pull')}</span>
             </button>
             <button onClick={use(() => host && a.onSelectHost(host.id, 'git'))} className="btn btn-ghost btn-sm">
-              仓库
+              {t('components.svcCard.repo')}
             </button>
           </>
         ) : item.kind === 'nginx' || item.kind === 'caddy' ? (
           <>
             <button onClick={act('edit')} className="btn btn-primary btn-sm">
               <Icon name="blocks" className="w-3.5 h-3.5" />
-              <span>编辑配置</span>
+              <span>{t('components.svcCard.editConfig')}</span>
             </button>
             <button onClick={act('reload')} className="btn btn-ghost btn-sm">
               <Icon name="refresh" className="w-3.5 h-3.5" />
-              <span>重载</span>
+              <span>{t('components.svcCard.reload')}</span>
             </button>
           </>
         ) : stKey === 'running' ? (
           <>
             <button onClick={act('restart')} className="btn btn-secondary btn-sm">
               <Icon name="refresh" className="w-3.5 h-3.5" />
-              <span>重启</span>
+              <span>{t('common.restart')}</span>
             </button>
             <button onClick={act('stop')} className="btn btn-ghost btn-sm">
-              停止
+              {t('common.stop')}
             </button>
             <button onClick={act('log')} className="btn btn-ghost btn-sm">
-              日志
+              {t('components.svcCard.log')}
             </button>
           </>
         ) : (
           <>
             <button onClick={act('start')} className="btn btn-primary btn-sm">
               <Icon name="play" className="w-3.5 h-3.5" />
-              <span>启动</span>
+              <span>{t('common.start')}</span>
             </button>
             <button onClick={act('log')} className="btn btn-ghost btn-sm">
-              日志
+              {t('components.svcCard.log')}
             </button>
           </>
         )}
@@ -192,14 +195,14 @@ export const ServiceCard: React.FC<{
               <button
                 onClick={use(() => a.onJumpDir(host.id, item.workdir || '/'))}
                 className="btn btn-ghost btn-sm btn-icon"
-                title="打开目录"
+                title={t('components.svcCard.openDir')}
               >
                 <Icon name="folder" className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={use(() => a.onOpenTerminal(host.id, item.workdir || '/'))}
                 className="btn btn-ghost btn-sm btn-icon"
-                title="在此目录打开终端"
+                title={t('components.svcCard.openTerminalHere')}
               >
                 <Icon name="terminal" className="w-3.5 h-3.5" />
               </button>

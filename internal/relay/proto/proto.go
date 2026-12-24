@@ -5,9 +5,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"strings"
+
+	"sshpanel/internal/apperr"
 )
 
 const (
@@ -49,7 +49,7 @@ func EncodeJoinBundle(b JoinBundle) (string, error) {
 	b.Endpoint = strings.TrimSpace(b.Endpoint)
 	b.JoinToken = strings.TrimSpace(b.JoinToken)
 	if b.Endpoint == "" || b.JoinToken == "" {
-		return "", errors.New("join bundle 缺少 endpoint 或 token")
+		return "", apperr.New("relay.join_bundle_incomplete", "join bundle is missing the endpoint or token")
 	}
 	raw, err := json.Marshal(b)
 	if err != nil {
@@ -61,20 +61,20 @@ func EncodeJoinBundle(b JoinBundle) (string, error) {
 func DecodeJoinBundle(s string) (JoinBundle, error) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, JoinBundlePrefix) {
-		return JoinBundle{}, errors.New("无效的配对串格式（应以 spr1. 开头）")
+		return JoinBundle{}, apperr.New("relay.join_bundle_bad_prefix", "invalid pairing string (must start with spr1.)")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, JoinBundlePrefix))
 	if err != nil {
-		return JoinBundle{}, fmt.Errorf("配对串解码失败: %w", err)
+		return JoinBundle{}, apperr.Wrap(err, "relay.join_bundle_decode_failed", "failed to decode pairing string")
 	}
 	var b JoinBundle
 	if err := json.Unmarshal(raw, &b); err != nil {
-		return JoinBundle{}, fmt.Errorf("配对串解析失败: %w", err)
+		return JoinBundle{}, apperr.Wrap(err, "relay.join_bundle_parse_failed", "failed to parse pairing string")
 	}
 	b.Endpoint = strings.TrimSpace(b.Endpoint)
 	b.JoinToken = strings.TrimSpace(b.JoinToken)
 	if b.Endpoint == "" || b.JoinToken == "" {
-		return JoinBundle{}, errors.New("配对串缺少 Relay 地址或配对令牌")
+		return JoinBundle{}, apperr.New("relay.join_bundle_missing_fields", "pairing string is missing the Relay address or pairing token")
 	}
 	return b, nil
 }
@@ -92,7 +92,7 @@ func EncodeMasterBundle(b MasterBundle) (string, error) {
 	b.Endpoint = strings.TrimSpace(b.Endpoint)
 	b.MasterToken = strings.TrimSpace(b.MasterToken)
 	if b.Endpoint == "" || b.MasterToken == "" {
-		return "", errors.New("主控连接串缺少 Relay 地址或 Master Token")
+		return "", apperr.New("relay.master_bundle_missing_fields", "master connection string is missing the Relay address or Master Token")
 	}
 	raw, err := json.Marshal(b)
 	if err != nil {
@@ -104,20 +104,20 @@ func EncodeMasterBundle(b MasterBundle) (string, error) {
 func DecodeMasterBundle(s string) (MasterBundle, error) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, MasterBundlePrefix) {
-		return MasterBundle{}, errors.New("无效的主控连接串格式（应以 spm1. 开头）")
+		return MasterBundle{}, apperr.New("relay.master_bundle_bad_prefix", "invalid master connection string (must start with spm1.)")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, MasterBundlePrefix))
 	if err != nil {
-		return MasterBundle{}, fmt.Errorf("主控连接串解码失败: %w", err)
+		return MasterBundle{}, apperr.Wrap(err, "relay.master_bundle_decode_failed", "failed to decode master connection string")
 	}
 	var b MasterBundle
 	if err := json.Unmarshal(raw, &b); err != nil {
-		return MasterBundle{}, fmt.Errorf("主控连接串解析失败: %w", err)
+		return MasterBundle{}, apperr.Wrap(err, "relay.master_bundle_parse_failed", "failed to parse master connection string")
 	}
 	b.Endpoint = strings.TrimSpace(b.Endpoint)
 	b.MasterToken = strings.TrimSpace(b.MasterToken)
 	if b.Endpoint == "" || b.MasterToken == "" {
-		return MasterBundle{}, errors.New("主控连接串缺少 Relay 地址或 Master Token")
+		return MasterBundle{}, apperr.New("relay.master_bundle_missing_fields", "master connection string is missing the Relay address or Master Token")
 	}
 	return b, nil
 }

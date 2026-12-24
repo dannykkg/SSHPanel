@@ -3,6 +3,8 @@ import { api } from '../api/backend';
 import type { LocalMonitorSnapshot, LocalProcessInfo } from '../types';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { Icon } from '../components/Icons';
+import { t, useI18n, type TKey } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 interface Props {
   onLiveSnapshot?: (snap: LocalMonitorSnapshot) => void;
@@ -45,13 +47,13 @@ function formatUptime(sec: number): string {
   const days = Math.floor(sec / 86400);
   const hours = Math.floor((sec % 86400) / 3600);
   const mins = Math.floor((sec % 3600) / 60);
-  if (days > 0) return `${days}天 ${hours}小时`;
-  if (hours > 0) return `${hours}小时 ${mins}分`;
-  return `${mins}分钟`;
+  if (days > 0) return t('localMon.uptime.dh', { d: days, h: hours });
+  if (hours > 0) return t('localMon.uptime.hm', { h: hours, m: mins });
+  return t('localMon.uptime.m', { m: mins });
 }
 
 function formatMinutes(min: number): string {
-  if (min < 0) return '计算中';
+  if (min < 0) return t('localMon.calculating');
   const h = Math.floor(min / 60);
   const m = min % 60;
   if (h > 0) return `${h}h ${m}m`;
@@ -61,24 +63,24 @@ function formatMinutes(min: number): string {
 function pressureMeta(level: string): { label: string; cls: string } {
   switch (level) {
     case 'critical':
-      return { label: '压力紧张', cls: 'pill-err' };
+      return { label: t('localMon.pressure.critical'), cls: 'pill-err' };
     case 'warn':
-      return { label: '压力偏高', cls: 'pill-warn' };
+      return { label: t('localMon.pressure.warn'), cls: 'pill-warn' };
     default:
-      return { label: '压力正常', cls: 'pill-ok' };
+      return { label: t('localMon.pressure.normal'), cls: 'pill-ok' };
   }
 }
 
 function thermalMeta(state: string): { label: string; cls: string } {
   switch (state) {
     case 'critical':
-      return { label: '过热降频', cls: 'pill-err' };
+      return { label: t('localMon.thermal.critical'), cls: 'pill-err' };
     case 'serious':
-      return { label: '温度偏高', cls: 'pill-warn' };
+      return { label: t('localMon.thermal.serious'), cls: 'pill-warn' };
     case 'fair':
-      return { label: '轻微温热', cls: 'pill-warn' };
+      return { label: t('localMon.thermal.fair'), cls: 'pill-warn' };
     default:
-      return { label: '散热正常', cls: 'pill-ok' };
+      return { label: t('localMon.thermal.nominal'), cls: 'pill-ok' };
   }
 }
 
@@ -88,12 +90,12 @@ function tempColor(c: number): string {
   return 'var(--ok)';
 }
 
-const CAT_META: Record<string, { label: string; color: string }> = {
-  db: { label: '数据库', color: '#38bdf8' },
-  container: { label: '容器', color: '#0ea5e9' },
-  runtime: { label: '运行时', color: '#a855f7' },
-  web: { label: 'Web', color: '#10b981' },
-  app: { label: '应用', color: '#94a3b8' },
+const CAT_META: Record<string, { labelKey: TKey; color: string }> = {
+  db: { labelKey: 'localMon.cat.db', color: '#38bdf8' },
+  container: { labelKey: 'localMon.cat.container', color: '#0ea5e9' },
+  runtime: { labelKey: 'localMon.cat.runtime', color: '#a855f7' },
+  web: { labelKey: 'localMon.cat.web', color: '#10b981' },
+  app: { labelKey: 'localMon.cat.app', color: '#94a3b8' },
 };
 
 const DualAreaChart: React.FC<{
@@ -188,6 +190,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
   onRequestConfirm,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [snap, setSnap] = useState<LocalMonitorSnapshot | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [intervalMs, setIntervalMs] = useState<number>(2000);
@@ -227,7 +230,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
       ]);
       onLiveRef.current?.(res);
     } catch (err: any) {
-      setErrMsg(err?.message || String(err));
+      setErrMsg(errorText(err));
     } finally {
       inFlightRef.current = false;
       if (isInitial) setLoading(false);
@@ -271,23 +274,23 @@ export const LocalMonitorTab: React.FC<Props> = ({
 
   const handleKillProcess = (proc: LocalProcessInfo, force: boolean) => {
     onRequestConfirm({
-      title: force ? `强制结束进程 ${proc.name}` : `优雅终止进程 ${proc.name}`,
+      title: force ? t('localMon.kill.forceTitle', { name: proc.name }) : t('localMon.kill.termTitle', { name: proc.name }),
       description: force
-        ? `即将向 PID ${proc.pid} 发送 SIGKILL（立即强制退出，未保存数据可能丢失）。`
-        : `即将向 PID ${proc.pid} 发送 SIGTERM 请求正常退出。`,
+        ? t('localMon.kill.forceDesc', { pid: proc.pid })
+        : t('localMon.kill.termDesc', { pid: proc.pid }),
       risk: force ? 'danger' : 'warning',
-      hostLabel: '本机',
+      hostLabel: t('localMon.thisMachine'),
       targetLabel: `${proc.name} (PID ${proc.pid})`,
       commandPreview: proc.command,
-      confirmLabel: force ? '强制结束 (SIGKILL)' : '终止进程 (SIGTERM)',
+      confirmLabel: force ? t('localMon.kill.forceConfirm') : t('localMon.kill.termConfirm'),
       onConfirm: async () => {
         setKillingPid(proc.pid);
         try {
           await api.killLocalProcess(proc.pid, force);
-          onToast(`已向 ${proc.name} (PID ${proc.pid}) 发送 ${force ? 'SIGKILL' : 'SIGTERM'}`);
+          onToast(t('localMon.kill.sent', { name: proc.name, pid: proc.pid, signal: force ? 'SIGKILL' : 'SIGTERM' }));
           window.setTimeout(() => fetchSample(false), 350);
         } catch (err: any) {
-          onToast(`结束进程失败：${err?.message || err}`);
+          onToast(t('localMon.kill.failed', { err: errorText(err) }));
         } finally {
           setKillingPid(0);
         }
@@ -298,7 +301,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
   if (loading && !snap) {
     return (
       <div className="panel p-10 text-center text-[13px] text-[var(--mut)]">
-        正在采集本机实时性能指标...
+        {t('localMon.collecting')}
       </div>
     );
   }
@@ -308,10 +311,10 @@ export const LocalMonitorTab: React.FC<Props> = ({
       <div className="panel p-6 space-y-3">
         <div className="px-4 py-3 rounded-xl bn-err text-[13px] flex items-center gap-2">
           <Icon name="alert" className="w-4 h-4" />
-          <span>读取本机监控数据失败：{errMsg}</span>
+          <span>{t('localMon.loadFailed', { err: errMsg })}</span>
         </div>
         <button className="btn btn-secondary btn-sm" onClick={() => fetchSample(true)}>
-          重试
+          {t('common.retry')}
         </button>
       </div>
     );
@@ -355,18 +358,18 @@ export const LocalMonitorTab: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
           <span className="inline-flex items-center gap-1.5 font-medium text-[var(--txt)]">
             <Icon name="cpu" className="w-3.5 h-3.5 text-[var(--acc)]" />
-            {system.chipModel || system.osName || '本机'}
+            {system.chipModel || system.osName || t('localMon.thisMachine')}
           </span>
           <span className="text-[var(--mut)]">
             {system.perfCores > 0 && system.effCores > 0
-              ? `${system.perfCores}P + ${system.effCores}E (${system.logicalCores}核)`
-              : `${system.logicalCores} 逻辑核心`}
+              ? t('localMon.cores.pe', { p: system.perfCores, e: system.effCores, n: system.logicalCores })
+              : t('localMon.cores.logical', { n: system.logicalCores })}
           </span>
           {(!isWinLocal || system.load1 > 0 || system.load5 > 0 || system.load15 > 0) && (
             <>
               <span className="opacity-30">·</span>
               <span className="text-[var(--mut)]">
-                负载 <span className="mono text-[var(--txt)]">{system.load1.toFixed(1)}</span> /{' '}
+                {t('localMon.load')} <span className="mono text-[var(--txt)]">{system.load1.toFixed(1)}</span> /{' '}
                 <span className="mono">{system.load5.toFixed(1)}</span> /{' '}
                 <span className="mono">{system.load15.toFixed(1)}</span>
               </span>
@@ -374,13 +377,13 @@ export const LocalMonitorTab: React.FC<Props> = ({
           )}
           <span className="opacity-30">·</span>
           <span className="text-[var(--mut)]">
-            已运行 <span className="text-[var(--txt)]">{formatUptime(system.uptimeSeconds)}</span>
+            {t('localMon.upLabel')} <span className="text-[var(--txt)]">{formatUptime(system.uptimeSeconds)}</span>
           </span>
           {system.processCount > 0 && (
             <>
               <span className="opacity-30">·</span>
               <span className="text-[var(--mut)]">
-                <span className="mono text-[var(--txt)]">{system.processCount}</span> 进程
+                <span className="mono text-[var(--txt)]">{system.processCount}</span> {t('localMon.processes')}
               </span>
             </>
           )}
@@ -405,15 +408,15 @@ export const LocalMonitorTab: React.FC<Props> = ({
           <button
             onClick={() => setPaused((p) => !p)}
             className={`btn btn-sm ${paused ? 'btn-primary' : 'btn-secondary'}`}
-            title={paused ? '继续实时采样' : '暂停采样'}
+            title={paused ? t('localMon.resumeTip') : t('localMon.pauseTip')}
           >
             <Icon name={paused ? 'play' : 'pause'} className="w-3.5 h-3.5" />
-            <span>{paused ? '继续' : '暂停'}</span>
+            <span>{paused ? t('localMon.resume') : t('localMon.pause')}</span>
           </button>
           <button
             onClick={() => fetchSample(false)}
             className="btn btn-secondary btn-sm btn-icon"
-            title="立即刷新"
+            title={t('localMon.refreshNow')}
           >
             <Icon name="refresh" className="w-3.5 h-3.5" />
           </button>
@@ -428,7 +431,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
             <div>
               <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                 <Icon name="cpu" className="w-3.5 h-3.5 text-[var(--acc)]" />
-                <span>CPU 实时占用</span>
+                <span>{t('localMon.cpu.title')}</span>
               </div>
               <div className="mt-1 flex items-baseline gap-2.5">
                 <span className="text-[24px] font-semibold tracking-tight num">
@@ -437,18 +440,18 @@ export const LocalMonitorTab: React.FC<Props> = ({
                 <div className="flex items-center gap-2 text-[12px] text-[var(--mut)] num">
                   <span>
                     <i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: '#7c6cff' }} />
-                    用户 {cpu.userPct.toFixed(1)}%
+                    {t('localMon.cpu.user', { pct: cpu.userPct.toFixed(1) })}
                   </span>
                   <span>
                     <i className="inline-block w-2 h-2 rounded-full mr-1" style={{ background: '#f59e0b' }} />
-                    系统 {cpu.systemPct.toFixed(1)}%
+                    {t('localMon.cpu.system', { pct: cpu.systemPct.toFixed(1) })}
                   </span>
-                  <span className="hidden sm:inline">空闲 {cpu.idlePct.toFixed(1)}%</span>
+                  <span className="hidden sm:inline">{t('localMon.cpu.idle', { pct: cpu.idlePct.toFixed(1) })}</span>
                 </div>
               </div>
             </div>
             <span className="pill text-[11.5px] mono">
-              {paused ? '已暂停' : `实时 ${intervalMs / 1000}s`}
+              {paused ? t('localMon.paused') : t('localMon.live', { sec: intervalMs / 1000 })}
             </span>
           </div>
 
@@ -467,16 +470,16 @@ export const LocalMonitorTab: React.FC<Props> = ({
           {cores.length > 0 && (
             <div className="space-y-2 pt-1 border-t hair">
               <div className="flex items-center justify-between text-[11.5px] text-[var(--mut)]">
-                <span>分核心负载</span>
+                <span>{t('localMon.cores.title')}</span>
                 {system.perfCores > 0 && system.effCores > 0 && (
                   <span className="flex items-center gap-2.5">
                     <span>
                       <i className="inline-block w-2 h-2 rounded-xs mr-1" style={{ background: '#38bdf8' }} />
-                      E 能效核
+                      {t('localMon.cores.e')}
                     </span>
                     <span>
                       <i className="inline-block w-2 h-2 rounded-xs mr-1" style={{ background: '#7c6cff' }} />
-                      P 性能核
+                      {t('localMon.cores.p')}
                     </span>
                   </span>
                 )}
@@ -498,7 +501,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
                     <div
                       key={core.index}
                       className="rounded-lg bg-[var(--s1)] border hair px-2 py-1.5 flex flex-col gap-1"
-                      title={`Core ${core.index} (${core.kind}) · 总计 ${core.total}% · 用户 ${core.user}% · 系统 ${core.system}%`}
+                      title={t('localMon.cores.tip', { i: core.index, kind: core.kind, total: core.total, user: core.user, system: core.system })}
                     >
                       <div className="flex items-center justify-between text-[10.5px] mono">
                         <span className="text-[var(--mut)]">
@@ -531,7 +534,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
               <div>
                 <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                   <Icon name="layers" className="w-3.5 h-3.5 text-[#38bdf8]" />
-                  <span>内存构成与压力</span>
+                  <span>{t('localMon.mem.title')}</span>
                 </div>
                 <div className="mt-1 flex items-baseline gap-2.5">
                   <span className="text-[24px] font-semibold tracking-tight num">
@@ -561,32 +564,32 @@ export const LocalMonitorTab: React.FC<Props> = ({
               <div className="h-3.5 w-full rounded-full bg-[var(--s2)] overflow-hidden flex border hair">
                 <div
                   style={{ width: `${appPct}%`, background: '#7c6cff' }}
-                  title={`App 内存: ${formatBytes(memory.appBytes)}`}
+                  title={t('localMon.mem.appTip', { v: formatBytes(memory.appBytes) })}
                   className="h-full transition-all duration-300"
                 />
                 <div
                   style={{ width: `${wiredPct}%`, background: '#f59e0b' }}
-                  title={`联动内存 (Wired): ${formatBytes(memory.wiredBytes)}`}
+                  title={t('localMon.mem.wiredTip', { v: formatBytes(memory.wiredBytes) })}
                   className="h-full transition-all duration-300"
                 />
                 <div
                   style={{ width: `${compPct}%`, background: '#ec4899' }}
-                  title={`已压缩: ${formatBytes(memory.compressedBytes)}`}
+                  title={t('localMon.mem.compTip', { v: formatBytes(memory.compressedBytes) })}
                   className="h-full transition-all duration-300"
                 />
                 <div
                   style={{ width: `${cachedPct}%`, background: '#38bdf8', opacity: 0.65 }}
-                  title={`文件缓存 (可回收): ${formatBytes(memory.cachedBytes)}`}
+                  title={t('localMon.mem.cacheTip', { v: formatBytes(memory.cachedBytes) })}
                   className="h-full transition-all duration-300"
                 />
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[
-                  ['App 内存', formatBytes(memory.appBytes), '#7c6cff'],
-                  [isWinLocal ? '内核非分页' : '联动 Wired', formatBytes(memory.wiredBytes), '#f59e0b'],
-                  [isWinLocal ? '内核分页池' : '已压缩', formatBytes(memory.compressedBytes), '#ec4899'],
-                  ['文件缓存', formatBytes(memory.cachedBytes), '#38bdf8'],
+                  [t('localMon.mem.app'), formatBytes(memory.appBytes), '#7c6cff'],
+                  [isWinLocal ? t('localMon.mem.nonPaged') : t('localMon.mem.wired'), formatBytes(memory.wiredBytes), '#f59e0b'],
+                  [isWinLocal ? t('localMon.mem.paged') : t('localMon.mem.compressed'), formatBytes(memory.compressedBytes), '#ec4899'],
+                  [t('localMon.mem.cache'), formatBytes(memory.cachedBytes), '#38bdf8'],
                 ].map(([label, val, color]) => (
                   <div key={label} className="rounded-lg bg-[var(--s1)] border hair px-2.5 py-2">
                     <div className="text-[11px] text-[var(--mut)] flex items-center gap-1.5">
@@ -603,7 +606,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
           {/* Swap & Paging */}
           <div className="pt-3 border-t hair space-y-2">
             <div className="flex items-center justify-between text-[12px]">
-              <span className="text-[var(--mut)]">Swap 交换区</span>
+              <span className="text-[var(--mut)]">{t('localMon.mem.swap')}</span>
               <span className="mono num">
                 {formatBytes(memory.swapUsedBytes)} / {formatBytes(memory.swapTotalBytes)}
                 {memory.swapTotalBytes > 0 && (
@@ -621,7 +624,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
               />
             </div>
             <div className="flex items-center justify-between text-[11.5px] text-[var(--mut)] num">
-              <span>可用空闲：{formatBytes(memory.freeBytes)}</span>
+              <span>{t('localMon.mem.free', { v: formatBytes(memory.freeBytes) })}</span>
               <span>
                 Page-in <span className="mono text-[var(--txt)]">{memory.pageInsPerSec.toFixed(0)}/s</span>
                 <span className="mx-1.5 opacity-40">·</span>
@@ -640,7 +643,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
             <div>
               <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                 <Icon name="wifi" className="w-3.5 h-3.5 text-[#38bdf8]" />
-                <span>网络实时吞吐</span>
+                <span>{t('localMon.net.title')}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <span className="text-[18px] font-semibold mono num" style={{ color: '#38bdf8' }}>
@@ -652,8 +655,8 @@ export const LocalMonitorTab: React.FC<Props> = ({
               </div>
             </div>
             <div className="text-right text-[11.5px] text-[var(--mut)] mono num">
-              <div>累计 ↓ {formatBytes(network.totalRx)}</div>
-              <div>累计 ↑ {formatBytes(network.totalTx)}</div>
+              <div>{t('localMon.net.totalRx', { v: formatBytes(network.totalRx) })}</div>
+              <div>{t('localMon.net.totalTx', { v: formatBytes(network.totalTx) })}</div>
             </div>
           </div>
 
@@ -680,7 +683,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
                     />
                     <span className="mono font-medium">{iface.name}</span>
                     <span className="text-[10.5px] px-1.5 py-0.2 rounded bg-[var(--s2)] text-[var(--mut)]">
-                      {iface.kind === 'tun' ? 'TUN' : '物理'}
+                      {iface.kind === 'tun' ? 'TUN' : t('localMon.net.physical')}
                     </span>
                     {iface.ipv4 && (
                       <span className="mono text-[11.5px] text-[var(--mut)] truncate">
@@ -704,20 +707,20 @@ export const LocalMonitorTab: React.FC<Props> = ({
             <div>
               <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                 <Icon name="hardDrive" className="w-3.5 h-3.5 text-[#10b981]" />
-                <span>磁盘 I/O 与存储卷</span>
+                <span>{t('localMon.disk.title')}</span>
               </div>
               <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1">
                 <span className="text-[18px] font-semibold mono num" style={{ color: '#10b981' }}>
-                  读 {formatRate(disk.readBytesSec)}
+                  {t('localMon.disk.read', { v: formatRate(disk.readBytesSec) })}
                 </span>
                 <span className="text-[18px] font-semibold mono num" style={{ color: '#f59e0b' }}>
-                  写 {formatRate(disk.writeBytesSec)}
+                  {t('localMon.disk.write', { v: formatRate(disk.writeBytesSec) })}
                 </span>
               </div>
             </div>
             <div className="text-right text-[11.5px] text-[var(--mut)] mono num">
-              <div>读 IOPS {disk.readOpsSec.toFixed(0)}/s</div>
-              <div>写 IOPS {disk.writeOpsSec.toFixed(0)}/s</div>
+              <div>{t('localMon.disk.readIops', { v: disk.readOpsSec.toFixed(0) })}</div>
+              <div>{t('localMon.disk.writeIops', { v: disk.writeOpsSec.toFixed(0) })}</div>
             </div>
           </div>
 
@@ -743,7 +746,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
                       </span>
                     </div>
                     <span className="mono text-[11.5px] text-[var(--mut)] num shrink-0">
-                      {formatBytes(v.usedBytes)} / {formatBytes(v.totalBytes)} · 剩{' '}
+                      {formatBytes(v.usedBytes)} / {formatBytes(v.totalBytes)} · {t('localMon.disk.free')}{' '}
                       <span className="text-[var(--txt)]">{formatBytes(v.availBytes)}</span>
                     </span>
                   </div>
@@ -785,7 +788,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
                 <div>
                   <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                     <Icon name="zap" className="w-3.5 h-3.5 text-[#a855f7]" />
-                    <span>GPU 图形处理器</span>
+                    <span>{t('localMon.gpu.title')}</span>
                   </div>
                   <div className="mt-1 flex items-baseline gap-2">
                     <span className="text-[22px] font-semibold num">
@@ -804,11 +807,11 @@ export const LocalMonitorTab: React.FC<Props> = ({
                     Renderer {gpu.rendererUtilPct.toFixed(0)}% · Tiler {gpu.tilerUtilPct.toFixed(0)}%
                   </span>
                 ) : (
-                  <span>算力占用 {gpu.deviceUtilPct.toFixed(0)}%</span>
+                  <span>{t('localMon.gpu.util', { pct: gpu.deviceUtilPct.toFixed(0) })}</span>
                 )}
                 {gpu.inUseMemBytes > 0 && (
                   <span>
-                    显存 {formatBytes(gpu.inUseMemBytes)}
+                    {t('localMon.gpu.vram', { v: formatBytes(gpu.inUseMemBytes) })}
                     {gpu.allocMemBytes > 0 ? ` / ${formatBytes(gpu.allocMemBytes)}` : ''}
                   </span>
                 )}
@@ -821,7 +824,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
             <div className="flex items-start justify-between gap-2">
               <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                 <Icon name="thermometer" className="w-3.5 h-3.5 text-[#f59e0b]" />
-                <span>温度与热压力</span>
+                <span>{t('localMon.thermal.title')}</span>
               </div>
               <span className={`pill ${tMeta.cls}`}>{tMeta.label}</span>
             </div>
@@ -841,7 +844,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
               </div>
             ) : (
               <div className="text-[12.5px] text-[var(--mut)] py-2">
-                当前机型未暴露免权限温度传感器，仅显示系统热压力状态。
+                {t('localMon.thermal.noSensor')}
               </div>
             )}
           </section>
@@ -853,16 +856,16 @@ export const LocalMonitorTab: React.FC<Props> = ({
                 <div>
                   <div className="text-[12px] text-[var(--mut)] flex items-center gap-1.5">
                     <Icon name="battery" className="w-3.5 h-3.5 text-[#10b981]" />
-                    <span>电池与电源</span>
+                    <span>{t('localMon.battery.title')}</span>
                   </div>
                   <div className="mt-1 flex items-baseline gap-2">
                     <span className="text-[22px] font-semibold num">{battery.percent}%</span>
                     <span className="text-[12px] text-[var(--mut)]">
                       {battery.isCharging
-                        ? '充电中'
+                        ? t('localMon.battery.charging')
                         : battery.externalPower
-                          ? '已接电源'
-                          : `预计剩余 ${formatMinutes(battery.timeRemainMin)}`}
+                          ? t('localMon.battery.plugged')
+                          : t('localMon.battery.remaining', { time: formatMinutes(battery.timeRemainMin) })}
                     </span>
                   </div>
                 </div>
@@ -877,8 +880,8 @@ export const LocalMonitorTab: React.FC<Props> = ({
                 <i style={{ width: `${Math.min(100, battery.percent)}%` }} />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[var(--mut)] mono num">
-                <span>健康度 {battery.healthPct > 0 ? `${battery.healthPct}%` : '—'}</span>
-                <span>循环 {battery.cycleCount} 次</span>
+                <span>{t('localMon.battery.health', { v: battery.healthPct > 0 ? `${battery.healthPct}%` : '—' })}</span>
+                <span>{t('localMon.battery.cycles', { n: battery.cycleCount })}</span>
                 {battery.temperatureC > 0 && <span>{battery.temperatureC.toFixed(1)}°C</span>}
               </div>
             </section>
@@ -892,7 +895,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[13.5px] font-semibold flex items-center gap-1.5">
               <Icon name="activity" className="w-4 h-4 text-[var(--acc)]" />
-              <span>活跃进程 TOP</span>
+              <span>{t('localMon.proc.title')}</span>
             </span>
 
             <div className="inline-flex items-center rounded-[9px] bg-[var(--s2)] border hair p-0.5 text-[12px]">
@@ -904,7 +907,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
                     : 'text-[var(--mut)]'
                 }`}
               >
-                按 CPU
+                {t('localMon.proc.byCpu')}
               </button>
               <button
                 onClick={() => setProcSort('mem')}
@@ -914,18 +917,18 @@ export const LocalMonitorTab: React.FC<Props> = ({
                     : 'text-[var(--mut)]'
                 }`}
               >
-                按内存
+                {t('localMon.proc.byMem')}
               </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-1 text-[11.5px]">
               {[
-                ['all', '全部'],
-                ['db', '数据库'],
-                ['container', '容器'],
-                ['runtime', '运行时'],
-                ['web', 'Web'],
-                ['app', '应用'],
+                ['all', t('localMon.cat.all')],
+                ['db', t('localMon.cat.db')],
+                ['container', t('localMon.cat.container')],
+                ['runtime', t('localMon.cat.runtime')],
+                ['web', t('localMon.cat.web')],
+                ['app', t('localMon.cat.app')],
               ].map(([id, label]) => (
                 <button
                   key={id}
@@ -950,7 +953,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
             <input
               value={procQuery}
               onChange={(e) => setProcQuery(e.target.value)}
-              placeholder="搜索进程名 / PID / 命令"
+              placeholder={t('localMon.proc.search')}
               className="field pl-8 h-8 text-[12.5px]"
             />
           </div>
@@ -960,18 +963,18 @@ export const LocalMonitorTab: React.FC<Props> = ({
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 bg-[var(--s1)] border-b hair text-[11.5px] text-[var(--mut)] z-10">
               <tr>
-                <th className="py-2 px-4 font-medium">进程 / 命令</th>
+                <th className="py-2 px-4 font-medium">{t('localMon.th.proc')}</th>
                 <th className="py-2 px-3 font-medium w-[74px]">PID</th>
                 <th className="py-2 px-3 font-medium w-[124px]">CPU %</th>
-                <th className="py-2 px-3 font-medium w-[130px]">内存 (RSS)</th>
-                <th className="py-2 px-4 font-medium text-right w-[132px]">操作</th>
+                <th className="py-2 px-3 font-medium w-[130px]">{t('localMon.th.mem')}</th>
+                <th className="py-2 px-4 font-medium text-right w-[132px]">{t('localMon.th.actions')}</th>
               </tr>
             </thead>
             <tbody className="divide text-[12.5px]">
               {filteredProcs.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-[var(--mut)]">
-                    没有匹配的进程
+                    {t('localMon.proc.empty')}
                   </td>
                 </tr>
               ) : (
@@ -991,7 +994,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
                                 background: `color-mix(in srgb, ${cat.color} 14%, transparent)`,
                               }}
                             >
-                              {cat.label}
+                              {t(cat.labelKey)}
                             </span>
                           )}
                         </div>
@@ -1048,17 +1051,17 @@ export const LocalMonitorTab: React.FC<Props> = ({
                             disabled={killingPid === proc.pid}
                             onClick={() => handleKillProcess(proc, false)}
                             className="btn btn-secondary btn-sm h-6 px-2 text-[11.5px]"
-                            title="发送 SIGTERM 优雅退出"
+                            title={t('localMon.proc.termTip')}
                           >
-                            终止
+                            {t('localMon.proc.term')}
                           </button>
                           <button
                             disabled={killingPid === proc.pid}
                             onClick={() => handleKillProcess(proc, true)}
                             className="btn btn-danger btn-sm h-6 px-2 text-[11.5px]"
-                            title="发送 SIGKILL 强制结束"
+                            title={t('localMon.proc.killTip')}
                           >
-                            强杀
+                            {t('localMon.proc.kill')}
                           </button>
                         </div>
                       </td>

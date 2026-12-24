@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"sshpanel/internal/apperr"
 )
 
 const maxRedisStringPreviewBytes = 1024 * 1024 // 1 MB
@@ -154,7 +156,7 @@ func (m *Manager) RedisGetKey(ctx context.Context, connID string, dbIndex int, k
 		return RedisKeyValue{}, err
 	}
 	if tp == "none" {
-		return RedisKeyValue{}, fmt.Errorf("Key %q 不存在或已过期", key)
+		return RedisKeyValue{}, apperr.New("dbclient.redis_key_missing", `key "{key}" does not exist or has expired`, "key", key)
 	}
 	ttlDur, _ := c.TTL(ctx, key).Result()
 	ttlSec := int64(-1)
@@ -310,7 +312,7 @@ return redis.call("LREM", KEYS[1], 1, sentinel)`
 		}
 		return c.ZAdd(ctx, op.Key, redis.Z{Score: op.Score, Member: op.Value}).Err()
 	}
-	return fmt.Errorf("不支持的集合操作: %s/%s", op.Type, op.Action)
+	return apperr.New("dbclient.redis_op_unsupported", "unsupported collection operation: {type}/{action}", "type", op.Type, "action", op.Action)
 }
 
 func (m *Manager) RedisSetTTL(ctx context.Context, connID string, dbIndex int, key string, ttlSec int64) error {
@@ -356,7 +358,7 @@ func (m *Manager) RedisDeletePrefix(ctx context.Context, connID string, dbIndex 
 	prefix = strings.TrimSpace(prefix)
 	trimmedWildcard := strings.TrimRight(prefix, "*")
 	if trimmedWildcard == "" || trimmedWildcard == "?" {
-		return 0, errors.New("请指定具体的前缀，清空整库请使用 FLUSHDB")
+		return 0, apperr.New("dbclient.redis_prefix_required", "specify a concrete prefix; use FLUSHDB to clear the whole database")
 	}
 	c, _, err := m.getRedisClient(ctx, connID, dbIndex)
 	if err != nil {
@@ -391,7 +393,7 @@ func (m *Manager) RedisExecCommand(ctx context.Context, connID string, dbIndex i
 		return RedisCmdResult{}, err
 	}
 	if len(tokens) == 0 {
-		return RedisCmdResult{}, errors.New("命令为空")
+		return RedisCmdResult{}, apperr.New("dbclient.redis_cmd_empty", "command is empty")
 	}
 	c, _, err := m.getRedisClient(ctx, connID, dbIndex)
 	if err != nil {
@@ -464,7 +466,7 @@ func splitShellArgs(line string) ([]string, error) {
 		}
 	}
 	if quote != 0 {
-		return nil, errors.New("命令中存在未闭合的引号")
+		return nil, apperr.New("dbclient.redis_unclosed_quote", "the command has an unclosed quote")
 	}
 	if inToken {
 		args = append(args, cur.String())

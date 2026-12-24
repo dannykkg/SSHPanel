@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostMeta, WorkbenchItem } from '../types';
 import { Icon, KIND_META, Tile } from './Icons';
+import { useI18n } from '../i18n';
 
 export interface PaletteAction {
   group: string;
@@ -40,6 +41,7 @@ export const CommandPalette: React.FC<Props> = ({
   onSelectHost,
   onOpenWorkbenchItem,
 }) => {
+  const { t, lang } = useI18n();
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -55,23 +57,26 @@ export const CommandPalette: React.FC<Props> = ({
   const items = useMemo<PaletteAction[]>(() => {
     const q = query.trim().toLowerCase();
     const hostMap = new Map(hosts.map((h) => [h.id, h]));
+    const gAct = t('components.palette.groupActions');
+    const gTerm = t('components.palette.groupTerminal');
+    const gJump = t('components.palette.groupJump');
     const all: PaletteAction[] = [
-      { group: '操作', label: '添加服务到工作台', icon: 'plus', run: onAddService },
-      { group: '操作', label: '添加云主机', icon: 'server', run: onAddHost },
-      { group: '操作', label: '打开终端', hint: '⌃`', icon: 'terminal', run: () => onOpenTerminal() },
-      { group: '操作', label: 'AI 鉴权设置', icon: 'bot', run: onOpenAgent },
-      { group: '操作', label: '设置（外观、自动锁定）', hint: '⌘,', icon: 'cog', run: onOpenSettings },
-      { group: '操作', label: '锁定 Vault', icon: 'lock', run: onLockVault },
+      { group: gAct, label: t('components.palette.addService'), icon: 'plus', run: onAddService },
+      { group: gAct, label: t('components.palette.addHost'), icon: 'server', run: onAddHost },
+      { group: gAct, label: t('components.palette.openTerminal'), hint: '⌃`', icon: 'terminal', run: () => onOpenTerminal() },
+      { group: gAct, label: t('components.palette.aiAuth'), icon: 'bot', run: onOpenAgent },
+      { group: gAct, label: t('components.palette.settings'), hint: '⌘,', icon: 'cog', run: onOpenSettings },
+      { group: gAct, label: t('components.palette.lockVault'), icon: 'lock', run: onLockVault },
       ...hosts.map((h) => ({
-        group: '主机',
+        group: t('components.palette.groupHosts'),
         label: h.name,
-        hint: h.isLocal ? '本机直连' : h.host,
+        hint: h.isLocal ? t('components.palette.localDirect') : h.host,
         icon: h.isLocal ? 'laptop' : 'server',
         hue: h.hue,
         run: () => onSelectHost(h.id, h.isLocal ? 'database' : 'files'),
       })),
       ...workbench.map((w) => ({
-        group: '工作台',
+        group: t('components.palette.groupWorkspace'),
         label: w.title,
         hint: hostMap.get(w.hostId)?.name || '',
         icon: KIND_META[w.kind].icon,
@@ -79,42 +84,42 @@ export const CommandPalette: React.FC<Props> = ({
         run: () => onOpenWorkbenchItem(w),
       })),
       ...hosts.map((h) => ({
-        group: '终端',
-        label: `在 ${h.name} 打开终端`,
+        group: gTerm,
+        label: t('components.palette.openTerminalOn', { name: h.name }),
         hint: h.alias,
         icon: 'terminal',
         run: () => onOpenTerminal(h.id),
       })),
       ...hosts.flatMap((h) => [
         {
-          group: '快速跳转',
-          label: `${h.name} · 数据库`,
+          group: gJump,
+          label: t('components.palette.jumpDb', { name: h.name }),
           hint: 'MySQL / Redis / PG / Mongo',
           icon: 'db',
           hue: '#0ea5e9',
           run: () => onSelectHost(h.id, 'database'),
         },
         {
-          group: '快速跳转',
-          label: `${h.name} · 容器与 Compose`,
+          group: gJump,
+          label: t('components.palette.jumpContainers', { name: h.name }),
           hint: 'Docker / Compose',
           icon: 'box',
           hue: '#38bdf8',
           run: () => onSelectHost(h.id, 'containers'),
         },
         {
-          group: '快速跳转',
-          label: `${h.name} · 系统工具`,
-          hint: 'Crontab / 防火墙 / Supervisor / Caddy',
+          group: gJump,
+          label: t('components.palette.jumpSysTools', { name: h.name }),
+          hint: t('components.palette.sysToolsHint'),
           icon: 'shield',
           hue: '#f59e0b',
           run: () => onSelectHost(h.id, 'systools'),
         },
       ]),
     ];
-    if (!q) return all.filter((i) => i.group !== '终端' && i.group !== '快速跳转');
+    if (!q) return all.filter((i) => i.group !== gTerm && i.group !== gJump);
     return all.filter((i) => (i.label + ' ' + (i.hint || '')).toLowerCase().includes(q));
-  }, [query, hosts, workbench]);
+  }, [query, hosts, workbench, lang]);
 
   if (!open) return null;
 
@@ -163,7 +168,7 @@ export const CommandPalette: React.FC<Props> = ({
             }}
             onKeyDown={onKeyDown}
             className="flex-1 bg-transparent outline-none text-[15px] text-[var(--foreground)] placeholder:text-[var(--placeholder)]"
-            placeholder="搜索主机、服务，或输入操作…"
+            placeholder={t('components.palette.placeholder')}
           />
           <span className="kbd">esc</span>
         </div>
@@ -171,7 +176,7 @@ export const CommandPalette: React.FC<Props> = ({
         <div className="max-h-[52vh] overflow-y-auto scroll p-2">
           {items.length === 0 ? (
             <div className="py-10 text-center text-[13px] text-[var(--mut)]">
-              没有找到「{query}」
+              {t('components.palette.noMatch', { query })}
             </div>
           ) : (
             items.map((it, i) => {
@@ -205,13 +210,13 @@ export const CommandPalette: React.FC<Props> = ({
 
         <div className="h-10 px-4 flex items-center gap-4 border-t hair text-[12px] text-[var(--mut)]">
           <span className="flex items-center gap-1.5">
-            <span className="kbd">↑↓</span>选择
+            <span className="kbd">↑↓</span>{t('components.palette.select')}
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="kbd">↵</span>打开
+            <span className="kbd">↵</span>{t('components.palette.open')}
           </span>
           <span className="ml-auto flex items-center gap-1.5">
-            <span className="kbd">⌘K</span>随时唤起
+            <span className="kbd">⌘K</span>{t('components.palette.summon')}
           </span>
         </div>
       </div>

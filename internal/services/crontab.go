@@ -2,14 +2,16 @@ package services
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/robfig/cron/v3"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 )
 
@@ -88,14 +90,14 @@ func normalizeCronSunday7(expr string) string {
 func ComputeCronNextRuns(expr string, count int) ([]string, error) {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
-		return nil, errors.New("调度表达式不能为空")
+		return nil, apperr.New("services.cron_schedule_required", "schedule expression is required")
 	}
 	if strings.EqualFold(expr, "@reboot") {
-		return []string{"系统重启时执行 (@reboot)"}, nil
+		return []string{i18n.T("services.cron.on_reboot")}, nil
 	}
 	sched, err := cronParser.Parse(normalizeCronSunday7(expr))
 	if err != nil {
-		return nil, fmt.Errorf("Cron 表达式无效: %w", err)
+		return nil, apperr.Wrap(err, "services.cron_invalid_expr", "invalid cron expression")
 	}
 	if count <= 0 || count > 10 {
 		count = 5
@@ -247,10 +249,10 @@ func CompileCrontab(doc CronTabDoc) (string, error) {
 		sched := strings.TrimSpace(job.Schedule)
 		cmd := strings.TrimSpace(job.Command)
 		if sched == "" || cmd == "" {
-			return "", errors.New("存在空的调度表达式或执行命令")
+			return "", apperr.New("services.cron_empty_job", "a job has an empty schedule or command")
 		}
 		if _, err := ComputeCronNextRuns(sched, 1); err != nil {
-			return "", fmt.Errorf("任务 %q 的调度表达式无效: %w", cmd, err)
+			return "", apperr.Wrap(err, "services.cron_job_invalid_schedule", "invalid schedule for job {cmd}", "cmd", strconv.Quote(cmd))
 		}
 		if c := strings.TrimSpace(job.Comment); c != "" {
 			b.WriteString("# " + c + "\n")
@@ -283,7 +285,7 @@ func ListCrontab(ctx context.Context, pool *sshpool.Pool, hostID, scope string) 
 		if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
 			return CronTabDoc{}, err
 		}
-		return CronTabDoc{}, fmt.Errorf("读取 Crontab 失败: %s", firstNonEmpty(strings.TrimSpace(out), err.Error()))
+		return CronTabDoc{}, apperr.New("services.cron_read_failed", "failed to read crontab: {detail}", "detail", firstNonEmpty(strings.TrimSpace(out), err.Error()))
 	}
 	return ParseCrontab(out, scope), nil
 }
@@ -313,7 +315,7 @@ func SaveCrontab(ctx context.Context, pool *sshpool.Pool, hostID string, doc Cro
 			if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
 				return err
 			}
-			return fmt.Errorf("清空 Crontab 失败: %s", firstNonEmpty(strings.TrimSpace(out), err.Error()))
+			return apperr.New("services.cron_clear_failed", "failed to clear crontab: {detail}", "detail", firstNonEmpty(strings.TrimSpace(out), err.Error()))
 		}
 		return nil
 	}
@@ -333,7 +335,7 @@ func SaveCrontab(ctx context.Context, pool *sshpool.Pool, hostID string, doc Cro
 		if strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
 			return err
 		}
-		return fmt.Errorf("保存 Crontab 失败: %s", firstNonEmpty(strings.TrimSpace(out), err.Error()))
+		return apperr.New("services.cron_save_failed", "failed to save crontab: {detail}", "detail", firstNonEmpty(strings.TrimSpace(out), err.Error()))
 	}
 	return nil
 }
@@ -341,7 +343,7 @@ func SaveCrontab(ctx context.Context, pool *sshpool.Pool, hostID string, doc Cro
 func RunCronJobNow(ctx context.Context, pool *sshpool.Pool, hostID, scope string, envLines []string, command string) (string, error) {
 	cmd := strings.TrimSpace(command)
 	if cmd == "" {
-		return "", errors.New("命令不能为空")
+		return "", apperr.New("services.command_required", "command is required")
 	}
 	var prefix strings.Builder
 	for _, e := range envLines {
@@ -350,7 +352,7 @@ func RunCronJobNow(ctx context.Context, pool *sshpool.Pool, hostID, scope string
 			k, v, _ := strings.Cut(e, "=")
 			k = strings.TrimSpace(k)
 			if !safeEnvKeyRe.MatchString(k) {
-				return "", fmt.Errorf("非法的环境变量名: %q", k)
+				return "", apperr.New("services.invalid_env_name", "invalid environment variable name: {name}", "name", strconv.Quote(k))
 			}
 			prefix.WriteString(fmt.Sprintf("export %s=%s; ", k, sshpool.ShellQuote(strings.Trim(strings.TrimSpace(v), `"'`))))
 		}

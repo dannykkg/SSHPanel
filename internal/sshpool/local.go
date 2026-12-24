@@ -3,8 +3,6 @@ package sshpool
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
@@ -18,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/store"
 )
 
@@ -116,12 +115,12 @@ func (p *Pool) execLocalWithGitAgent(ctx context.Context, workdir, cmdStr string
 		PrivateKey: rawKey,
 		Comment:    "sshpanel-git-temp",
 	}); err != nil {
-		return "", fmt.Errorf("加载临时 Git 私钥失败: %w", err)
+		return "", apperr.Wrap(err, "sshpool.git_key_load_failed", "failed to load temporary Git private key")
 	}
 
 	tmpDir, err := os.MkdirTemp("", "sp-git-agent-*")
 	if err != nil {
-		return "", fmt.Errorf("创建临时目录失败: %w", err)
+		return "", apperr.Wrap(err, "sshpool.temp_dir_failed", "failed to create temporary directory")
 	}
 	defer os.RemoveAll(tmpDir)
 	_ = os.Chmod(tmpDir, 0o700)
@@ -129,7 +128,7 @@ func (p *Pool) execLocalWithGitAgent(ctx context.Context, workdir, cmdStr string
 	sockPath := filepath.Join(tmpDir, "agent.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
-		return "", fmt.Errorf("启动临时 SSH Agent 失败: %w", err)
+		return "", apperr.Wrap(err, "sshpool.temp_agent_failed", "failed to start temporary SSH agent")
 	}
 	_ = os.Chmod(sockPath, 0o600)
 
@@ -359,7 +358,7 @@ func listLocalDir(dirPath string) ([]FileEntry, error) {
 	}
 	dirEntries, err := os.ReadDir(dirPath)
 	if err != nil {
-		return nil, fmt.Errorf("读取目录 %s 失败: %w", dirPath, err)
+		return nil, apperr.Wrap(err, "sshpool.read_dir_failed", "failed to read directory {path}", "path", dirPath)
 	}
 	entries := make([]FileEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
@@ -405,10 +404,10 @@ func readLocalTextFile(targetPath string) (string, error) {
 		return "", err
 	}
 	if info.IsDir() {
-		return "", errors.New("目标是目录，无法作为文本编辑")
+		return "", apperr.New("sshpool.edit_target_is_dir", "target is a directory and cannot be edited as text")
 	}
 	if info.Size() > MaxEditableFileBytes {
-		return "", fmt.Errorf("%w: 文件大小 %s 超过 2 MB 编辑上限，建议查看末尾日志", ErrFileTooLarge, humanBytes(info.Size()))
+		return "", apperr.Wrap(ErrFileTooLarge, "sshpool.local_file_too_large", "file size {size} exceeds the 2 MB edit limit; view the end of the log instead", "size", humanBytes(info.Size()))
 	}
 	f, err := os.Open(targetPath)
 	if err != nil {
@@ -425,7 +424,7 @@ func readLocalTextFile(targetPath string) (string, error) {
 		sampleLen = 512
 	}
 	if bytes.IndexByte(data[:sampleLen], 0) != -1 {
-		return "", fmt.Errorf("%w: 检测到二进制文件", ErrBinaryFile)
+		return "", apperr.Wrap(ErrBinaryFile, "sshpool.local_binary_file", "binary file detected")
 	}
 	return string(data), nil
 }
@@ -433,7 +432,7 @@ func readLocalTextFile(targetPath string) (string, error) {
 func writeLocalTextFile(targetPath, content string) error {
 	f, err := os.OpenFile(targetPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		return fmt.Errorf("写入文件 %s 失败: %w", targetPath, err)
+		return apperr.Wrap(err, "sshpool.write_file_failed", "failed to write file {path}", "path", targetPath)
 	}
 	defer f.Close()
 	if _, err := io.WriteString(f, content); err != nil {
@@ -449,7 +448,7 @@ func mkdirLocal(targetPath string) error {
 func deleteLocalPath(targetPath string) error {
 	cleaned := strings.TrimSpace(targetPath)
 	if cleaned == "" || IsProtectedRootPath(runtime.GOOS, cleaned) {
-		return errors.New("禁止删除根目录或磁盘根路径")
+		return apperr.New("sshpool.delete_root_forbidden", "deleting the root directory or a drive root is not allowed")
 	}
 	return os.RemoveAll(cleaned)
 }

@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon, Tile } from './Icons';
+import { useI18n } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 export interface ConfirmActionSpec {
   title: string;
@@ -16,6 +18,7 @@ export const ConfirmActionModal: React.FC<{
   spec: ConfirmActionSpec;
   onClose: () => void;
 }> = ({ spec, onClose }) => {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState('');
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -41,7 +44,7 @@ export const ConfirmActionModal: React.FC<{
       await spec.onConfirm();
       onClose();
     } catch (e: any) {
-      setErrMsg(String(e?.message || e || '操作执行失败'));
+      setErrMsg(errorText(e, t('modals.confirm.failed')));
     } finally {
       setBusy(false);
     }
@@ -76,13 +79,13 @@ export const ConfirmActionModal: React.FC<{
             <div className="rounded-[12px] border hair bg-[var(--s1)] px-3.5 py-2.5 space-y-1.5 text-[12.5px]">
               {spec.hostLabel && (
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-[var(--mut)] shrink-0">目标主机</span>
+                  <span className="text-[var(--mut)] shrink-0">{t('modals.confirm.host')}</span>
                   <span className="font-medium truncate">{spec.hostLabel}</span>
                 </div>
               )}
               {spec.targetLabel && (
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-[var(--mut)] shrink-0">作用对象</span>
+                  <span className="text-[var(--mut)] shrink-0">{t('modals.confirm.target')}</span>
                   <span className="mono truncate">{spec.targetLabel}</span>
                 </div>
               )}
@@ -92,7 +95,7 @@ export const ConfirmActionModal: React.FC<{
           {spec.commandPreview && (
             <div>
               <div className="text-[11.5px] font-medium text-[var(--mut)] mb-1.5">
-                将执行的命令
+                {t('modals.confirm.command')}
               </div>
               <pre className="code px-3.5 py-2.5 m-0 text-[12px] whitespace-pre-wrap break-all selectable">
                 {spec.commandPreview}
@@ -115,7 +118,7 @@ export const ConfirmActionModal: React.FC<{
             onClick={onClose}
             className="btn btn-secondary"
           >
-            取消
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -123,7 +126,7 @@ export const ConfirmActionModal: React.FC<{
             onClick={handleConfirm}
             className={`btn ${isDanger ? 'btn-danger-solid' : 'btn-primary'}`}
           >
-            {busy ? '执行中…' : spec.confirmLabel || '确认执行'}
+            {busy ? t('modals.confirm.running') : spec.confirmLabel || t('modals.confirm.run')}
           </button>
         </div>
       </div>

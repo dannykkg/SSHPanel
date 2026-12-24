@@ -10,6 +10,8 @@ import type {
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
 import { Icon } from '../Icons';
 import { JsonTreeView } from '../JsonTreeView';
+import { useI18n } from '../../i18n';
+import { errorText } from '../../i18n/errors';
 
 interface Props {
   conn: DBConnMeta;
@@ -18,6 +20,7 @@ interface Props {
 }
 
 export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast }) => {
+  const { t } = useI18n();
   const [overview, setOverview] = useState<MongoOverview | null>(null);
   const [selectedDB, setSelectedDB] = useState(conn.defaultDb || '');
   const [collections, setCollections] = useState<MongoCollectionSummary[]>([]);
@@ -49,7 +52,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         setSelectedDB(pref.name);
       }
     } catch (e: any) {
-      if (connEpochRef.current === epoch) onToast(`连接 MongoDB 失败：${e?.message || e}`);
+      if (connEpochRef.current === epoch) onToast(t('db.mongo.connectFailed', { err: errorText(e) }));
     }
   };
 
@@ -83,7 +86,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         }
       })
       .catch((e: any) => {
-        if (active) onToast(`获取集合失败：${e?.message || e}`);
+        if (active) onToast(t('db.mongo.loadCollsFailed', { err: errorText(e) }));
       });
     return () => {
       active = false;
@@ -105,7 +108,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setIndexes(ix);
     } catch (e: any) {
       if (connEpochRef.current === epoch && queryReqRef.current === reqId) {
-        onToast(`查询文档失败：${e?.message || e}`);
+        onToast(t('db.mongo.queryFailed', { err: errorText(e) }));
       }
     } finally {
       if (connEpochRef.current === epoch && queryReqRef.current === reqId) {
@@ -124,11 +127,11 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
     if (!editorModal || !selectedColl) return;
     try {
       await api.mongoSaveDoc(conn.id, selectedDB, selectedColl, editorModal.text, editorModal.isNew);
-      onToast(editorModal.isNew ? '已插入文档' : '已保存文档修改');
+      onToast(editorModal.isNew ? t('db.mongo.docInserted') : t('db.mongo.docSaved'));
       setEditorModal(null);
       queryDocs();
     } catch (e: any) {
-      onToast(`保存失败：${e?.message || e}`);
+      onToast(t('db.mongo.saveFailed', { err: errorText(e) }));
     }
   };
 
@@ -136,23 +139,23 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
     try {
       const parsed = JSON.parse(rawDoc);
       if (parsed._id === undefined) {
-        onToast('该文档没有 _id，无法删除');
+        onToast(t('db.mongo.noId'));
         return;
       }
       const idFilter = JSON.stringify({ _id: parsed._id });
       onRequestConfirm({
-        title: `删除文档 (${selectedColl})`,
-        description: `将删除 _id = ${JSON.stringify(parsed._id)} 的文档。`,
-        confirmLabel: '确认删除',
+        title: t('db.mongo.deleteTitle', { coll: selectedColl }),
+        description: t('db.mongo.deleteDesc', { id: JSON.stringify(parsed._id) }),
+        confirmLabel: t('db.mongo.confirmDelete'),
         risk: 'danger',
         onConfirm: async () => {
           await api.mongoDeleteDoc(conn.id, selectedDB, selectedColl, idFilter);
-          onToast('已删除文档');
+          onToast(t('db.mongo.docDeleted'));
           queryDocs();
         },
       });
     } catch {
-      onToast('无法解析文档 _id');
+      onToast(t('db.mongo.badId'));
     }
   };
 
@@ -160,9 +163,9 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
     setBackingUp(true);
     try {
       const saved = await api.mongoBackupDialog(conn.id, selectedDB);
-      if (saved) onToast(`MongoDB 备份已保存到 ${saved}`);
+      if (saved) onToast(t('db.mongo.backupSaved', { path: saved }));
     } catch (e: any) {
-      onToast(`备份失败：${e?.message || e}`);
+      onToast(t('db.mongo.backupFailed', { err: errorText(e) }));
     } finally {
       setBackingUp(false);
     }
@@ -193,14 +196,14 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
           <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
             <span className="pill mono">v{overview.version || '?'}</span>
             {overview.storageEngine && <span className="pill">{overview.storageEngine}</span>}
-            <span className="pill num">{overview.connections} 连接</span>
+            <span className="pill num">{t('db.mongo.connections', { n: overview.connections })}</span>
           </div>
         )}
 
         <div className="ml-auto flex items-center gap-2">
           <button type="button" className="btn btn-sm" disabled={backingUp} onClick={runBackup}>
             <Icon name="download" className="w-3.5 h-3.5" />
-            {backingUp ? '备份中…' : '导出备份'}
+            {backingUp ? t('db.mongo.backingUp') : t('db.mongo.backup')}
           </button>
           <button type="button" className="btn btn-sm btn-icon" onClick={() => loadOverview()}>
             <Icon name="refresh" className="w-3.5 h-3.5" />
@@ -211,7 +214,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-4">
         <div className="panel max-h-[580px] overflow-auto scroll divide-y hair">
           {collections.length === 0 ? (
-            <div className="p-6 text-center text-[12px] text-[var(--mut)]">暂无集合</div>
+            <div className="p-6 text-center text-[12px] text-[var(--mut)]">{t('db.mongo.noColls')}</div>
           ) : (
             collections.map((c) => (
               <button
@@ -234,21 +237,21 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
 
         <div className="panel flex flex-col max-h-[580px] overflow-hidden min-w-0">
           {!selectedColl ? (
-            <div className="p-12 text-center text-[13px] text-[var(--mut)]">从左侧选择一个集合查看文档</div>
+            <div className="p-12 text-center text-[13px] text-[var(--mut)]">{t('db.mongo.pickColl')}</div>
           ) : (
             <>
               <div className="px-4 py-2.5 border-b hair flex flex-wrap items-center gap-2 shrink-0">
                 <span className="mono text-[13.5px] font-semibold">{selectedColl}</span>
                 <div className="seg">
                   <button type="button" className={subMode === 'docs' ? 'on' : ''} onClick={() => setSubMode('docs')}>
-                    文档 ({result?.totalCount ?? 0})
+                    {t('db.mongo.docsCount', { count: result?.totalCount ?? 0 })}
                   </button>
                   <button
                     type="button"
                     className={subMode === 'indexes' ? 'on' : ''}
                     onClick={() => setSubMode('indexes')}
                   >
-                    索引 ({indexes.length})
+                    {t('db.mongo.indexesCount', { count: indexes.length })}
                   </button>
                 </div>
                 <button
@@ -257,7 +260,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                   onClick={() => setEditorModal({ isNew: true, text: '{\n  \n}' })}
                 >
                   <Icon name="plus" className="w-3.5 h-3.5" />
-                  插入文档
+                  {t('db.mongo.insertDoc')}
                 </button>
               </div>
 
@@ -276,7 +279,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                       style={{ height: 28, fontSize: 12 }}
                       value={filterJSON}
                       onChange={(e) => setFilterJSON(e.target.value)}
-                      placeholder='Filter JSON，如 {"status": "active"}'
+                      placeholder={t('db.mongo.filterPh')}
                     />
                     <input
                       className="field mono"
@@ -286,15 +289,15 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                       placeholder='Sort {"_id":-1}'
                     />
                     <button type="submit" className="btn btn-sm">
-                      查询
+                      {t('db.mongo.query')}
                     </button>
                   </form>
 
                   <div className="flex-1 overflow-auto scroll p-3 space-y-2.5">
                     {loading ? (
-                      <div className="p-8 text-center text-[12.5px] text-[var(--mut)]">查询中…</div>
+                      <div className="p-8 text-center text-[12.5px] text-[var(--mut)]">{t('db.mongo.querying')}</div>
                     ) : !result || result.documents.length === 0 ? (
-                      <div className="p-8 text-center text-[12.5px] text-[var(--mut)]">暂无匹配文档</div>
+                      <div className="p-8 text-center text-[12.5px] text-[var(--mut)]">{t('db.mongo.noDocs')}</div>
                     ) : (
                       result.documents.map((raw, idx) => {
                         let parsed: any = null;
@@ -315,7 +318,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   })
                                 }
                               >
-                                编辑
+                                {t('common.edit')}
                               </button>
                               <button
                                 type="button"
@@ -323,16 +326,16 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                 style={{ height: 24, fontSize: 11 }}
                                 onClick={() => deleteDocument(raw)}
                               >
-                                删除
+                                {t('common.delete')}
                               </button>
                             </div>
                             {parsed ? (
                               <JsonTreeView
                                 value={parsed}
                                 depth={0}
-                                onCopy={(t) => {
-                                  navigator.clipboard?.writeText(t);
-                                  onToast('已复制');
+                                onCopy={(text) => {
+                                  navigator.clipboard?.writeText(text);
+                                  onToast(t('common.copied'));
                                 }}
                               />
                             ) : (
@@ -346,7 +349,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
 
                   <div className="px-4 py-2 border-t hair flex items-center justify-between text-[12px] text-[var(--mut)] shrink-0">
                     <span className="num">
-                      共 {result?.totalCount ?? 0} 条 · 耗时 {result?.durationMs ?? 0} ms
+                      {t('db.mongo.pageStats', { total: result?.totalCount ?? 0, ms: result?.durationMs ?? 0 })}
                     </span>
                     <div className="flex items-center gap-1.5">
                       <button
@@ -355,7 +358,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                         disabled={page <= 1}
                         onClick={() => setPage((p) => Math.max(1, p - 1))}
                       >
-                        上一页
+                        {t('db.mongo.prevPage')}
                       </button>
                       <span className="num px-1">
                         {page} / {totalPages}
@@ -366,7 +369,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                         disabled={page >= totalPages}
                         onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                       >
-                        下一页
+                        {t('db.mongo.nextPage')}
                       </button>
                     </div>
                   </div>
@@ -398,7 +401,9 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
           <div className="sheet pop-in w-full max-w-[640px] p-5 space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold m-0">
-                {editorModal.isNew ? `插入文档 · ${selectedColl}` : `编辑文档 · ${selectedColl}`}
+                {editorModal.isNew
+                  ? t('db.mongo.insertTitle', { coll: selectedColl })
+                  : t('db.mongo.editTitle', { coll: selectedColl })}
               </h3>
               <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => setEditorModal(null)}>
                 <Icon name="x" className="w-4 h-4" />
@@ -412,10 +417,10 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
             />
             <div className="flex justify-end gap-2">
               <button type="button" className="btn btn-sm" onClick={() => setEditorModal(null)}>
-                取消
+                {t('common.cancel')}
               </button>
               <button type="button" className="btn btn-primary btn-sm" onClick={saveDocument}>
-                保存
+                {t('common.save')}
               </button>
             </div>
           </div>

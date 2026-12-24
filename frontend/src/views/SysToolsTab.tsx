@@ -15,6 +15,8 @@ import type {
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { isSudoRequiredError } from '../components/SudoPasswordModal';
 import { Icon, Tile } from '../components/Icons';
+import { useI18n, type TKey } from '../i18n';
+import { errorText } from '../i18n/errors';
 
 interface Props {
   host: HostMeta;
@@ -27,13 +29,13 @@ interface Props {
   onToast: (msg: string) => void;
 }
 
-const CRON_PRESETS = [
-  { label: '每分钟', expr: '* * * * *' },
-  { label: '每 5 分钟', expr: '*/5 * * * *' },
-  { label: '每小时', expr: '0 * * * *' },
-  { label: '每天 03:00', expr: '0 3 * * *' },
-  { label: '每周日 02:00', expr: '0 2 * * 0' },
-  { label: '重启时', expr: '@reboot' },
+const CRON_PRESETS: { labelKey: TKey; expr: string }[] = [
+  { labelKey: 'sysTools.cron.preset.everyMinute', expr: '* * * * *' },
+  { labelKey: 'sysTools.cron.preset.every5Min', expr: '*/5 * * * *' },
+  { labelKey: 'sysTools.cron.preset.hourly', expr: '0 * * * *' },
+  { labelKey: 'sysTools.cron.preset.daily3', expr: '0 3 * * *' },
+  { labelKey: 'sysTools.cron.preset.sunday2', expr: '0 2 * * 0' },
+  { labelKey: 'sysTools.cron.preset.reboot', expr: '@reboot' },
 ];
 
 export const SysToolsTab: React.FC<Props> = ({
@@ -46,6 +48,7 @@ export const SysToolsTab: React.FC<Props> = ({
   onRequestConfirm,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [tool, setTool] = useState<'crontab' | 'firewall' | 'supervisor' | 'caddy'>('crontab');
   const [loading, setLoading] = useState(false);
 
@@ -98,8 +101,8 @@ export const SysToolsTab: React.FC<Props> = ({
       setCronDoc(doc);
       setCronRawEdit(doc.raw);
     } catch (e: any) {
-      if (!handleErr(e, `读取 ${scope} Crontab`, () => loadCrontab(scope))) {
-        onToast(`读取 Crontab 失败：${e?.message || e}`);
+      if (!handleErr(e, t('sysTools.cron.sudo.read', { scope }), () => loadCrontab(scope))) {
+        onToast(t('sysTools.cron.loadFailed', { err: errorText(e) }));
       }
     } finally {
       setLoading(false);
@@ -113,8 +116,8 @@ export const SysToolsTab: React.FC<Props> = ({
       setFw(st);
       setFwDraft((d) => ({ ...d, backend: st.backend }));
     } catch (e: any) {
-      if (!handleErr(e, '读取防火墙状态', loadFirewall)) {
-        onToast(`读取防火墙失败：${e?.message || e}`);
+      if (!handleErr(e, t('sysTools.fw.sudo.read'), loadFirewall)) {
+        onToast(t('sysTools.fw.loadFailed', { err: errorText(e) }));
       }
     } finally {
       setLoading(false);
@@ -132,8 +135,8 @@ export const SysToolsTab: React.FC<Props> = ({
       setSupProcs(procs);
       setSupConfs(confs);
     } catch (e: any) {
-      if (!handleErr(e, '读取 Supervisor 进程', loadSupervisor)) {
-        setSupErr(String(e?.message || e));
+      if (!handleErr(e, t('sysTools.sup.sudo.read'), loadSupervisor)) {
+        setSupErr(errorText(e));
       }
     } finally {
       setLoading(false);
@@ -151,8 +154,8 @@ export const SysToolsTab: React.FC<Props> = ({
       setCaddyTextDrafts({});
       setCaddyMode(doc.canStruct && doc.blocks.length > 0 ? 'blocks' : 'raw');
     } catch (e: any) {
-      if (!handleErr(e, '读取 Caddy 配置', loadCaddy)) {
-        onToast(`检测 Caddy 失败：${e?.message || e}`);
+      if (!handleErr(e, t('sysTools.caddy.sudo.read'), loadCaddy)) {
+        onToast(t('sysTools.caddy.detectFailed', { err: errorText(e) }));
       }
     } finally {
       setLoading(false);
@@ -176,11 +179,11 @@ export const SysToolsTab: React.FC<Props> = ({
     const exec = async () => {
       try {
         await api.saveCrontab(host.id, nextDoc, '');
-        onToast('Crontab 已保存');
+        onToast(t('sysTools.cron.saved'));
         loadCrontab(cronScope);
       } catch (e: any) {
-        if (!handleErr(e, '保存 Crontab', exec)) {
-          onToast(`保存失败：${e?.message || e}`);
+        if (!handleErr(e, t('sysTools.cron.save'), exec)) {
+          onToast(t('sysTools.saveFailed', { err: errorText(e) }));
         }
       }
     };
@@ -206,7 +209,7 @@ export const SysToolsTab: React.FC<Props> = ({
       const nextRuns = await api.previewCronNextRuns(expr);
       setCronModal({ ...cronModal, job: nextJob, nextRuns, err: '' });
     } catch (e: any) {
-      setCronModal({ ...cronModal, job: nextJob, nextRuns: [], err: String(e?.message || e) });
+      setCronModal({ ...cronModal, job: nextJob, nextRuns: [], err: errorText(e) });
     }
   };
 
@@ -222,10 +225,10 @@ export const SysToolsTab: React.FC<Props> = ({
       <div className="flex flex-wrap items-center gap-2.5">
         <div className="seg">
           <button type="button" className={tool === 'crontab' ? 'on' : ''} onClick={() => setTool('crontab')}>
-            定时任务
+            {t('sysTools.tool.crontab')}
           </button>
           <button type="button" className={tool === 'firewall' ? 'on' : ''} onClick={() => setTool('firewall')}>
-            {host.isLocal ? '监听端口' : '防火墙'}
+            {host.isLocal ? t('sysTools.tool.ports') : t('sysTools.tool.firewall')}
           </button>
           <button type="button" className={tool === 'supervisor' ? 'on' : ''} onClick={() => setTool('supervisor')}>
             Supervisor
@@ -263,7 +266,7 @@ export const SysToolsTab: React.FC<Props> = ({
                   loadCrontab('user');
                 }}
               >
-                当前用户 ({host.username})
+                {t('sysTools.cron.userScope', { user: host.username })}
               </button>
               <button
                 type="button"
@@ -278,16 +281,16 @@ export const SysToolsTab: React.FC<Props> = ({
             </div>
             <div className="seg">
               <button type="button" className={!cronRawMode ? 'on' : ''} onClick={() => setCronRawMode(false)}>
-                可视化列表
+                {t('sysTools.cron.listMode')}
               </button>
               <button type="button" className={cronRawMode ? 'on' : ''} onClick={() => setCronRawMode(true)}>
-                源码模式
+                {t('sysTools.cron.rawMode')}
               </button>
             </div>
             {!cronRawMode && (
               <button type="button" className="btn btn-primary btn-sm ml-auto" onClick={() => openCronEditModal(null)}>
                 <Icon name="plus" className="w-3.5 h-3.5" />
-                新增定时任务
+                {t('sysTools.cron.add')}
               </button>
             )}
           </div>
@@ -295,7 +298,7 @@ export const SysToolsTab: React.FC<Props> = ({
           {!cronRawMode ? (
             <div className="panel divide-y hair">
               {!cronDoc || cronDoc.jobs.length === 0 ? (
-                <div className="p-10 text-center text-[13px] text-[var(--mut)]">暂无定时任务</div>
+                <div className="p-10 text-center text-[13px] text-[var(--mut)]">{t('sysTools.cron.empty')}</div>
               ) : (
                 cronDoc.jobs.map((job, idx) => (
                   <div
@@ -309,12 +312,12 @@ export const SysToolsTab: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="pill pill-acc mono">{job.schedule}</span>
                         {job.comment && <span className="text-[13px] font-medium">{job.comment}</span>}
-                        {!job.enabled && <span className="pill">已禁用</span>}
+                        {!job.enabled && <span className="pill">{t('sysTools.cron.disabled')}</span>}
                       </div>
                       <div className="mono text-[12px] text-[var(--mut)] mt-1 break-all">{job.command}</div>
                       {job.enabled && job.nextRuns && job.nextRuns.length > 0 && (
                         <div className="text-[11px] text-[var(--mut)] mt-0.5">
-                          下次执行：{job.nextRuns[0]}
+                          {t('sysTools.cron.nextRun', { time: job.nextRuns[0] })}
                         </div>
                       )}
                     </div>
@@ -327,7 +330,7 @@ export const SysToolsTab: React.FC<Props> = ({
                           saveCronJobs(next);
                         }}
                       >
-                        {job.enabled ? '暂停' : '启用'}
+                        {job.enabled ? t('sysTools.cron.pause') : t('common.enable')}
                       </button>
                       <button
                         type="button"
@@ -335,31 +338,31 @@ export const SysToolsTab: React.FC<Props> = ({
                         onClick={async () => {
                           const exec = async () => {
                             try {
-                              onToast('正在立即执行任务…');
+                              onToast(t('sysTools.cron.runningNow'));
                               const out = await api.runCronJobNow(host.id, cronScope, cronDoc.envLines, job.command);
-                              onOpenLogText(`定时任务输出 · ${job.comment || job.schedule}`, out || '（命令执行成功，无输出）');
+                              onOpenLogText(t('sysTools.cron.outputTitle', { name: job.comment || job.schedule }), out || t('sysTools.cron.noOutput'));
                             } catch (e: any) {
-                              if (!handleErr(e, '立即执行定时任务', exec)) {
-                                onToast(`执行失败：${e?.message || e}`);
+                              if (!handleErr(e, t('sysTools.cron.sudo.run'), exec)) {
+                                onToast(t('sysTools.cron.runFailed', { err: errorText(e) }));
                               }
                             }
                           };
                           await exec();
                         }}
                       >
-                        立即执行
+                        {t('sysTools.cron.runNow')}
                       </button>
                       <button type="button" className="btn btn-ghost btn-sm" onClick={() => openCronEditModal(idx)}>
-                        编辑
+                        {t('common.edit')}
                       </button>
                       <button
                         type="button"
                         className="reveal btn btn-ghost btn-sm btn-icon text-[var(--err)]"
                         onClick={() =>
                           onRequestConfirm({
-                            title: '删除定时任务',
-                            description: `确认删除任务「${job.schedule} ${job.command}」？`,
-                            confirmLabel: '删除',
+                            title: t('sysTools.cron.deleteTitle'),
+                            description: t('sysTools.cron.deleteDesc', { job: `${job.schedule} ${job.command}` }),
+                            confirmLabel: t('common.delete'),
                             risk: 'danger',
                             onConfirm: () => saveCronJobs(cronDoc.jobs.filter((_, i) => i !== idx)),
                           })
@@ -391,18 +394,18 @@ export const SysToolsTab: React.FC<Props> = ({
                     const exec = async () => {
                       try {
                         await api.saveCrontab(host.id, docPayload, rawPayload);
-                        onToast('Crontab 源码已保存');
+                        onToast(t('sysTools.cron.rawSaved'));
                         loadCrontab(cronScope);
                       } catch (e: any) {
-                        if (!handleErr(e, '保存 Crontab', exec)) {
-                          onToast(`保存失败：${e?.message || e}`);
+                        if (!handleErr(e, t('sysTools.cron.save'), exec)) {
+                          onToast(t('sysTools.saveFailed', { err: errorText(e) }));
                         }
                       }
                     };
                     await exec();
                   }}
                 >
-                  保存 Crontab
+                  {t('sysTools.cron.save')}
                 </button>
               </div>
             </div>
@@ -420,18 +423,18 @@ export const SysToolsTab: React.FC<Props> = ({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[14px] uppercase">
-                      {fw.backend === 'none' ? '未检测到 UFW / Firewalld' : fw.backend}
+                      {fw.backend === 'none' ? t('sysTools.fw.none') : fw.backend}
                     </span>
                     {fw.backend !== 'none' && (
                       <span className={`pill ${fw.enabled ? 'pill-ok' : 'pill-warn'}`}>
-                        {fw.enabled ? '已开启' : '未开启'}
+                        {fw.enabled ? t('sysTools.fw.on') : t('sysTools.fw.off')}
                       </span>
                     )}
                     {fw.zone && <span className="pill">Zone: {fw.zone}</span>}
-                    {fw.defaultIn && <span className="pill">默认入站: {fw.defaultIn}</span>}
+                    {fw.defaultIn && <span className="pill">{t('sysTools.fw.defaultIn', { policy: fw.defaultIn })}</span>}
                   </div>
                   <div className="text-[12px] text-[var(--mut)] mt-0.5">
-                    受保护 SSH 端口（防锁死）：{fw.protectedPorts.join(', ')}
+                    {t('sysTools.fw.protectedPorts', { ports: fw.protectedPorts.join(', ') })}
                   </div>
                 </div>
 
@@ -442,21 +445,21 @@ export const SysToolsTab: React.FC<Props> = ({
                       className={`btn btn-sm ${fw.enabled ? '' : 'btn-primary'}`}
                       onClick={() =>
                         onRequestConfirm({
-                          title: fw.enabled ? '关闭防火墙' : '开启防火墙',
+                          title: fw.enabled ? t('sysTools.fw.disable') : t('sysTools.fw.enable'),
                           description: fw.enabled
-                            ? `将关闭 ${fw.backend} 防火墙。`
-                            : `开启前会自动放行 SSH 端口 (${fw.protectedPorts.join(', ')})，确保当前 SSH 连接不会断开。`,
-                          confirmLabel: fw.enabled ? '确认关闭' : '确认开启',
+                            ? t('sysTools.fw.disableDesc', { backend: fw.backend })
+                            : t('sysTools.fw.enableDesc', { ports: fw.protectedPorts.join(', ') }),
+                          confirmLabel: fw.enabled ? t('sysTools.fw.confirmDisable') : t('sysTools.fw.confirmEnable'),
                           risk: fw.enabled ? 'danger' : 'warning',
                           onConfirm: async () => {
                             const nextEnable = !fw.enabled;
                             const exec = async () => {
                               try {
                                 await api.toggleFirewall(host.id, fw.backend, nextEnable);
-                                onToast(nextEnable ? '防火墙已开启' : '防火墙已关闭');
+                                onToast(nextEnable ? t('sysTools.fw.enabled') : t('sysTools.fw.disabled'));
                                 loadFirewall();
                               } catch (e: any) {
-                                if (!handleErr(e, nextEnable ? '开启防火墙' : '关闭防火墙', exec)) {
+                                if (!handleErr(e, nextEnable ? t('sysTools.fw.enable') : t('sysTools.fw.disable'), exec)) {
                                   throw e;
                                 }
                               }
@@ -466,11 +469,11 @@ export const SysToolsTab: React.FC<Props> = ({
                         })
                       }
                     >
-                      {fw.enabled ? '关闭防火墙' : '开启防火墙'}
+                      {fw.enabled ? t('sysTools.fw.disable') : t('sysTools.fw.enable')}
                     </button>
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => setFwAddOpen(true)}>
                       <Icon name="plus" className="w-3.5 h-3.5" />
-                      添加规则
+                      {t('sysTools.fw.addRule')}
                     </button>
                   </div>
                 )}
@@ -478,10 +481,10 @@ export const SysToolsTab: React.FC<Props> = ({
 
               <div className="seg">
                 <button type="button" className={fwView === 'rules' ? 'on' : ''} onClick={() => setFwView('rules')}>
-                  防火墙规则 ({fw.rules.length})
+                  {t('sysTools.fw.rulesTab', { count: fw.rules.length })}
                 </button>
                 <button type="button" className={fwView === 'ports' ? 'on' : ''} onClick={() => setFwView('ports')}>
-                  本机监听端口对照 ({fw.listeningPorts.length})
+                  {t('sysTools.fw.portsTab', { count: fw.listeningPorts.length })}
                 </button>
               </div>
             </>
@@ -490,7 +493,7 @@ export const SysToolsTab: React.FC<Props> = ({
           {!host.isLocal && fwView === 'rules' ? (
             <div className="panel divide-y hair">
               {fw.rules.length === 0 ? (
-                <div className="p-8 text-center text-[13px] text-[var(--mut)]">暂无规则</div>
+                <div className="p-8 text-center text-[13px] text-[var(--mut)]">{t('sysTools.fw.noRules')}</div>
               ) : (
                 fw.rules.map((r) => (
                   <div key={`${r.id}-${r.port}-${r.v6}`} className="px-4 py-2.5 flex items-center gap-3 row-hover group">
@@ -499,8 +502,8 @@ export const SysToolsTab: React.FC<Props> = ({
                       {r.port}/{r.proto}
                     </span>
                     {r.v6 && <span className="pill">IPv6</span>}
-                    {r.protected && <span className="pill pill-warn">SSH 受保护</span>}
-                    <span className="mono text-[12px] text-[var(--mut)]">来源: {r.from}</span>
+                    {r.protected && <span className="pill pill-warn">{t('sysTools.fw.sshProtected')}</span>}
+                    <span className="mono text-[12px] text-[var(--mut)]">{t('sysTools.fw.from', { from: r.from })}</span>
                     {r.comment && <span className="text-[12px] text-[var(--mut)]">· {r.comment}</span>}
                     {!r.protected && (
                       <button
@@ -508,18 +511,18 @@ export const SysToolsTab: React.FC<Props> = ({
                         className="reveal ml-auto btn btn-ghost btn-sm text-[var(--err)]"
                         onClick={() =>
                           onRequestConfirm({
-                            title: `删除防火墙规则 ${r.port}/${r.proto}`,
-                            description: `确认移除该规则？`,
-                            confirmLabel: '删除',
+                            title: t('sysTools.fw.deleteTitle', { rule: `${r.port}/${r.proto}` }),
+                            description: t('sysTools.fw.deleteDesc'),
+                            confirmLabel: t('common.delete'),
                             risk: 'danger',
                             onConfirm: async () => {
                               const exec = async () => {
                                 try {
                                   await api.deleteFirewallRule(host.id, fw.backend, r.id);
-                                  onToast('已删除规则');
+                                  onToast(t('sysTools.fw.deleted'));
                                   loadFirewall();
                                 } catch (e: any) {
-                                  if (!handleErr(e, '删除防火墙规则', exec)) {
+                                  if (!handleErr(e, t('sysTools.fw.sudo.delete'), exec)) {
                                     throw e;
                                   }
                                 }
@@ -529,7 +532,7 @@ export const SysToolsTab: React.FC<Props> = ({
                           })
                         }
                       >
-                        删除
+                        {t('common.delete')}
                       </button>
                     )}
                   </div>
@@ -546,11 +549,11 @@ export const SysToolsTab: React.FC<Props> = ({
                   </span>
                   <span className="mono text-[12px] text-[var(--mut)]">{lp.process || '-'}</span>
                   <span className={`pill ${lp.publicBind ? 'pill-warn' : ''}`}>
-                    {lp.publicBind ? (host.isLocal ? '所有网卡' : '公网监听') : '仅本机'}
+                    {lp.publicBind ? (host.isLocal ? t('sysTools.fw.allInterfaces') : t('sysTools.fw.publicBind')) : t('sysTools.fw.localOnly')}
                   </span>
                   {!host.isLocal && (
                     <span className={`pill ${lp.firewallHas ? 'pill-ok' : ''}`}>
-                      {lp.firewallHas ? '防火墙已放行' : '未放行'}
+                      {lp.firewallHas ? t('sysTools.fw.allowed') : t('sysTools.fw.notAllowed')}
                     </span>
                   )}
                   {fw.backend !== 'none' && !lp.firewallHas && lp.publicBind && (
@@ -569,18 +572,18 @@ export const SysToolsTab: React.FC<Props> = ({
                         const exec = async () => {
                           try {
                             await api.addFirewallRule(host.id, rule);
-                            onToast(`已放行端口 ${lp.port}`);
+                            onToast(t('sysTools.fw.portAllowed', { port: lp.port }));
                             loadFirewall();
                           } catch (e: any) {
-                            if (!handleErr(e, `放行端口 ${lp.port}`, exec)) {
-                              onToast(`放行失败：${e?.message || e}`);
+                            if (!handleErr(e, t('sysTools.fw.sudo.allowPort', { port: lp.port }), exec)) {
+                              onToast(t('sysTools.fw.allowFailed', { err: errorText(e) }));
                             }
                           }
                         };
                         await exec();
                       }}
                     >
-                      一键放行
+                      {t('sysTools.fw.allowNow')}
                     </button>
                   )}
                 </div>
@@ -598,7 +601,7 @@ export const SysToolsTab: React.FC<Props> = ({
           ) : (
             <>
               <div className="flex items-center justify-between">
-                <span className="text-[13px] text-[var(--mut)]">守护进程 ({supProcs.length})</span>
+                <span className="text-[13px] text-[var(--mut)]">{t('sysTools.sup.procs', { count: supProcs.length })}</span>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -606,11 +609,11 @@ export const SysToolsTab: React.FC<Props> = ({
                     const exec = async () => {
                       try {
                         const out = await api.supervisorRereadUpdate(host.id);
-                        onToast(out || '已执行 reread && update');
+                        onToast(out || t('sysTools.sup.rereadDone'));
                         loadSupervisor();
                       } catch (e: any) {
-                        if (!handleErr(e, '重载 Supervisor 配置', exec)) {
-                          onToast(`重载失败：${e?.message || e}`);
+                        if (!handleErr(e, t('sysTools.sup.sudo.reload'), exec)) {
+                          onToast(t('sysTools.sup.reloadFailed', { err: errorText(e) }));
                         }
                       }
                     };
@@ -624,7 +627,7 @@ export const SysToolsTab: React.FC<Props> = ({
 
               <div className="panel divide-y hair">
                 {supProcs.length === 0 ? (
-                  <div className="p-8 text-center text-[13px] text-[var(--mut)]">暂无 Supervisor 进程</div>
+                  <div className="p-8 text-center text-[13px] text-[var(--mut)]">{t('sysTools.sup.empty')}</div>
                 ) : (
                   supProcs.map((p) => (
                     <div key={p.name} className="px-4 py-3 flex flex-wrap items-center gap-3 row-hover group">
@@ -656,18 +659,18 @@ export const SysToolsTab: React.FC<Props> = ({
                                 const exec = async () => {
                                   try {
                                     await api.controlSupervisorProc(host.id, p.name, 'restart');
-                                    onToast(`已重启 ${p.name}`);
+                                    onToast(t('sysTools.sup.restarted', { name: p.name }));
                                     loadSupervisor();
                                   } catch (e: any) {
-                                    if (!handleErr(e, `重启 Supervisor 进程 ${p.name}`, exec)) {
-                                      onToast(`重启失败：${e?.message || e}`);
+                                    if (!handleErr(e, t('sysTools.sup.sudo.restart', { name: p.name }), exec)) {
+                                      onToast(t('sysTools.sup.restartFailed', { err: errorText(e) }));
                                     }
                                   }
                                 };
                                 await exec();
                               }}
                             >
-                              重启
+                              {t('common.restart')}
                             </button>
                             <button
                               type="button"
@@ -676,18 +679,18 @@ export const SysToolsTab: React.FC<Props> = ({
                                 const exec = async () => {
                                   try {
                                     await api.controlSupervisorProc(host.id, p.name, 'stop');
-                                    onToast(`已停止 ${p.name}`);
+                                    onToast(t('sysTools.sup.stopped', { name: p.name }));
                                     loadSupervisor();
                                   } catch (e: any) {
-                                    if (!handleErr(e, `停止 Supervisor 进程 ${p.name}`, exec)) {
-                                      onToast(`停止失败：${e?.message || e}`);
+                                    if (!handleErr(e, t('sysTools.sup.sudo.stop', { name: p.name }), exec)) {
+                                      onToast(t('sysTools.sup.stopFailed', { err: errorText(e) }));
                                     }
                                   }
                                 };
                                 await exec();
                               }}
                             >
-                              停止
+                              {t('common.stop')}
                             </button>
                           </>
                         ) : (
@@ -698,18 +701,18 @@ export const SysToolsTab: React.FC<Props> = ({
                               const exec = async () => {
                                 try {
                                   await api.controlSupervisorProc(host.id, p.name, 'start');
-                                  onToast(`已启动 ${p.name}`);
+                                  onToast(t('sysTools.sup.started', { name: p.name }));
                                   loadSupervisor();
                                 } catch (e: any) {
-                                  if (!handleErr(e, `启动 Supervisor 进程 ${p.name}`, exec)) {
-                                    onToast(`启动失败：${e?.message || e}`);
+                                  if (!handleErr(e, t('sysTools.sup.sudo.start', { name: p.name }), exec)) {
+                                    onToast(t('sysTools.sup.startFailed', { err: errorText(e) }));
                                   }
                                 }
                               };
                               await exec();
                             }}
                           >
-                            启动
+                            {t('common.start')}
                           </button>
                         )}
                         <button
@@ -719,22 +722,22 @@ export const SysToolsTab: React.FC<Props> = ({
                             const exec = async () => {
                               try {
                                 const sid = await api.startSupervisorLogStream(host.id, p.name, false);
-                                onOpenStreamLog(`Supervisor 日志 · ${p.name}`, sid);
+                                onOpenStreamLog(t('sysTools.sup.logTitle', { name: p.name }), sid);
                               } catch (e: any) {
-                                if (!handleErr(e, `查看 Supervisor ${p.name} 日志`, exec)) {
-                                  onToast(`打开日志失败：${e?.message || e}`);
+                                if (!handleErr(e, t('sysTools.sup.sudo.log', { name: p.name }), exec)) {
+                                  onToast(t('sysTools.sup.logFailed', { err: errorText(e) }));
                                 }
                               }
                             };
                             await exec();
                           }}
                         >
-                          实时日志
+                          {t('sysTools.sup.liveLog')}
                         </button>
                         <button
                           type="button"
                           className="reveal btn btn-ghost btn-sm btn-icon"
-                          title="固定到工作台"
+                          title={t('sysTools.pinToWorkspace')}
                           onClick={() => onQuickPin('supervisor', p.name, p.name, '/etc/supervisor/conf.d')}
                         >
                           <Icon name="star" className="w-3.5 h-3.5" />
@@ -747,7 +750,7 @@ export const SysToolsTab: React.FC<Props> = ({
 
               {supConfs.length > 0 && (
                 <div className="space-y-2">
-                  <div className="text-[12.5px] text-[var(--mut)]">配置文件 ({supConfs.length})</div>
+                  <div className="text-[12.5px] text-[var(--mut)]">{t('sysTools.sup.confs', { count: supConfs.length })}</div>
                   <div className="panel divide-y hair">
                     {supConfs.map((c) => (
                       <div key={c.path} className="px-4 py-2.5 flex items-center justify-between gap-2 row-hover">
@@ -760,11 +763,11 @@ export const SysToolsTab: React.FC<Props> = ({
                               const raw = await api.readTextFile(host.id, c.path);
                               onOpenFileEditor(host.id, c.path, raw);
                             } catch (e: any) {
-                              onToast(`读取失败：${e?.message || e}`);
+                              onToast(t('sysTools.readFailed', { err: errorText(e) }));
                             }
                           }}
                         >
-                          编辑配置
+                          {t('sysTools.sup.editConf')}
                         </button>
                       </div>
                     ))}
@@ -781,7 +784,7 @@ export const SysToolsTab: React.FC<Props> = ({
         <div className="space-y-3">
           {!caddy.installed ? (
             <div className="panel p-8 text-center text-[13px] text-[var(--mut)]">
-              该主机未检测到 Caddy（未安装 caddy 命令）
+              {t('sysTools.caddy.notInstalled')}
             </div>
           ) : (
             <>
@@ -791,7 +794,7 @@ export const SysToolsTab: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[14px]">Caddy</span>
                     <span className={`pill ${caddy.running ? 'pill-ok' : ''}`}>
-                      {caddy.running ? '运行中' : '未运行'}
+                      {caddy.running ? t('sysTools.caddy.running') : t('sysTools.caddy.stopped')}
                     </span>
                     {caddy.version && <span className="pill mono">{caddy.version}</span>}
                   </div>
@@ -810,7 +813,7 @@ export const SysToolsTab: React.FC<Props> = ({
                           if (!parsed.canStruct) {
                             onToast(
                               parsed.reason ||
-                                '当前 Caddyfile 包含无法结构化的高级语法或括号错误，请继续在源码模式下编辑保存',
+                                t('sysTools.caddy.cannotStruct'),
                             );
                             return;
                           }
@@ -821,11 +824,11 @@ export const SysToolsTab: React.FC<Props> = ({
                           setCaddyTextDrafts({});
                           setCaddyMode('blocks');
                         } catch (e: any) {
-                          onToast(`解析 Caddyfile 失败：${e?.message || e}`);
+                          onToast(t('sysTools.caddy.parseFailed', { err: errorText(e) }));
                         }
                       }}
                     >
-                      站点块 ({caddyBlocks.length})
+                      {t('sysTools.caddy.blocksTab', { count: caddyBlocks.length })}
                     </button>
                     <button
                       type="button"
@@ -838,7 +841,7 @@ export const SysToolsTab: React.FC<Props> = ({
                         setCaddyMode('raw');
                       }}
                     >
-                      Caddyfile 源码
+                      {t('sysTools.caddy.rawTab')}
                     </button>
                   </div>
                   <button
@@ -851,15 +854,15 @@ export const SysToolsTab: React.FC<Props> = ({
                           const res = await api.validateCaddyfile(host.id, caddy.path, content);
                           setCaddyMsg(res.ok ? '✓ ' + res.output : '✗ ' + res.output);
                         } catch (e: any) {
-                          if (!handleErr(e, '校验 Caddyfile', exec)) {
-                            setCaddyMsg('✗ ' + (e?.message || e));
+                          if (!handleErr(e, t('sysTools.caddy.sudo.validate'), exec)) {
+                            setCaddyMsg('✗ ' + errorText(e));
                           }
                         }
                       };
                       await exec();
                     }}
                   >
-                    校验语法
+                    {t('sysTools.caddy.validate')}
                   </button>
                   <button
                     type="button"
@@ -870,23 +873,23 @@ export const SysToolsTab: React.FC<Props> = ({
                         try {
                           const res = await api.saveAndReloadCaddy(host.id, caddy.path, content, true);
                           setCaddyMsg('✓ ' + res.output);
-                          onToast('Caddy 已校验并平滑重载');
+                          onToast(t('sysTools.caddy.reloaded'));
                           loadCaddy();
                         } catch (e: any) {
-                          if (!handleErr(e, '保存并重载 Caddy', exec)) {
-                            setCaddyMsg('✗ ' + (e?.message || e));
+                          if (!handleErr(e, t('sysTools.caddy.sudo.saveReload'), exec)) {
+                            setCaddyMsg('✗ ' + errorText(e));
                           }
                         }
                       };
                       await exec();
                     }}
                   >
-                    保存并重载
+                    {t('sysTools.caddy.saveReload')}
                   </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm btn-icon"
-                    title="固定到工作台"
+                    title={t('sysTools.pinToWorkspace')}
                     onClick={() => onQuickPin('caddy', caddy.path, 'Caddy Web', '/etc/caddy')}
                   >
                     <Icon name="star" className="w-3.5 h-3.5" />
@@ -938,7 +941,7 @@ export const SysToolsTab: React.FC<Props> = ({
                               return { ...d, [draftKey]: { ...cur, addr: undefined } };
                             })
                           }
-                          placeholder="域名，如 api.example.com"
+                          placeholder={t('sysTools.caddy.addrPlaceholder')}
                         />
                         <button
                           type="button"
@@ -950,7 +953,7 @@ export const SysToolsTab: React.FC<Props> = ({
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div>
-                          <label className="block text-[11.5px] text-[var(--mut)] mb-1">反向代理 (reverse_proxy)</label>
+                          <label className="block text-[11.5px] text-[var(--mut)] mb-1">{t('sysTools.caddy.reverseProxy')}</label>
                           <input
                             className="field mono"
                             value={draft?.upstreams ?? (blk.upstreams || []).join(', ')}
@@ -982,7 +985,7 @@ export const SysToolsTab: React.FC<Props> = ({
                           />
                         </div>
                         <div>
-                          <label className="block text-[11.5px] text-[var(--mut)] mb-1">静态根目录 (root)</label>
+                          <label className="block text-[11.5px] text-[var(--mut)] mb-1">{t('sysTools.caddy.root')}</label>
                           <input
                             className="field mono"
                             value={blk.root || ''}
@@ -1004,7 +1007,7 @@ export const SysToolsTab: React.FC<Props> = ({
                               )
                             }
                           />
-                          启用 file_server
+                          {t('sysTools.caddy.fileServer')}
                         </label>
                         <label className="flex items-center gap-1.5">
                           <input
@@ -1016,7 +1019,7 @@ export const SysToolsTab: React.FC<Props> = ({
                               )
                             }
                           />
-                          启用 gzip 压缩
+                          {t('sysTools.caddy.gzip')}
                         </label>
                       </div>
                     </div>
@@ -1033,7 +1036,7 @@ export const SysToolsTab: React.FC<Props> = ({
                     }
                   >
                     <Icon name="plus" className="w-3.5 h-3.5" />
-                    添加站点块
+                    {t('sysTools.caddy.addBlock')}
                   </button>
                 </div>
               ) : (
@@ -1059,20 +1062,20 @@ export const SysToolsTab: React.FC<Props> = ({
         >
           <div className="sheet pop-in w-full max-w-[520px] p-5 space-y-3.5">
             <h3 className="text-[15.5px] font-semibold m-0">
-              {cronModal.idx === null ? '新增定时任务' : '编辑定时任务'}
+              {cronModal.idx === null ? t('sysTools.cron.add') : t('sysTools.cron.editTitle')}
             </h3>
             <div className="space-y-2.5">
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">任务说明（注释）</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.cron.comment')}</label>
                 <input
                   className="field"
                   value={cronModal.job.comment}
                   onChange={(e) => setCronModal({ ...cronModal, job: { ...cronModal.job, comment: e.target.value } })}
-                  placeholder="例如：每日数据库备份"
+                  placeholder={t('sysTools.cron.commentPlaceholder')}
                 />
               </div>
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">调度表达式 (分 时 日 月 周)</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.cron.schedule')}</label>
                 <input
                   className="field mono"
                   value={cronModal.job.schedule}
@@ -1086,7 +1089,7 @@ export const SysToolsTab: React.FC<Props> = ({
                       className="chipbtn"
                       onClick={() => updateCronModalSchedule(p.expr)}
                     >
-                      {p.label}
+                      {t(p.labelKey)}
                     </button>
                   ))}
                 </div>
@@ -1096,17 +1099,17 @@ export const SysToolsTab: React.FC<Props> = ({
               ) : (
                 cronModal.nextRuns.length > 0 && (
                   <div className="text-[11.5px] text-[var(--mut)] bg-[var(--s2)]/70 rounded-lg px-3 py-2 space-y-0.5">
-                    <div className="font-medium text-[var(--txt)]">未来 5 次运行时间：</div>
-                    {cronModal.nextRuns.map((t, i) => (
+                    <div className="font-medium text-[var(--txt)]">{t('sysTools.cron.next5')}</div>
+                    {cronModal.nextRuns.map((run, i) => (
                       <div key={i} className="mono">
-                        {i + 1}. {t}
+                        {i + 1}. {run}
                       </div>
                     ))}
                   </div>
                 )
               )}
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">执行命令</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.cron.command')}</label>
                 <textarea
                   className="field mono"
                   rows={3}
@@ -1118,7 +1121,7 @@ export const SysToolsTab: React.FC<Props> = ({
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" className="btn btn-sm" onClick={() => setCronModal(null)}>
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1133,7 +1136,7 @@ export const SysToolsTab: React.FC<Props> = ({
                   await saveCronJobs(nextJobs);
                 }}
               >
-                保存任务
+                {t('sysTools.cron.saveJob')}
               </button>
             </div>
           </div>
@@ -1149,11 +1152,11 @@ export const SysToolsTab: React.FC<Props> = ({
           }}
         >
           <div className="sheet pop-in w-full max-w-[440px] p-5 space-y-3.5">
-            <h3 className="text-[15.5px] font-semibold m-0">添加防火墙规则 ({fw.backend.toUpperCase()})</h3>
+            <h3 className="text-[15.5px] font-semibold m-0">{t('sysTools.fw.addTitle', { backend: fw.backend.toUpperCase() })}</h3>
             <div className="space-y-2.5">
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">端口（或范围 8000:8010）</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.fw.port')}</label>
                   <input
                     className="field mono"
                     value={fwDraft.port}
@@ -1162,7 +1165,7 @@ export const SysToolsTab: React.FC<Props> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">协议</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.fw.proto')}</label>
                   <select
                     className="field"
                     value={fwDraft.proto}
@@ -1176,18 +1179,18 @@ export const SysToolsTab: React.FC<Props> = ({
               </div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">动作</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.fw.action')}</label>
                   <select
                     className="field"
                     value={fwDraft.action}
                     onChange={(e) => setFwDraft({ ...fwDraft, action: e.target.value })}
                   >
-                    <option value="allow">放行 (ALLOW)</option>
-                    <option value="deny">拒绝 (DENY)</option>
+                    <option value="allow">{t('sysTools.fw.allow')}</option>
+                    <option value="deny">{t('sysTools.fw.deny')}</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[12px] text-[var(--mut)] mb-1">来源 IP/CIDR（留空任意）</label>
+                  <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.fw.source')}</label>
                   <input
                     className="field mono"
                     value={fwDraft.from}
@@ -1197,18 +1200,18 @@ export const SysToolsTab: React.FC<Props> = ({
                 </div>
               </div>
               <div>
-                <label className="block text-[12px] text-[var(--mut)] mb-1">备注</label>
+                <label className="block text-[12px] text-[var(--mut)] mb-1">{t('sysTools.fw.comment')}</label>
                 <input
                   className="field"
                   value={fwDraft.comment}
                   onChange={(e) => setFwDraft({ ...fwDraft, comment: e.target.value })}
-                  placeholder="可选"
+                  placeholder={t('sysTools.optional')}
                 />
               </div>
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" className="btn btn-sm" onClick={() => setFwAddOpen(false)}>
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1221,18 +1224,18 @@ export const SysToolsTab: React.FC<Props> = ({
                       await api.addFirewallRule(host.id, rulePayload);
                       setFwAddOpen(false);
                       setFwDraft({ ...fwDraft, port: '', comment: '' });
-                      onToast('已添加防火墙规则');
+                      onToast(t('sysTools.fw.added'));
                       loadFirewall();
                     } catch (e: any) {
-                      if (!handleErr(e, '添加防火墙规则', exec)) {
-                        onToast(`添加失败：${e?.message || e}`);
+                      if (!handleErr(e, t('sysTools.fw.sudo.add'), exec)) {
+                        onToast(t('sysTools.fw.addFailed', { err: errorText(e) }));
                       }
                     }
                   };
                   await exec();
                 }}
               >
-                添加规则
+                {t('sysTools.fw.addRule')}
               </button>
             </div>
           </div>

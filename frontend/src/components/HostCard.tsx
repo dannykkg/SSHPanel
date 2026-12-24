@@ -2,6 +2,7 @@ import React from 'react';
 import type { HostMeta, HostMetrics } from '../types';
 import { Icon, Tile } from './Icons';
 import { cloudProviderLabel } from '../utils/cloudProviders';
+import { useI18n } from '../i18n';
 
 const Meter: React.FC<{ label: string; pct: number }> = ({ label, pct }) => (
   <div>
@@ -29,6 +30,7 @@ export const HostCard: React.FC<{
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
 }> = ({ host: h, metrics: m, physName, onOpen, onEdit, onDelete, draggable, dragging, onDragStart, onDragEnd }) => {
+  const { t } = useI18n();
   const online = m?.online ?? false;
   const hasMetrics = Boolean(m);
   // The card is a div (not a <button>) so it can hold the edit/delete buttons.
@@ -59,20 +61,20 @@ export const HostCard: React.FC<{
           <div className="text-[14px] font-semibold truncate">{h.name}</div>
           <div className="text-[12px] text-[var(--mut)] truncate mt-0.5">
             {h.isLocal
-              ? `${h.osName || '本机'} · 免 SSH 直连`
+              ? t('components.hostCard.localSub', { os: h.osName || t('components.hostCard.local') })
               : `${h.cloudProvider ? `${cloudProviderLabel(h.cloudProvider)} · ` : ''}${h.osName || h.host} · ${
-                  h.bypassTun ? `${physName} 直连` : '系统路由'
+                  h.bypassTun ? t('components.hostCard.direct', { iface: physName }) : t('components.hostCard.systemRoute')
                 }`}
           </div>
         </div>
         <span className="flex items-center gap-1.5 text-[12px] text-[var(--mut)] num shrink-0">
           <span className={`dot ${h.isLocal ? 'dot-ok' : !hasMetrics ? 'dot-off' : online ? 'dot-ok' : 'dot-err'}`} />
-          {h.isLocal ? '本机' : !hasMetrics ? '待测' : online ? `${m!.latencyMs} ms` : '离线'}
+          {h.isLocal ? t('components.hostCard.local') : !hasMetrics ? t('components.hostCard.pending') : online ? `${m!.latencyMs} ms` : t('common.offline')}
         </span>
         {(onEdit || onDelete) && (
           <span className="flex items-center -mr-1.5 shrink-0">
             {onEdit && (
-              <button type="button" onClick={stop(onEdit)} className="btn btn-ghost btn-sm btn-icon" title="编辑主机">
+              <button type="button" onClick={stop(onEdit)} className="btn btn-ghost btn-sm btn-icon" title={t('components.hostCard.editHost')}>
                 <Icon name="edit" className="w-3.5 h-3.5" />
               </button>
             )}
@@ -81,7 +83,7 @@ export const HostCard: React.FC<{
                 type="button"
                 onClick={stop(onDelete)}
                 className="btn btn-ghost btn-sm btn-icon hover:!text-[var(--error)]"
-                title="删除主机"
+                title={t('components.hostCard.deleteHost')}
               >
                 <Icon name="trash" className="w-3.5 h-3.5" />
               </button>
@@ -91,8 +93,8 @@ export const HostCard: React.FC<{
       </div>
       <div className="mt-5 grid grid-cols-3 gap-4">
         <Meter label="CPU" pct={online ? m!.cpu : 0} />
-        <Meter label="内存" pct={online ? m!.memPct : 0} />
-        <Meter label="磁盘" pct={online ? m!.diskPct : 0} />
+        <Meter label={t('components.hostCard.mem')} pct={online ? m!.memPct : 0} />
+        <Meter label={t('components.hostCard.disk')} pct={online ? m!.diskPct : 0} />
       </div>
     </div>
   );

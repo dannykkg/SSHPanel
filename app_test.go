@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"sshpanel/internal/i18n"
 	relayNode "sshpanel/internal/relay/node"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
@@ -161,6 +162,9 @@ func TestShouldHideOnCloseAndForceQuit(t *testing.T) {
 }
 
 func TestTrayStatusTextAndIconResize(t *testing.T) {
+	prevLang := i18n.Lang()
+	t.Cleanup(func() { i18n.SetLang(prevLang) })
+	i18n.SetLang(i18n.ZH)
 	tip, label := trayStatusText(relayNode.AgentStatus{Running: false, State: "stopped"})
 	if tip != "SSHPanel" || !strings.Contains(label, "未运行") {
 		t.Fatalf("unexpected stopped tray text: tip=%q label=%q", tip, label)
@@ -172,6 +176,11 @@ func TestTrayStatusTextAndIconResize(t *testing.T) {
 	tip, label = trayStatusText(relayNode.AgentStatus{Running: true, State: "external", ExternalPID: 4321})
 	if !strings.Contains(tip, "sp-node") || !strings.Contains(label, "4321") {
 		t.Fatalf("unexpected external tray text: tip=%q label=%q", tip, label)
+	}
+	i18n.SetLang(i18n.EN)
+	tip, label = trayStatusText(relayNode.AgentStatus{Running: true, State: "connected"})
+	if !strings.Contains(tip, "online") || !strings.Contains(label, "online") {
+		t.Fatalf("unexpected English connected tray text: tip=%q label=%q", tip, label)
 	}
 
 	resized, err := resizePNGForTray(appIcon, 32)

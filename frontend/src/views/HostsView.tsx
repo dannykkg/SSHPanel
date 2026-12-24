@@ -4,6 +4,7 @@ import { Icon, Tile } from '../components/Icons';
 import { HostCard, HostGrid } from '../components/HostCard';
 import { HostPicker } from '../components/HostPicker';
 import { cloudProviderLabel } from '../utils/cloudProviders';
+import { useI18n, type TKey } from '../i18n';
 import {
   EMPTY_HOST_FILTER,
   UNTAGGED_PROVIDER,
@@ -38,11 +39,11 @@ const saveCollapsed = (set: Set<string>) => {
   }
 };
 
-const STATUS_TABS: [HostStatusFilter, string][] = [
-  ['all', '全部'],
-  ['online', '在线'],
-  ['offline', '离线'],
-  ['hot', '占用过高'],
+const STATUS_TABS: [HostStatusFilter, TKey][] = [
+  ['all', 'views.common.all'],
+  ['online', 'common.online'],
+  ['offline', 'common.offline'],
+  ['hot', 'views.common.hot'],
 ];
 
 export const HostsView: React.FC<{
@@ -76,7 +77,8 @@ export const HostsView: React.FC<{
   onEditHost,
   onDeleteHost,
 }) => {
-  const physName = netStatus?.physIface || '物理网卡';
+  const { t, lang } = useI18n();
+  const physName = netStatus?.physIface || t('views.hosts.physIface');
   const knownGroupIds = useMemo(() => new Set(hostGroups.map((g) => g.id)), [hostGroups]);
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const [dragHostId, setDragHostId] = useState<string | null>(null);
@@ -98,9 +100,9 @@ export const HostsView: React.FC<{
     const opts = [...counts.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([key, count]) => ({ key, label: cloudProviderLabel(key), count }));
-    if (opts.length > 0 && untagged > 0) opts.push({ key: UNTAGGED_PROVIDER, label: '未标记', count: untagged });
+    if (opts.length > 0 && untagged > 0) opts.push({ key: UNTAGGED_PROVIDER, label: t('views.common.untagged'), count: untagged });
     return opts;
-  }, [hosts]);
+  }, [hosts, lang]);
   const provider =
     filter.provider === 'all' || providerOptions.some((o) => o.key === filter.provider) ? filter.provider : 'all';
 
@@ -190,7 +192,7 @@ export const HostsView: React.FC<{
     const open = !collapsed.has(key);
     const onlineN = all.filter((h) => metricsMap[h.id]?.online).length;
     const badN = all.filter((h) => hostNeedsAttention(h, metricsMap[h.id])).length;
-    const name = group ? group.name : '未分组';
+    const name = group ? group.name : t('views.common.ungrouped');
     return (
       <section
         key={key}
@@ -204,7 +206,7 @@ export const HostsView: React.FC<{
             type="button"
             onClick={() => toggle(key)}
             className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer"
-            title={open ? '收起分组' : '展开分组'}
+            title={open ? t('views.hosts.collapseGroup') : t('views.hosts.expandGroup')}
           >
             <Icon
               name="chevronRight"
@@ -213,19 +215,20 @@ export const HostsView: React.FC<{
             {group && <Icon name="folder" className="w-3.5 h-3.5 shrink-0 text-[var(--mut)]" />}
             <span className="text-[14px] font-semibold truncate">{name}</span>
             <span className="text-[12px] text-[var(--mut)] num whitespace-nowrap">
-              {onlineN}/{all.length} 在线{filtering ? ` · 显示 ${shown.length}` : ''}
+              {t('views.hosts.groupOnline', { online: onlineN, total: all.length })}
+              {filtering ? t('views.hosts.groupShown', { n: shown.length }) : ''}
             </span>
-            {badN > 0 && <span className="pill pill-err">{badN} 台异常</span>}
+            {badN > 0 && <span className="pill pill-err">{t('views.common.hostIssues', { n: badN })}</span>}
           </button>
           {group && (
             <span className="flex items-center opacity-0 group-hover/sec:opacity-100 focus-within:opacity-100 transition-opacity">
-              <button onClick={() => onRenameGroup(group)} className="btn btn-ghost btn-sm btn-icon" title="重命名分组">
+              <button onClick={() => onRenameGroup(group)} className="btn btn-ghost btn-sm btn-icon" title={t('views.hosts.renameGroup')}>
                 <Icon name="edit" className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => onDeleteGroup(group)}
                 className="btn btn-ghost btn-sm btn-icon"
-                title="删除分组（主机保留）"
+                title={t('views.hosts.deleteGroup')}
               >
                 <Icon name="trash" className="w-3.5 h-3.5" />
               </button>
@@ -237,7 +240,7 @@ export const HostsView: React.FC<{
             <HostGrid>{shown.map(card)}</HostGrid>
           ) : (
             <div className="rounded-[12px] border border-dashed border-[var(--line-2)] p-4 text-center text-[12.5px] text-[var(--mut)]">
-              把主机卡片拖到这里，或在编辑主机时选择这个分组
+              {t('views.hosts.dropHint')}
             </div>
           ))}
       </section>
@@ -249,17 +252,17 @@ export const HostsView: React.FC<{
     <div className="@container max-w-[1720px] mx-auto px-8 py-8 space-y-5 fade-in">
       <section className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-[22px] font-semibold tracking-tight m-0 flex items-baseline gap-2.5">
-          主机
-          <span className="text-[13px] font-normal text-[var(--mut)] num">{hosts.length} 台</span>
+          {t('views.common.hosts')}
+          <span className="text-[13px] font-normal text-[var(--mut)] num">{t('views.hosts.count', { n: hosts.length })}</span>
         </h1>
         <div className="flex items-center gap-1">
           <button onClick={onNewGroup} className="btn btn-ghost btn-sm">
             <Icon name="folderPlus" className="w-3.5 h-3.5" />
-            <span>新建分组</span>
+            <span>{t('views.common.newGroup')}</span>
           </button>
           <button onClick={onAddHost} className="btn btn-primary btn-sm ml-1">
             <Icon name="plus" className="w-3.5 h-3.5" />
-            <span>添加主机</span>
+            <span>{t('views.common.addHost')}</span>
           </button>
         </div>
       </section>
@@ -271,12 +274,12 @@ export const HostsView: React.FC<{
             <div className="mx-auto w-fit">
               <Tile icon="server" hue="#7c6cff" />
             </div>
-            <div className="mt-4 text-[15px] font-semibold">还没有添加云主机</div>
-            <div className="mt-1 text-[13px] text-[var(--mut)]">支持密码与 SSH 密钥独立加密管理，可一键绕过本机 TUN 直连。</div>
+            <div className="mt-4 text-[15px] font-semibold">{t('views.hosts.emptyTitle')}</div>
+            <div className="mt-1 text-[13px] text-[var(--mut)]">{t('views.hosts.emptyDesc')}</div>
             <div className="mt-5">
               <button onClick={onAddHost} className="btn btn-primary">
                 <Icon name="plus" className="w-4 h-4" />
-                <span>添加第一台主机</span>
+                <span>{t('views.hosts.addFirst')}</span>
               </button>
             </div>
           </div>
@@ -295,7 +298,7 @@ export const HostsView: React.FC<{
             {providerOptions.length > 0 && (
               <>
                 <label htmlFor="hosts-provider" className="text-[12px] text-[var(--mut)] pl-1">
-                  云厂商
+                  {t('views.hosts.provider')}
                 </label>
                 <select
                   id="hosts-provider"
@@ -304,10 +307,10 @@ export const HostsView: React.FC<{
                   value={provider}
                   onChange={(e) => set({ provider: e.target.value })}
                 >
-                  <option value="all">全部</option>
+                  <option value="all">{t('views.common.all')}</option>
                   {providerOptions.map((o) => (
                     <option key={o.key} value={o.key}>
-                      {o.label}（{o.count}）
+                      {t('views.hosts.providerOption', { label: o.label, count: o.count })}
                     </option>
                   ))}
                 </select>
@@ -316,13 +319,15 @@ export const HostsView: React.FC<{
             <div className="seg">
               {STATUS_TABS.map(([k, label]) => (
                 <button key={k} className={filter.status === k ? 'on' : ''} onClick={() => set({ status: k })}>
-                  {label}
+                  {t(label)}
                 </button>
               ))}
             </div>
             <div className="flex-1" />
             <span className="text-[12px] text-[var(--mut)] num px-1.5 whitespace-nowrap">
-              {filtering ? `筛选后 ${visible.length} / 共 ${hosts.length}` : `共 ${hosts.length}`}
+              {filtering
+                ? t('views.common.filteredCount', { shown: visible.length, total: hosts.length })
+                : t('views.common.totalCount', { total: hosts.length })}
             </span>
             <div className="relative">
               <Icon
@@ -334,12 +339,12 @@ export const HostsView: React.FC<{
                 style={{ height: 32, width: 200, paddingLeft: 30 }}
                 value={filter.query}
                 onChange={(e) => set({ query: e.target.value })}
-                placeholder="名称、别名、IP 或系统"
+                placeholder={t('views.hosts.searchPlaceholder')}
               />
             </div>
             {filtering && (
               <button onClick={() => onFilterChange(EMPTY_HOST_FILTER)} className="btn btn-ghost btn-sm">
-                清除
+                {t('views.common.clear')}
               </button>
             )}
           </section>
@@ -352,9 +357,9 @@ export const HostsView: React.FC<{
             ) : (
               localHosts.length === 0 && (
                 <div className="panel p-8 text-center text-[13px] text-[var(--mut)]">
-                  没有符合筛选条件的主机。
+                  {t('views.hosts.noMatch')}
                   <button onClick={() => onFilterChange(EMPTY_HOST_FILTER)} className="btn btn-ghost btn-sm ml-2">
-                    清除筛选
+                    {t('views.common.clearFilter')}
                   </button>
                 </div>
               )
@@ -364,9 +369,9 @@ export const HostsView: React.FC<{
           ) : (
             localHosts.length === 0 && (
               <div className="panel p-8 text-center text-[13px] text-[var(--mut)]">
-                没有符合筛选条件的主机。
+                {t('views.hosts.noMatch')}
                 <button onClick={() => onFilterChange(EMPTY_HOST_FILTER)} className="btn btn-ghost btn-sm ml-2">
-                  清除筛选
+                  {t('views.common.clearFilter')}
                 </button>
               </div>
             )

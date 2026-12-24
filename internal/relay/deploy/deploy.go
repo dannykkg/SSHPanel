@@ -5,14 +5,15 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/relay/proto"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
@@ -89,7 +90,7 @@ func FindOrBuildGzippedBinary(binName, goarch string) ([]byte, error) {
 				)
 				if out, berr := cmd.CombinedOutput(); berr != nil {
 					_ = os.Remove(tmpBin)
-					return nil, fmt.Errorf("交叉编译 %s (linux/%s) 失败: %v (%s)", binName, goarch, berr, strings.TrimSpace(string(out)))
+					return nil, apperr.Wrap(berr, "relay.cross_compile_failed", "failed to cross-compile {bin} (linux/{arch}) ({output})", "bin", binName, "arch", goarch, "output", strings.TrimSpace(string(out)))
 				}
 				rawBin, rerr := os.ReadFile(tmpBin)
 				_ = os.Remove(tmpBin)
@@ -107,7 +108,7 @@ func FindOrBuildGzippedBinary(binName, goarch string) ([]byte, error) {
 		}
 	}
 
-	return nil, fmt.Errorf("未找到打包的 %s，请先执行 ./start.sh build 构建包含 Relay 组件的应用包", fileName)
+	return nil, apperr.New("relay.bundle_missing", "bundled {file} not found; run ./start.sh build to build an app package that includes the Relay components", "file", fileName)
 }
 
 func uploadBytesSFTP(ctx context.Context, pool *sshpool.Pool, hostID, remotePath string, data []byte) error {
@@ -117,7 +118,7 @@ func uploadBytesSFTP(ctx context.Context, pool *sshpool.Pool, hostID, remotePath
 	}
 	f, err := sc.Create(remotePath)
 	if err != nil {
-		return fmt.Errorf("SFTP 写入 %s 失败: %w", remotePath, err)
+		return apperr.Wrap(err, "relay.sftp_write_failed", "SFTP write to {path} failed", "path", remotePath)
 	}
 	_, werr := f.Write(data)
 	cerr := f.Close()
@@ -131,10 +132,10 @@ func uploadBytesSFTP(ctx context.Context, pool *sshpool.Pool, hostID, remotePath
 // and also stages bundled sp-node binaries into /var/lib/sp-relay/downloads for zero-GitHub inner-network installs.
 func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.HostMeta, req DeployRequest) (DeployResult, error) {
 	if meta.IsLocal {
-		return DeployResult{}, errors.New("不能将内置本机部署为公网 Relay，请选择一台公网 Linux 主机")
+		return DeployResult{}, apperr.New("relay.deploy_local_host", "the built-in local machine cannot be deployed as a public Relay; choose a public Linux host")
 	}
 	if meta.IsWindows() {
-		return DeployResult{}, errors.New("一键部署 Relay 目前仅支持 Linux (systemd) 主机")
+		return DeployResult{}, apperr.New("relay.deploy_linux_only", "one-click Relay deployment only supports Linux (systemd) hosts")
 	}
 	port := req.ListenPort
 	if port <= 0 {
@@ -145,17 +146,17 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 		publicHost = strings.TrimSpace(meta.Host)
 	}
 	if publicHost == "" {
-		return DeployResult{}, errors.New("缺少公网访问地址（IP 或域名）")
+		return DeployResult{}, apperr.New("relay.deploy_public_host_missing", "public address (IP or domain) is required")
 	}
 
 	// 1. Detect remote OS & architecture
 	probeOut, err := pool.Exec(ctx, meta.ID, "", `printf '%s|%s\n' "$(uname -s)" "$(uname -m)"`)
 	if err != nil {
-		return DeployResult{}, fmt.Errorf("探测目标主机架构失败: %w", err)
+		return DeployResult{}, apperr.Wrap(err, "relay.deploy_probe_failed", "failed to detect the target host architecture")
 	}
 	parts := strings.Split(strings.TrimSpace(probeOut), "|")
 	if len(parts) < 2 || !strings.EqualFold(strings.TrimSpace(parts[0]), "linux") {
-		return DeployResult{}, fmt.Errorf("目标主机系统为 %q，一键部署目前仅支持 Linux", strings.TrimSpace(probeOut))
+		return DeployResult{}, apperr.New("relay.deploy_os_unsupported", "target host OS is {os}; one-click deployment only supports Linux", "os", strconv.Quote(strings.TrimSpace(probeOut)))
 	}
 	var arch string
 	switch strings.ToLower(strings.TrimSpace(parts[1])) {
@@ -164,7 +165,7 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 	case "aarch64", "arm64":
 		arch = "arm64"
 	default:
-		return DeployResult{}, fmt.Errorf("不支持的目标 CPU 架构: %s", strings.TrimSpace(parts[1]))
+		return DeployResult{}, apperr.New("relay.deploy_arch_unsupported", "unsupported target CPU architecture: {arch}", "arch", strings.TrimSpace(parts[1]))
 	}
 
 	// 2. Locate bundled sp-relay binary
@@ -189,7 +190,7 @@ func DeploySelfHostedRelay(ctx context.Context, pool *sshpool.Pool, meta store.H
 
 	tmpRelayGz := fmt.Sprintf("/tmp/sp-relay-%d.gz", time.Now().UnixNano())
 	if err := uploadBytesSFTP(ctx, pool, meta.ID, tmpRelayGz, relayGz); err != nil {
-		return DeployResult{}, fmt.Errorf("上传 sp-relay 安装包失败: %w", err)
+		return DeployResult{}, apperr.Wrap(err, "relay.deploy_upload_failed", "failed to upload the sp-relay package")
 	}
 	uploadedTemps = append(uploadedTemps, tmpRelayGz)
 
@@ -277,7 +278,7 @@ EOF`, capLine),
 	)
 
 	if out, err := pool.ExecSudoWithStdin(ctx, meta.ID, "", strings.Join(installLines, "\n"), cfgJSON); err != nil {
-		return DeployResult{}, fmt.Errorf("安装并启动 sp-relay 服务失败: %w (%s)", err, strings.TrimSpace(out))
+		return DeployResult{}, apperr.Wrap(err, "relay.deploy_install_failed", "failed to install and start the sp-relay service ({output})", "output", strings.TrimSpace(out))
 	}
 	cleanupSuccess = true
 
@@ -301,7 +302,7 @@ EOF`, capLine),
 
 	if !req.NoTLS && fp == "" {
 		logs, _ := pool.ExecSudo(ctx, meta.ID, "", "journalctl -u sp-relay -n 25 --no-pager 2>/dev/null || true")
-		return DeployResult{}, fmt.Errorf("sp-relay 未在预期时间内生成 TLS 证书指纹，请检查服务日志：%s", strings.TrimSpace(logs))
+		return DeployResult{}, apperr.New("relay.deploy_no_fingerprint", "sp-relay did not produce a TLS certificate fingerprint in time; check the service logs: {logs}", "logs", strings.TrimSpace(logs))
 	}
 
 	scheme := "wss"
@@ -328,21 +329,21 @@ func ManageRemoteRelay(ctx context.Context, pool *sshpool.Pool, hostID, action s
 	switch action {
 	case "restart":
 		if out, err := pool.ExecSudo(ctx, hostID, "", "systemctl restart sp-relay"); err != nil {
-			return RemoteRelayStatus{}, fmt.Errorf("重启 sp-relay 失败: %w (%s)", err, strings.TrimSpace(out))
+			return RemoteRelayStatus{}, apperr.Wrap(err, "relay.restart_failed", "failed to restart sp-relay ({output})", "output", strings.TrimSpace(out))
 		}
 	case "stop":
 		if out, err := pool.ExecSudo(ctx, hostID, "", "systemctl stop sp-relay"); err != nil {
-			return RemoteRelayStatus{}, fmt.Errorf("停止 sp-relay 失败: %w (%s)", err, strings.TrimSpace(out))
+			return RemoteRelayStatus{}, apperr.Wrap(err, "relay.stop_failed", "failed to stop sp-relay ({output})", "output", strings.TrimSpace(out))
 		}
 	case "uninstall":
 		cmd := "systemctl disable --now sp-relay 2>/dev/null || true; rm -rf /etc/systemd/system/sp-relay.service /usr/local/bin/sp-relay /etc/sp-relay /var/lib/sp-relay; systemctl daemon-reload 2>/dev/null || true"
 		if out, err := pool.ExecSudo(ctx, hostID, "", cmd); err != nil {
-			return RemoteRelayStatus{}, fmt.Errorf("卸载清除 sp-relay 失败: %w (%s)", err, strings.TrimSpace(out))
+			return RemoteRelayStatus{}, apperr.Wrap(err, "relay.uninstall_failed", "failed to uninstall sp-relay ({output})", "output", strings.TrimSpace(out))
 		}
 		return RemoteRelayStatus{Installed: false, Active: false, ServiceState: "uninstalled"}, nil
 	case "status", "logs", "":
 	default:
-		return RemoteRelayStatus{}, fmt.Errorf("未知操作: %s", action)
+		return RemoteRelayStatus{}, apperr.New("relay.unknown_action", "unknown action: {action}", "action", action)
 	}
 
 	probeCmd := `

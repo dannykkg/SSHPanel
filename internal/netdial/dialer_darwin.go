@@ -4,8 +4,6 @@ package netdial
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net"
 	"strconv"
 	"strings"
@@ -13,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/net/route"
+
+	"sshpanel/internal/apperr"
 )
 
 const (
@@ -246,7 +246,7 @@ func resolveBypassDNS(ctx context.Context, host string, st LocalNetStatus) (net.
 		}
 		lastErr = err
 	}
-	return nil, fmt.Errorf("通过物理网卡 %s 解析域名 %s 失败: %w", st.PhysIface, host, lastErr)
+	return nil, apperr.Wrap(lastErr, "netdial.resolve_failed", "failed to resolve {host} via physical interface {iface}", "iface", st.PhysIface, "host", host)
 }
 
 func isLikelyOverlayOrForeignPrivate(ip net.IP, physSubnet string) bool {
@@ -285,7 +285,7 @@ func DialContext(ctx context.Context, host string, port int, bypassTun bool) (ne
 
 	st := DetectLocalNetStatus()
 	if st.PhysIndex == 0 {
-		return nil, errors.New("未检测到可用的活跃物理网卡，无法绕过 TUN 直连")
+		return nil, apperr.New("netdial.no_physical_iface", "no active physical network interface found; cannot bypass TUN")
 	}
 
 	targetIP := net.ParseIP(host)
@@ -306,7 +306,7 @@ func DialContext(ctx context.Context, host string, port int, bypassTun bool) (ne
 	network := "tcp4"
 	if targetIP.To4() == nil {
 		if !st.HasIPv6Default {
-			return nil, fmt.Errorf("物理网卡 %s 无 IPv6 默认路由，无法直连 IPv6 地址 %s", st.PhysIface, targetIP.String())
+			return nil, apperr.New("netdial.no_ipv6_route", "physical interface {iface} has no IPv6 default route; cannot connect directly to IPv6 address {ip}", "iface", st.PhysIface, "ip", targetIP.String())
 		}
 		network = "tcp6"
 	}
@@ -319,9 +319,9 @@ func DialContext(ctx context.Context, host string, port int, bypassTun bool) (ne
 	conn, err := d.DialContext(ctx, network, net.JoinHostPort(targetIP.String(), strconv.Itoa(port)))
 	if err != nil {
 		if isLikelyOverlayOrForeignPrivate(targetIP, st.PhysSubnet) {
-			return nil, fmt.Errorf("直连 %s 失败（%v）：目标地址可能是组网/VPN 内网地址，请尝试关闭该主机的「绕过 TUN」", targetIP.String(), err)
+			return nil, apperr.Wrap(err, "netdial.overlay_dial_failed", "direct connection to {ip} failed; the target may be an overlay network or VPN private address, try turning off \"Bypass TUN\" for this host", "ip", targetIP.String())
 		}
-		return nil, fmt.Errorf("通过物理网卡 %s 直连 %s:%d 失败: %w", st.PhysIface, targetIP.String(), port, err)
+		return nil, apperr.Wrap(err, "netdial.dial_failed", "failed to connect directly to {ip}:{port} via physical interface {iface}", "iface", st.PhysIface, "ip", targetIP.String(), "port", port)
 	}
 	return conn, nil
 }

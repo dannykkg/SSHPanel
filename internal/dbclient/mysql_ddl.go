@@ -2,18 +2,19 @@ package dbclient
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
+
+	"sshpanel/internal/apperr"
 )
 
 // BuildMySQLCreateTableDDL builds a CREATE TABLE statement from DDLTableSpec.
 func BuildMySQLCreateTableDDL(spec DDLTableSpec) (string, error) {
 	if strings.TrimSpace(spec.Table) == "" {
-		return "", errors.New("表名不能为空")
+		return "", apperr.New("dbclient.table_name_required", "table name cannot be empty")
 	}
 	if len(spec.Columns) == 0 {
-		return "", errors.New("至少需要定义一个字段")
+		return "", apperr.New("dbclient.column_required", "define at least one column")
 	}
 
 	var defs []string
@@ -23,7 +24,7 @@ func BuildMySQLCreateTableDDL(spec DDLTableSpec) (string, error) {
 			continue
 		}
 		if strings.TrimSpace(c.Name) == "" || strings.TrimSpace(c.Type) == "" {
-			return "", errors.New("字段名与字段类型不能为空")
+			return "", apperr.New("dbclient.column_name_type_required", "column name and type cannot be empty")
 		}
 		defs = append(defs, "  "+formatMySQLColDef(c))
 		if c.PrimaryKey {
@@ -31,7 +32,7 @@ func BuildMySQLCreateTableDDL(spec DDLTableSpec) (string, error) {
 		}
 	}
 	if len(defs) == 0 {
-		return "", errors.New("至少需要定义一个有效字段")
+		return "", apperr.New("dbclient.valid_column_required", "define at least one valid column")
 	}
 	if len(pks) > 0 {
 		defs = append(defs, fmt.Sprintf("  PRIMARY KEY (%s)", strings.Join(pks, ", ")))
@@ -78,7 +79,7 @@ func BuildMySQLCreateTableDDL(spec DDLTableSpec) (string, error) {
 // BuildMySQLAlterTableDDL builds an ALTER TABLE statement comparing desired columns/indexes.
 func BuildMySQLAlterTableDDL(spec DDLTableSpec) (string, error) {
 	if strings.TrimSpace(spec.Table) == "" {
-		return "", errors.New("表名不能为空")
+		return "", apperr.New("dbclient.table_name_required", "table name cannot be empty")
 	}
 	var ops []string
 	for _, c := range spec.Columns {
@@ -98,7 +99,7 @@ func BuildMySQLAlterTableDDL(spec DDLTableSpec) (string, error) {
 			continue
 		}
 		if name == "" || strings.TrimSpace(c.Type) == "" {
-			return "", errors.New("字段名与字段类型不能为空")
+			return "", apperr.New("dbclient.column_name_type_required", "column name and type cannot be empty")
 		}
 		if orig == "" {
 			ops = append(ops, fmt.Sprintf("  ADD COLUMN %s", formatMySQLColDef(c)))
@@ -144,7 +145,7 @@ func BuildMySQLAlterTableDDL(spec DDLTableSpec) (string, error) {
 		ops = append(ops, fmt.Sprintf("  %s %s (%s)", kind, quoteMySQLIdent(idxName), strings.Join(qCols, ", ")))
 	}
 	if len(ops) == 0 {
-		return "", errors.New("没有检测到表结构变更")
+		return "", apperr.New("dbclient.no_schema_changes", "no table structure changes detected")
 	}
 
 	target := quoteMySQLIdent(spec.Table)

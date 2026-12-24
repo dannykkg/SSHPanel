@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -19,6 +18,8 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 	"sshpanel/internal/vault"
@@ -229,7 +230,7 @@ func (m *Manager) getConnAndPassword(connID string) (store.DBConnMeta, string, e
 	}
 	meta, ok := m.store.GetDBConn(connID)
 	if !ok {
-		return store.DBConnMeta{}, "", fmt.Errorf("未找到数据库连接 %s", connID)
+		return store.DBConnMeta{}, "", apperr.New("dbclient.conn_not_found", "database connection {id} not found", "id", connID)
 	}
 	sec, err := m.vault.GetDBSecretCopy(connID)
 	if err != nil {
@@ -246,7 +247,7 @@ func (m *Manager) getMySQLDB(ctx context.Context, connID string) (*sql.DB, store
 		return nil, store.DBConnMeta{}, err
 	}
 	if meta.Engine != "mysql" {
-		return nil, meta, errors.New("该连接不是 MySQL / MariaDB")
+		return nil, meta, apperr.New("dbclient.not_mysql", "this connection is not MySQL / MariaDB")
 	}
 
 	m.mu.Lock()
@@ -307,7 +308,7 @@ func (m *Manager) openMySQL(ctx context.Context, meta store.DBConnMeta, pwd stri
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("连接 MySQL 失败: %w", err)
+		return nil, apperr.Wrap(err, "dbclient.mysql_connect_failed", "failed to connect to MySQL")
 	}
 	return db, nil
 }
@@ -318,7 +319,7 @@ func (m *Manager) getRedisClient(ctx context.Context, connID string, dbIndex int
 		return nil, store.DBConnMeta{}, err
 	}
 	if meta.Engine != "redis" {
-		return nil, meta, errors.New("该连接不是 Redis")
+		return nil, meta, apperr.New("dbclient.not_redis", "this connection is not Redis")
 	}
 	if dbIndex < 0 {
 		if n, err := strconv.Atoi(meta.DefaultDB); err == nil && n >= 0 {
@@ -381,7 +382,7 @@ func (m *Manager) openRedis(ctx context.Context, meta store.DBConnMeta, pwd stri
 	c := redis.NewClient(opts)
 	if err := c.Ping(ctx).Err(); err != nil {
 		_ = c.Close()
-		return nil, fmt.Errorf("连接 Redis 失败: %w", err)
+		return nil, apperr.Wrap(err, "dbclient.redis_connect_failed", "failed to connect to Redis")
 	}
 	return c, nil
 }
@@ -392,7 +393,7 @@ func (m *Manager) getPGDB(ctx context.Context, connID, dbName string) (*sql.DB, 
 		return nil, store.DBConnMeta{}, err
 	}
 	if meta.Engine != "postgres" {
-		return nil, meta, errors.New("该连接不是 PostgreSQL")
+		return nil, meta, apperr.New("dbclient.not_postgres", "this connection is not PostgreSQL")
 	}
 	if dbName == "" {
 		dbName = meta.DefaultDB
@@ -459,7 +460,7 @@ func (m *Manager) openPG(ctx context.Context, meta store.DBConnMeta, pwd, dbName
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("连接 PostgreSQL 失败: %w", err)
+		return nil, apperr.Wrap(err, "dbclient.postgres_connect_failed", "failed to connect to PostgreSQL")
 	}
 	return db, nil
 }
@@ -479,7 +480,7 @@ func (m *Manager) getMongoClient(ctx context.Context, connID string) (*mongo.Cli
 		return nil, store.DBConnMeta{}, err
 	}
 	if meta.Engine != "mongo" {
-		return nil, meta, errors.New("该连接不是 MongoDB")
+		return nil, meta, apperr.New("dbclient.not_mongo", "this connection is not MongoDB")
 	}
 
 	m.mu.Lock()
@@ -535,11 +536,11 @@ func (m *Manager) openMongo(ctx context.Context, meta store.DBConnMeta, pwd stri
 
 	c, err := mongo.Connect(opts)
 	if err != nil {
-		return nil, fmt.Errorf("连接 MongoDB 失败: %w", err)
+		return nil, apperr.Wrap(err, "dbclient.mongo_connect_failed", "failed to connect to MongoDB")
 	}
 	if err := c.Ping(ctx, nil); err != nil {
 		_ = c.Disconnect(context.Background())
-		return nil, fmt.Errorf("MongoDB 连通性校验失败: %w", err)
+		return nil, apperr.Wrap(err, "dbclient.mongo_ping_failed", "MongoDB connectivity check failed")
 	}
 	return c, nil
 }
@@ -607,9 +608,9 @@ func (m *Manager) TestConn(ctx context.Context, meta store.DBConnMeta, rawPasswo
 			return "", err
 		}
 		defer c.Disconnect(context.Background())
-		return "MongoDB 连接正常", nil
+		return i18n.T("dbclient.mongo_conn_ok"), nil
 	default:
-		return "", fmt.Errorf("不支持的数据库类型: %s", meta.Engine)
+		return "", apperr.New("dbclient.engine_unsupported", "unsupported database type: {engine}", "engine", meta.Engine)
 	}
 }
 

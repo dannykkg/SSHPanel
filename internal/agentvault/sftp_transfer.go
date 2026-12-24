@@ -24,16 +24,16 @@ func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
 	s.mu.Unlock()
 
 	if !ok || time.Now().After(entry.expiresAt) {
-		return RPCResponse{OK: false, Error: "session ticket 无效或已过期"}
+		return RPCResponse{OK: false, Error: "session ticket is invalid or expired"}
 	}
 	if err := s.vault.RequireUnlocked(); err != nil {
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	if pool == nil {
-		return RPCResponse{OK: false, Error: "SSH 连接池未初始化"}
+		return RPCResponse{OK: false, Error: "SSH connection pool is not initialized"}
 	}
 	if len(req.LocalPaths) == 0 {
-		return RPCResponse{OK: false, Error: "缺少传输路径参数"}
+		return RPCResponse{OK: false, Error: "missing transfer path arguments"}
 	}
 
 	s.vault.BeginActiveOp()
@@ -54,7 +54,7 @@ func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
 		return RPCResponse{OK: true}
 	case "download":
 		if len(req.LocalPaths) != 1 {
-			return RPCResponse{OK: false, Error: "下载目标必须是单个本地路径"}
+			return RPCResponse{OK: false, Error: "download destination must be a single local path"}
 		}
 		remotePaths := req.RemotePaths
 		if len(remotePaths) == 0 {
@@ -65,18 +65,18 @@ func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
 		}
 		return RPCResponse{OK: true}
 	default:
-		return RPCResponse{OK: false, Error: "不支持的传输方向"}
+		return RPCResponse{OK: false, Error: "unsupported transfer direction"}
 	}
 }
 
 func safeLocalChild(parent, name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-		return "", fmt.Errorf("非法的远端文件名: %q", name)
+		return "", fmt.Errorf("invalid remote file name: %q", name)
 	}
 	joined := filepath.Join(parent, name)
 	rel, err := filepath.Rel(parent, joined)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("非法的目标路径: %q", name)
+		return "", fmt.Errorf("invalid destination path: %q", name)
 	}
 	return joined, nil
 }
@@ -107,13 +107,13 @@ func SFTPUploadAll(sc *sftp.Client, localPaths []string, remoteDst string, recur
 
 func SFTPDownloadAll(sc *sftp.Client, remoteSrcs []string, localDst string, localIsDirHint, recursive bool) error {
 	if len(remoteSrcs) == 0 {
-		return errors.New("缺少远端源路径")
+		return errors.New("missing remote source path")
 	}
 	lInfo, lErr := os.Stat(localDst)
 	localIsDir := localIsDirHint || (lErr == nil && lInfo.IsDir()) || strings.HasSuffix(localDst, string(os.PathSeparator)) || strings.HasSuffix(localDst, "/")
 	if len(remoteSrcs) > 1 {
 		if lErr == nil && !lInfo.IsDir() {
-			return fmt.Errorf("下载多个文件时目标 %s 必须是目录", localDst)
+			return fmt.Errorf("destination %s must be a directory when downloading multiple files", localDst)
 		}
 		if err := os.MkdirAll(localDst, 0o755); err != nil {
 			return err
@@ -138,7 +138,7 @@ func sftpUploadAll(sc *sftp.Client, localPaths []string, remoteDst string, recur
 	dstIsDir := (dstErr == nil && dstInfo.IsDir()) || strings.HasSuffix(remoteDst, "/") || len(localPaths) > 1
 	if dstIsDir {
 		if err := sc.MkdirAll(remoteDst); err != nil {
-			return fmt.Errorf("创建远端目录 %s 失败: %w", remoteDst, err)
+			return fmt.Errorf("failed to create remote directory %s: %w", remoteDst, err)
 		}
 	}
 
@@ -149,7 +149,7 @@ func sftpUploadAll(sc *sftp.Client, localPaths []string, remoteDst string, recur
 		}
 		if info.IsDir() {
 			if !recursive {
-				return fmt.Errorf("%s 是目录，请加 -r 参数递归传输", lp)
+				return fmt.Errorf("%s is a directory; use -r to transfer recursively", lp)
 			}
 			targetDir := remoteDst
 			if dstIsDir {
@@ -206,7 +206,7 @@ func sftpUploadFile(sc *sftp.Client, localFile, remoteFile string, mode os.FileM
 	}
 	dst, err := sc.OpenFile(remoteFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return fmt.Errorf("写入远端文件 %s 失败: %w", remoteFile, err)
+		return fmt.Errorf("failed to write remote file %s: %w", remoteFile, err)
 	}
 	if _, err := io.Copy(dst, src); err != nil {
 		_ = dst.Close()
@@ -223,13 +223,13 @@ func sftpDownloadOne(sc *sftp.Client, remoteSrc, localDst string, localIsDir, re
 	remoteSrc = resolveRemotePath(sc, remoteSrc)
 	rInfo, err := sc.Stat(remoteSrc)
 	if err != nil {
-		return fmt.Errorf("读取远端路径 %s 失败: %w", remoteSrc, err)
+		return fmt.Errorf("failed to read remote path %s: %w", remoteSrc, err)
 	}
 	base := path.Base(strings.TrimSuffix(remoteSrc, "/"))
 
 	if rInfo.IsDir() {
 		if !recursive {
-			return errors.New("远端路径是目录，请加 -r 参数递归下载")
+			return errors.New("remote path is a directory; use -r to download recursively")
 		}
 		targetDir := localDst
 		if localIsDir {

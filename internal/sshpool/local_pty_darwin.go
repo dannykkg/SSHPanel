@@ -15,13 +15,14 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/store"
 )
 
 func openDarwinPTY(cols, rows int) (master *os.File, slave *os.File, err error) {
 	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("打开 /dev/ptmx 失败: %w", err)
+		return nil, nil, apperr.Wrap(err, "sshpool.pty_open_failed", "failed to open /dev/ptmx")
 	}
 	defer func() {
 		if err != nil {
@@ -31,25 +32,25 @@ func openDarwinPTY(cols, rows int) (master *os.File, slave *os.File, err error) 
 
 	fd := ptmx.Fd()
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, unix.TIOCPTYGRANT, 0); errno != 0 {
-		return nil, nil, fmt.Errorf("TIOCPTYGRANT 失败: %w", errno)
+		return nil, nil, fmt.Errorf("TIOCPTYGRANT failed: %w", errno)
 	}
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, unix.TIOCPTYUNLK, 0); errno != 0 {
-		return nil, nil, fmt.Errorf("TIOCPTYUNLK 失败: %w", errno)
+		return nil, nil, fmt.Errorf("TIOCPTYUNLK failed: %w", errno)
 	}
 
 	var nameBuf [128]byte
 	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, unix.TIOCPTYGNAME, uintptr(unsafe.Pointer(&nameBuf[0]))); errno != 0 {
-		return nil, nil, fmt.Errorf("TIOCPTYGNAME 失败: %w", errno)
+		return nil, nil, fmt.Errorf("TIOCPTYGNAME failed: %w", errno)
 	}
 	end := bytes.IndexByte(nameBuf[:], 0)
 	if end <= 0 {
-		return nil, nil, fmt.Errorf("获取 PTY 设备路径失败")
+		return nil, nil, apperr.New("sshpool.pty_name_failed", "failed to get PTY device path")
 	}
 	slaveName := string(nameBuf[:end])
 
 	pts, err := os.OpenFile(slaveName, os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("打开 PTY 从设备 %s 失败: %w", slaveName, err)
+		return nil, nil, apperr.Wrap(err, "sshpool.pty_slave_open_failed", "failed to open PTY device {path}", "path", slaveName)
 	}
 
 	ws := &unix.Winsize{
@@ -133,7 +134,7 @@ func (p *Pool) openLocalTerminal(_ context.Context, hostID, cwd, initCmd string,
 	if err := cmd.Start(); err != nil {
 		_ = slave.Close()
 		_ = master.Close()
-		return "", fmt.Errorf("启动本机终端失败: %w", err)
+		return "", apperr.Wrap(err, "sshpool.local_terminal_start_failed", "failed to start local terminal")
 	}
 	// Close parent's copy of slave fd so EOF propagates cleanly when shell exits.
 	_ = slave.Close()

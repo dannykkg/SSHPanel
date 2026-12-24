@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import type { HostGroup, HostMeta, HostMetrics, ServiceGroup, WorkbenchItem, WorkbenchLiveStatus } from '../types';
 import { Icon, Tile } from '../components/Icons';
 import { cloudProviderLabel } from '../utils/cloudProviders';
+import { useI18n } from '../i18n';
 import {
   CRIT_PCT,
   HOT_PCT,
@@ -112,6 +113,19 @@ const CardHead: React.FC<{
   </div>
 );
 
+/** Render a template containing {n} with the number as a styled node. */
+const splitN = (tmpl: string, node: React.ReactNode) => {
+  const i = tmpl.indexOf('{n}');
+  if (i < 0) return tmpl;
+  return (
+    <>
+      {tmpl.slice(0, i)}
+      {node}
+      {tmpl.slice(i + 3)}
+    </>
+  );
+};
+
 const ListLabel: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <div className="px-3 pt-1 text-[12px] font-medium text-[var(--mut)]">{children}</div>
 );
@@ -147,8 +161,19 @@ export const OverviewView: React.FC<{
   onAddService,
   onRefreshAll,
 }) => {
+  const { t } = useI18n();
   const hr = new Date().getHours();
-  const greet = hr < 5 ? '夜深了' : hr < 11 ? '早上好' : hr < 13 ? '中午好' : hr < 18 ? '下午好' : '晚上好';
+  const greet = t(
+    hr < 5
+      ? 'views.overview.greetLate'
+      : hr < 11
+      ? 'views.overview.greetMorning'
+      : hr < 13
+      ? 'views.overview.greetNoon'
+      : hr < 18
+      ? 'views.overview.greetAfternoon'
+      : 'views.overview.greetEvening',
+  );
   const hostMap = useMemo(() => new Map(hosts.map((h) => [h.id, h])), [hosts]);
   const knownGroupIds = useMemo(() => new Set(hostGroups.map((g) => g.id)), [hostGroups]);
 
@@ -165,26 +190,26 @@ export const OverviewView: React.FC<{
   const items: AttentionItem[] = [];
   for (const w of workbench) {
     const st = statusOf(w);
-    const hostName = hostMap.get(w.hostId)?.name || '未知主机';
+    const hostName = hostMap.get(w.hostId)?.name || t('views.overview.unknownHost');
     const detail = wbStatusMap[w.id]?.detail;
     if (st === 'offline') {
-      items.push({ key: `s-${w.id}`, sev: 'err', title: `${w.title} 离线`, sub: `${hostName} 无法连接`, go: '查看', run: () => onFocusService(w.id) });
+      items.push({ key: `s-${w.id}`, sev: 'err', title: t('views.overview.isOffline', { name: w.title }), sub: t('views.overview.unreachable', { host: hostName }), go: t('views.overview.view'), run: () => onFocusService(w.id) });
     } else if (st === 'attention') {
       items.push({
         key: `s-${w.id}`,
         sev: 'warn',
-        title: `${w.title} 需关注`,
+        title: t('views.overview.needsAttention', { name: w.title }),
         sub: `${hostName}${detail ? ` · ${detail}` : ''}`,
-        go: w.kind === 'git' ? '查看' : '看日志',
+        go: w.kind === 'git' ? t('views.overview.view') : t('views.overview.viewLogs'),
         run: () => (w.kind === 'git' ? onFocusService(w.id) : onWorkbenchAction(w, 'log')),
       });
     } else if (st === 'stopped') {
       items.push({
         key: `s-${w.id}`,
         sev: 'off',
-        title: `${w.title} 已停止`,
+        title: t('views.overview.isStopped', { name: w.title }),
         sub: `${hostName}${detail ? ` · ${detail}` : ''}`,
-        go: '查看',
+        go: t('views.overview.view'),
         run: () => onFocusService(w.id),
       });
     }
@@ -193,14 +218,14 @@ export const OverviewView: React.FC<{
   for (const h of hosts) {
     const m = metricsMap[h.id];
     const st = hostHealth(h, m);
-    const where = `${h.cloudProvider ? cloudProviderLabel(h.cloudProvider) : '未标记'} · ${h.host}`;
+    const where = `${h.cloudProvider ? cloudProviderLabel(h.cloudProvider) : t('views.common.untagged')} · ${h.host}`;
     if (st === 'offline') {
-      items.push({ key: `h-${h.id}`, sev: 'err', title: `${h.name} 离线`, sub: where, go: '查看主机', run: () => onSelectHost(h.id) });
+      items.push({ key: `h-${h.id}`, sev: 'err', title: t('views.overview.isOffline', { name: h.name }), sub: where, go: t('views.overview.viewHost'), run: () => onSelectHost(h.id) });
     } else if (m && (st === 'hot' || st === 'crit')) {
       const usage: [string, number][] = [
-        ['磁盘', m.diskPct],
+        [t('views.overview.disk'), m.diskPct],
         ['CPU', m.cpu],
-        ['内存', m.memPct],
+        [t('views.overview.mem'), m.memPct],
       ];
       usage
         .filter(([, v]) => v >= HOT_PCT)
@@ -208,9 +233,9 @@ export const OverviewView: React.FC<{
           items.push({
             key: `h-${h.id}-${k}`,
             sev: v >= CRIT_PCT ? 'err' : 'warn',
-            title: `${h.name} ${k} ${v}%`,
-            sub: `${h.cloudProvider ? cloudProviderLabel(h.cloudProvider) : '未标记'} · ${h.osName || h.host}`,
-            go: '查看主机',
+            title: t('views.overview.usage', { name: h.name, metric: k, pct: v }),
+            sub: `${h.cloudProvider ? cloudProviderLabel(h.cloudProvider) : t('views.common.untagged')} · ${h.osName || h.host}`,
+            go: t('views.overview.viewHost'),
             run: () => onSelectHost(h.id),
           }),
         );
@@ -222,7 +247,7 @@ export const OverviewView: React.FC<{
 
   // Only real service groups: the services page has no "未分组" tab to land on.
   const svcGroupRows = groups.map((g) => ({ id: g.id, name: g.name, ls: workbench.filter((w) => w.groupId === g.id) }));
-  const hostGroupRows = [...hostGroups.map((g) => ({ id: g.id, name: g.name })), { id: '', name: '未分组' }]
+  const hostGroupRows = [...hostGroups.map((g) => ({ id: g.id, name: g.name })), { id: '', name: t('views.common.ungrouped') }]
     .map((g) => ({ ...g, ls: hosts.filter((h) => !h.isLocal && hostGroupOf(h, knownGroupIds) === g.id) }))
     .filter((g) => g.ls.length > 0 || g.id !== '');
 
@@ -232,18 +257,20 @@ export const OverviewView: React.FC<{
         <div>
           <h1 className="text-[28px] font-semibold tracking-tight m-0">{greet}</h1>
           <p className="mt-2 text-[14px] text-[var(--mut)] m-0">
-            <span className="text-[var(--foreground)] font-medium num">{svcCount('running')}</span> 个服务运行中
+            {splitN(t('views.overview.svcRunning'), <span className="text-[var(--foreground)] font-medium num">{svcCount('running')}</span>)}
             {' · '}
-            <span className="num">
-              {onlineHosts}/{hosts.length}
-            </span>{' '}
-            台主机在线
+            {splitN(
+              t('views.overview.hostsOnline'),
+              <span className="num">
+                {onlineHosts}/{hosts.length}
+              </span>,
+            )}
           </p>
         </div>
         {hosts.length > 0 && (
           <button onClick={onRefreshAll} className="btn btn-ghost btn-sm">
             <Icon name="refresh" className="w-3.5 h-3.5" />
-            <span>刷新状态</span>
+            <span>{t('views.overview.refreshStatus')}</span>
           </button>
         )}
       </section>
@@ -260,14 +287,14 @@ export const OverviewView: React.FC<{
             {attention.length ? (
               <>
                 <Icon name="alert" className="w-3.5 h-3.5 text-[var(--warning)]" />
-                需要处理 <span className="num">{attention.length}</span> 项
-                <span className="font-normal text-[12.5px] text-[var(--mut)]">服务排在前面，按严重程度排序</span>
+                {splitN(t('views.overview.needAction'), <span className="num">{attention.length}</span>)}
+                <span className="font-normal text-[12.5px] text-[var(--mut)]">{t('views.overview.needActionHint')}</span>
               </>
             ) : (
               <>
                 <Icon name="check" className="w-3.5 h-3.5 text-[var(--success)]" />
-                一切正常
-                <span className="font-normal text-[12.5px] text-[var(--mut)]">没有离线主机或异常服务</span>
+                {t('views.overview.allGood')}
+                <span className="font-normal text-[12.5px] text-[var(--mut)]">{t('views.overview.allGoodHint')}</span>
               </>
             )}
           </div>
@@ -301,18 +328,18 @@ export const OverviewView: React.FC<{
           <CardHead
             icon="layers"
             hue="#7c6cff"
-            title="服务"
-            sub={`${workbench.length} 个关注的服务`}
+            title={t('views.common.services')}
+            sub={t('views.overview.svcSub', { n: workbench.length })}
             action={
               workbench.length > 0 ? (
                 <button onClick={() => onOpenServices({})} className="btn btn-secondary btn-sm">
-                  查看全部
+                  {t('views.overview.viewAll')}
                   <Icon name="chevronRight" className="w-3 h-3" />
                 </button>
               ) : (
                 <button onClick={onAddService} className="btn btn-primary btn-sm">
                   <Icon name="plus" className="w-3.5 h-3.5" />
-                  添加服务
+                  {t('views.common.addService')}
                 </button>
               )
             }
@@ -320,25 +347,25 @@ export const OverviewView: React.FC<{
           {workbench.length > 0 ? (
             <>
               <div className="grid grid-cols-2 @2xl:grid-cols-4 gap-3">
-                <Stat value={svcCount('running')} label="运行中" tone="ok" onClick={() => onOpenServices({ status: 'running' })} />
-                <Stat value={svcCount('attention')} label="需关注" tone="warn" onClick={() => onOpenServices({ status: 'attention' })} />
-                <Stat value={svcCount('stopped')} label="已停止" tone="off" onClick={() => onOpenServices({ status: 'stopped' })} />
-                <Stat value={svcCount('offline')} label="离线" tone="err" onClick={() => onOpenServices({ status: 'offline' })} />
+                <Stat value={svcCount('running')} label={t('views.common.stRunning')} tone="ok" onClick={() => onOpenServices({ status: 'running' })} />
+                <Stat value={svcCount('attention')} label={t('views.common.stAttention')} tone="warn" onClick={() => onOpenServices({ status: 'attention' })} />
+                <Stat value={svcCount('stopped')} label={t('views.common.stStopped')} tone="off" onClick={() => onOpenServices({ status: 'stopped' })} />
+                <Stat value={svcCount('offline')} label={t('common.offline')} tone="err" onClick={() => onOpenServices({ status: 'offline' })} />
               </div>
               {svcGroupRows.length > 0 && (
                 <div className="flex flex-col gap-1 -mx-2">
-                  <ListLabel>按分组 · {svcGroupRows.length}</ListLabel>
+                  <ListLabel>{t('views.overview.byGroup', { n: svcGroupRows.length })}</ListLabel>
                   {svcGroupRows.map((g) => {
                     const bad = g.ls.filter((w) => statusOf(w) !== 'running' && statusOf(w) !== 'checking').length;
                     return (
                       <GroupRow
                         key={g.id}
                         name={g.name}
-                        badge={bad ? `${bad} 个异常` : undefined}
+                        badge={bad ? t('views.overview.svcIssues', { n: bad }) : undefined}
                         badgeTone="warn"
                         good={g.ls.filter((w) => statusOf(w) === 'running').length}
                         total={g.ls.length}
-                        unit="运行"
+                        unit={t('views.overview.unitRunning')}
                         onClick={() => onOpenServices({ groupId: g.id })}
                       />
                     );
@@ -348,7 +375,7 @@ export const OverviewView: React.FC<{
             </>
           ) : (
             <div className="flex-1 grid place-items-center rounded-[12px] border border-dashed border-[var(--line-2)] p-8 text-[13px] text-[var(--mut)] text-center">
-              还没有关注的服务。选一台主机、挑个目录，启动脚本会被自动识别。
+              {t('views.overview.svcEmpty')}
             </div>
           )}
         </div>
@@ -357,41 +384,41 @@ export const OverviewView: React.FC<{
           <CardHead
             icon="server"
             hue="#38bdf8"
-            title="主机"
-            sub={`${hosts.length} 台，含本机`}
+            title={t('views.common.hosts')}
+            sub={t('views.overview.hostSub', { n: hosts.length })}
             action={
               hosts.some((h) => !h.isLocal) ? (
                 <button onClick={() => onOpenHosts({})} className="btn btn-secondary btn-sm">
-                  查看全部
+                  {t('views.overview.viewAll')}
                   <Icon name="chevronRight" className="w-3 h-3" />
                 </button>
               ) : (
                 <button onClick={onAddHost} className="btn btn-primary btn-sm">
                   <Icon name="plus" className="w-3.5 h-3.5" />
-                  添加主机
+                  {t('views.common.addHost')}
                 </button>
               )
             }
           />
           <div className="grid grid-cols-3 gap-3">
-            <Stat value={onlineHosts} label="在线" tone="ok" onClick={() => onOpenHosts({ status: 'online' })} />
-            <Stat value={offlineHosts} label="离线" tone="err" onClick={() => onOpenHosts({ status: 'offline' })} />
-            <Stat value={hotHosts} label="占用过高" tone="warn" onClick={() => onOpenHosts({ status: 'hot' })} />
+            <Stat value={onlineHosts} label={t('common.online')} tone="ok" onClick={() => onOpenHosts({ status: 'online' })} />
+            <Stat value={offlineHosts} label={t('common.offline')} tone="err" onClick={() => onOpenHosts({ status: 'offline' })} />
+            <Stat value={hotHosts} label={t('views.common.hot')} tone="warn" onClick={() => onOpenHosts({ status: 'hot' })} />
           </div>
           {hostGroups.length > 0 && (
             <div className="flex flex-col gap-1 -mx-2">
-              <ListLabel>按分组 · {hostGroupRows.length}</ListLabel>
+              <ListLabel>{t('views.overview.byGroup', { n: hostGroupRows.length })}</ListLabel>
               {hostGroupRows.map((g) => {
                 const bad = g.ls.filter((h) => hostNeedsAttention(h, metricsMap[h.id])).length;
                 return (
                   <GroupRow
                     key={g.id || '__none'}
                     name={g.name}
-                    badge={bad ? `${bad} 台异常` : undefined}
+                    badge={bad ? t('views.common.hostIssues', { n: bad }) : undefined}
                     badgeTone="err"
                     good={g.ls.filter((h) => metricsMap[h.id]?.online).length}
                     total={g.ls.length}
-                    unit="在线"
+                    unit={t('views.overview.unitOnline')}
                     onClick={() => onOpenHosts({ groupId: g.id })}
                   />
                 );

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"path"
@@ -18,7 +17,9 @@ import (
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"sshpanel/internal/agentvault"
+	"sshpanel/internal/apperr"
 	"sshpanel/internal/dbclient"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/localmon"
 	"sshpanel/internal/netdial"
 	relayClient "sshpanel/internal/relay/client"
@@ -66,24 +67,24 @@ type termEventBuf struct {
 }
 
 type App struct {
-	ctx              context.Context
-	store            *store.Store
-	vault            *vault.Vault
-	pool             *sshpool.Pool
-	relayMgr         *relayClient.Manager
-	nodeAgent        *relayNode.Agent
-	dbMgr            *dbclient.Manager
-	localMon         *localmon.Collector
-	agentSrv         *agentvault.Server
-	tray             *sysTray
-	forceQuit        atomic.Bool
-	trayNotified     atomic.Bool
-	refreshing       atomic.Bool
-	refreshPending   atomic.Bool
-	skipConfirmMu    sync.Mutex
-	skipConfirmUntil map[string]time.Time
-	transfersMu      sync.Mutex
-	transfers        map[string]context.CancelFunc
+	ctx                context.Context
+	store              *store.Store
+	vault              *vault.Vault
+	pool               *sshpool.Pool
+	relayMgr           *relayClient.Manager
+	nodeAgent          *relayNode.Agent
+	dbMgr              *dbclient.Manager
+	localMon           *localmon.Collector
+	agentSrv           *agentvault.Server
+	tray               *sysTray
+	forceQuit          atomic.Bool
+	trayNotified       atomic.Bool
+	refreshing         atomic.Bool
+	refreshPending     atomic.Bool
+	skipConfirmMu      sync.Mutex
+	skipConfirmUntil   map[string]time.Time
+	transfersMu        sync.Mutex
+	transfers          map[string]context.CancelFunc
 	eventBufMu         sync.Mutex
 	streamBufs         map[string]*streamEventBuf
 	termBufs           map[string]*termEventBuf
@@ -106,6 +107,9 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.store = st
 	settings := st.GetSettings()
+	if settings.Language != "" {
+		i18n.SetLang(settings.Language)
+	}
 
 	v := vault.NewVault(st.DataDir(), settings.AutoLockMinutes)
 	st.BindSecureBackend(v)
@@ -229,8 +233,8 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 		wailsRuntime.WindowHide(ctx)
 		if a.tray != nil && a.trayNotified.CompareAndSwap(false, true) {
 			a.tray.Notify(
-				"SSHPanel 已最小化到系统托盘",
-				"本机 Relay 节点仍在后台保持在线。点击右下角托盘图标可重新打开，右键可彻底退出。",
+				i18n.T("app.tray.minimized_title"),
+				i18n.T("app.tray.minimized_body"),
 			)
 		}
 		return true
@@ -339,6 +343,26 @@ func (a *App) SaveSettings(cfg store.Settings) error {
 	return nil
 }
 
+// SetLanguage stores the UI language preference ("" = follow system, "zh-CN", "en").
+// It is allowed while the vault is locked so the lock screen can switch language.
+func (a *App) SetLanguage(pref string) error {
+	switch pref {
+	case "", i18n.ZH, i18n.EN:
+	default:
+		return apperr.New("settings.invalid_language", "unsupported language: {lang}", "lang", pref)
+	}
+	return a.store.SetLanguage(pref, a.vault.State() == vault.StateUnlocked)
+}
+
+// SetUILanguage tells the backend which language the frontend is showing, so tray
+// menus, native dialogs and notifications match. It is not persisted.
+func (a *App) SetUILanguage(lang string) {
+	i18n.SetLang(lang)
+	if a.nodeAgent != nil {
+		a.updateTrayStatus(a.nodeAgent.Status())
+	}
+}
+
 // --- Git Credentials ---
 
 func (a *App) ListGitCreds() []store.GitCredMeta {
@@ -381,7 +405,15 @@ func (a *App) DeleteGitCred(id string) error {
 // --- Hosts, Groups, Workbench ---
 
 func (a *App) ListHosts() []store.HostMeta {
-	return a.store.ListHosts()
+	hosts := a.store.ListHosts()
+	// The built-in local host keeps whatever default name it was created with; show it
+	// in the current UI language unless the user renamed it.
+	for i := range hosts {
+		if hosts[i].IsLocal && (hosts[i].Name == i18n.TL(i18n.ZH, "store.local_host_name") || hosts[i].Name == i18n.TL(i18n.EN, "store.local_host_name")) {
+			hosts[i].Name = i18n.T("store.local_host_name")
+		}
+	}
+	return hosts
 }
 
 func (a *App) TestAndFetchHostKey(meta store.HostMeta, secInput HostSecretInput) (sshpool.TestConnectResult, error) {
@@ -444,7 +476,7 @@ func (a *App) DeleteHost(id string) error {
 		return err
 	}
 	if store.IsLocalHostID(id) {
-		return errors.New("内置本机节点不可删除")
+		return apperr.New("app.local_host_undeletable", "the built-in local node cannot be deleted")
 	}
 	for _, c := range a.store.ListDBConns(id) {
 		a.dbMgr.CloseConn(c.ID)
@@ -460,11 +492,11 @@ func (a *App) ToggleHostBypassTun(id string) (store.HostMeta, error) {
 		return store.HostMeta{}, err
 	}
 	if store.IsLocalHostID(id) {
-		return store.HostMeta{}, errors.New("本机节点无需绕过 TUN")
+		return store.HostMeta{}, apperr.New("app.local_host_no_bypass_tun", "the local node does not need to bypass TUN")
 	}
 	meta, ok := a.store.GetHost(id)
 	if !ok {
-		return store.HostMeta{}, errors.New("主机不存在")
+		return store.HostMeta{}, apperr.New("app.host_not_found", "host not found")
 	}
 	meta.BypassTun = !meta.BypassTun
 	saved, err := a.store.SaveHost(meta)
@@ -492,7 +524,7 @@ func (a *App) UpdateHostNginxDir(hostID, nginxDir string) (store.HostMeta, error
 func (a *App) OpenExternalURL(rawURL string) error {
 	u := strings.TrimSpace(rawURL)
 	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
-		return errors.New("仅支持 http:// 或 https:// 网址")
+		return apperr.New("app.url_scheme_unsupported", "only http:// or https:// URLs are supported")
 	}
 	if a.ctx != nil {
 		wailsRuntime.BrowserOpenURL(a.ctx, u)
@@ -502,7 +534,7 @@ func (a *App) OpenExternalURL(rawURL string) error {
 
 func (a *App) CollectHostMetrics(hostID string) sshpool.HostMetrics {
 	if err := a.vault.RequireUnlocked(); err != nil {
-		return sshpool.HostMetrics{HostID: hostID, Error: err.Error()}
+		return sshpool.HostMetrics{HostID: hostID, Error: err.Error(), ErrorInfo: apperr.ToPayload(err)}
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 8*time.Second)
 	defer cancel()
@@ -666,7 +698,7 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		}
 	}
 	if item == nil {
-		return "", errors.New("未找到该工作台项")
+		return "", apperr.New("app.workbench_item_not_found", "workspace item not found")
 	}
 
 	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
@@ -689,7 +721,7 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		if action == "reload" {
 			ok, out := services.TestNginx(ctx, a.pool, item.HostID)
 			if !ok {
-				return out, errors.New("nginx -t 语法校验失败: " + out)
+				return out, apperr.New("app.nginx_test_failed", "nginx -t syntax check failed: {output}", "output", out)
 			}
 			return services.ReloadNginx(ctx, a.pool, item.HostID)
 		}
@@ -738,7 +770,7 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		return "", nil
 	case "custom":
 		if item.CustomCmds == nil {
-			return "", errors.New("未配置自定义执行命令")
+			return "", apperr.New("app.custom_cmds_missing", "no custom commands configured")
 		}
 		var cmd string
 		switch action {
@@ -761,12 +793,12 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 			}
 		case "log":
 			if item.CustomCmds.LogPath == "" {
-				return "", errors.New("未配置日志文件路径")
+				return "", apperr.New("app.log_path_missing", "no log file path configured")
 			}
 			return a.pool.TailFile(ctx, item.HostID, item.CustomCmds.LogPath, sshpool.DefaultLogFetchLines)
 		}
 		if strings.TrimSpace(cmd) == "" {
-			return "", errors.New("对应命令为空")
+			return "", apperr.New("app.command_empty", "the command for this action is empty")
 		}
 		var out string
 		var err error
@@ -780,7 +812,7 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		}
 		return out, err
 	}
-	return "", errors.New("不支持的操作类型")
+	return "", apperr.New("app.action_unsupported", "unsupported action: {action}", "action", action)
 }
 
 func (a *App) RunWorkbenchQuickAction(itemID, actionID string) (string, error) {
@@ -799,10 +831,10 @@ func (a *App) RunWorkbenchQuickAction(itemID, actionID string) (string, error) {
 					return a.pool.Exec(ctx, w.HostID, w.Workdir, qa.Cmd+" 2>&1")
 				}
 			}
-			return "", errors.New("未找到该快捷动作")
+			return "", apperr.New("app.quick_action_not_found", "quick action not found")
 		}
 	}
-	return "", errors.New("未找到该工作台卡片")
+	return "", apperr.New("app.workbench_card_not_found", "workspace card not found")
 }
 
 // --- SFTP ---
@@ -913,7 +945,7 @@ func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 	sanitizeMacWindowAppearance()
 	home, _ := os.UserHomeDir()
 	files, err := wailsRuntime.OpenMultipleFilesDialog(a.ctx, wailsRuntime.OpenDialogOptions{
-		Title:            "选择要上传到 " + remoteDir + " 的文件",
+		Title:            i18n.T("app.dialog.upload_files", "dir", remoteDir),
 		DefaultDirectory: home,
 	})
 	if err != nil || len(files) == 0 {
@@ -963,7 +995,7 @@ func (a *App) UploadFilesDialog(hostID, remoteDir string) (int, error) {
 				if errors.Is(err, context.Canceled) {
 					tp.Canceled = true
 				} else {
-					tp.Err = err.Error()
+					tp.Err, tp.ErrInfo = err.Error(), apperr.ToPayload(err)
 				}
 				wailsRuntime.EventsEmit(a.ctx, "sftp:progress", tp)
 			}
@@ -994,7 +1026,7 @@ func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
 	sanitizeMacWindowAppearance()
 	baseName := path.Base(strings.TrimSuffix(strings.ReplaceAll(remotePath, `\`, "/"), "/"))
 	localPath, err := wailsRuntime.SaveFileDialog(a.ctx, wailsRuntime.SaveDialogOptions{
-		Title:                "保存远程文件到本地",
+		Title:                i18n.T("app.dialog.save_remote_file"),
 		DefaultDirectory:     defaultDownloadDir(),
 		DefaultFilename:      baseName,
 		CanCreateDirectories: true,
@@ -1031,7 +1063,7 @@ func (a *App) DownloadFileDialog(hostID, remotePath string) (string, error) {
 			if errors.Is(err, context.Canceled) {
 				tp.Canceled = true
 			} else {
-				tp.Err = err.Error()
+				tp.Err, tp.ErrInfo = err.Error(), apperr.ToPayload(err)
 			}
 			wailsRuntime.EventsEmit(a.ctx, "sftp:progress", tp)
 		}
@@ -1048,14 +1080,14 @@ func (a *App) DownloadPathsDialog(hostID string, remotePaths []string) (sshpool.
 		return sshpool.DownloadBatchResult{}, err
 	}
 	if len(remotePaths) == 0 {
-		return sshpool.DownloadBatchResult{}, errors.New("请先选择要下载的文件或文件夹")
+		return sshpool.DownloadBatchResult{}, apperr.New("app.download_nothing_selected", "select files or folders to download first")
 	}
 	sanitizeMacWindowAppearance()
-	title := fmt.Sprintf("选择保存 %d 项的目标文件夹", len(remotePaths))
-	displayName := fmt.Sprintf("%d 项", len(remotePaths))
+	title := i18n.T("app.dialog.save_items", "count", len(remotePaths))
+	displayName := i18n.T("app.dialog.items_count", "count", len(remotePaths))
 	if len(remotePaths) == 1 {
 		displayName = path.Base(strings.TrimSuffix(strings.ReplaceAll(remotePaths[0], `\`, "/"), "/"))
-		title = "选择保存 " + displayName + " 的目标文件夹"
+		title = i18n.T("app.dialog.save_item", "name", displayName)
 	}
 	localDir, err := wailsRuntime.OpenDirectoryDialog(a.ctx, wailsRuntime.OpenDialogOptions{
 		Title:                title,
@@ -1250,7 +1282,7 @@ func (a *App) DeleteGitRepo(id string) error {
 func (a *App) InspectGitRepo(repoID string) (services.GitRepoStatus, error) {
 	binding, ok := a.store.GetGitRepo(repoID)
 	if !ok {
-		return services.GitRepoStatus{}, errors.New("仓库不存在")
+		return services.GitRepoStatus{}, apperr.New("app.git_repo_not_found", "repository not found")
 	}
 	ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
 	defer cancel()
@@ -1415,7 +1447,7 @@ func (a *App) SetAgentGlobal(enabled bool) error {
 		return err
 	}
 	if !enabled && a.agentSrv != nil {
-		a.agentSrv.RevokeAllApprovals("AI 鉴权总开关已关闭")
+		a.agentSrv.RevokeAllApprovals("AI approval master switch was turned off")
 	}
 	return nil
 }
@@ -1425,11 +1457,11 @@ func (a *App) SetHostAllowAgent(hostID string, allow bool) (store.HostMeta, erro
 		return store.HostMeta{}, err
 	}
 	if store.IsLocalHostID(hostID) {
-		return store.HostMeta{}, errors.New("内置本机节点不支持 AI 鉴权代理")
+		return store.HostMeta{}, apperr.New("app.local_host_no_agent", "the built-in local node does not support the AI approval proxy")
 	}
 	meta, ok := a.store.GetHost(hostID)
 	if !ok {
-		return store.HostMeta{}, errors.New("主机不存在")
+		return store.HostMeta{}, apperr.New("app.host_not_found", "host not found")
 	}
 	meta.AllowAgent = allow
 	saved, err := a.store.SaveHost(meta)
@@ -1478,7 +1510,7 @@ func (a *App) GetAgentLogs() []agentvault.AgentLog {
 
 func (a *App) SimulateAgentCheck(alias string) agentvault.AgentLog {
 	if a.agentSrv == nil {
-		return agentvault.AgentLog{Host: alias, OK: false, Mech: "服务未启动"}
+		return agentvault.AgentLog{Host: alias, OK: false, Mech: i18n.T("app.agent.service_not_started")}
 	}
 	return a.agentSrv.SimulateAgentCheck(alias)
 }

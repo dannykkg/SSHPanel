@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { payloadText } from '../i18n/errors';
 import type { NginxConfSummary, NginxDoc, NginxNode, NginxSaveResult } from '../types';
 import { Icon, Tile } from './Icons';
+import { t as tr, useI18n } from '../i18n';
 
 interface Props {
   nginxList: NginxConfSummary[];
@@ -75,7 +77,7 @@ function makePresetChild(kind: 'directive' | 'proxy' | 'ws' | 'cache' | 'server'
       kind: 'block',
       key: 'location',
       args: '/api/',
-      title: '反向代理 · /api/',
+      title: tr('config.nginx.titleProxy', { path: '/api/' }),
       enabled: true,
       children: [
         { id: uid(), kind: 'directive', key: 'proxy_pass', value: 'http://127.0.0.1:8080/', enabled: true },
@@ -106,7 +108,7 @@ function makePresetChild(kind: 'directive' | 'proxy' | 'ws' | 'cache' | 'server'
       kind: 'block',
       key: 'location',
       args: '/assets/',
-      title: '静态缓存 · /assets/',
+      title: tr('config.nginx.titleCache', { path: '/assets/' }),
       enabled: true,
       children: [
         { id: uid(), kind: 'directive', key: 'expires', value: '30d', enabled: true },
@@ -118,7 +120,7 @@ function makePresetChild(kind: 'directive' | 'proxy' | 'ws' | 'cache' | 'server'
     id: uid(),
     kind: 'block',
     key: 'server',
-    title: '站点 · example.com (:80)',
+    title: tr('config.nginx.titleSite', { domain: 'example.com', port: 80 }),
     enabled: true,
     children: [
       { id: uid(), kind: 'directive', key: 'listen', value: '80', enabled: true },
@@ -128,7 +130,7 @@ function makePresetChild(kind: 'directive' | 'proxy' | 'ws' | 'cache' | 'server'
         kind: 'block',
         key: 'location',
         args: '/',
-        title: '路由 · /',
+        title: tr('config.nginx.titleRoute', { path: '/' }),
         enabled: true,
         children: [
           { id: uid(), kind: 'directive', key: 'root', value: 'html', enabled: true },
@@ -157,6 +159,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
   onSaveAndReload,
   onPin,
 }) => {
+  const { t } = useI18n();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [showComments, setShowComments] = useState(false);
 
@@ -204,7 +207,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
               type="checkbox"
               className="swc"
               checked={node.enabled}
-              title={node.enabled ? '点击注释禁用该配置项' : '点击取消注释启用该配置项'}
+              title={node.enabled ? t('config.nginx.directiveDisable') : t('config.nginx.directiveEnable')}
               onChange={() => mutateNode(node.id, (cur) => ({ ...cur, enabled: !cur.enabled }))}
             />
           </div>
@@ -213,7 +216,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
             className="mono text-[12.5px] font-medium bg-transparent outline-none w-[170px] shrink-0 pt-1 text-[var(--foreground)] focus:text-[var(--acc)]"
             value={node.key || ''}
             onChange={(e) => mutateNode(node.id, (cur) => ({ ...cur, key: e.target.value }))}
-            placeholder="指令名"
+            placeholder={t('config.nginx.directivePlaceholder')}
             spellCheck={false}
           />
 
@@ -234,7 +237,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
                 value={node.value || ''}
                 spellCheck={false}
                 onChange={(e) => mutateNode(node.id, (cur) => ({ ...cur, value: e.target.value }))}
-                placeholder="配置值"
+                placeholder={t('config.nginx.valuePlaceholder')}
               />
             )}
           </div>
@@ -243,7 +246,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
             type="button"
             onClick={() => mutateNode(node.id, () => null)}
             className="btn btn-danger btn-sm btn-icon reveal shrink-0"
-            title="删除该配置项"
+            title={t('config.nginx.deleteDirective')}
           >
             <Icon name="trash" className="w-3.5 h-3.5" />
           </button>
@@ -279,11 +282,11 @@ export const NginxEditorPanel: React.FC<Props> = ({
               <span className="text-[13.5px] font-semibold truncate">
                 {node.title || `${node.key} ${node.args || ''}`.trim()}
               </span>
-              {!node.enabled && <span className="pill">已注释禁用</span>}
+              {!node.enabled && <span className="pill">{t('config.nginx.commentedOut')}</span>}
               <span className="text-[12px] text-[var(--mut)] num">
-                {dirCount > 0 ? `${dirCount} 项` : ''}
+                {dirCount > 0 ? t('config.nginx.dirCount', { count: dirCount }) : ''}
                 {dirCount > 0 && subBlkCount > 0 ? ' · ' : ''}
-                {subBlkCount > 0 ? `${subBlkCount} 子块` : ''}
+                {subBlkCount > 0 ? t('config.nginx.subBlocks', { count: subBlkCount }) : ''}
               </span>
             </div>
           </button>
@@ -298,10 +301,10 @@ export const NginxEditorPanel: React.FC<Props> = ({
                 mutateNode(node.id, (cur) => ({
                   ...cur,
                   args: e.target.value,
-                  title: `路由 · ${e.target.value}`,
+                  title: t('config.nginx.titleRoute', { path: e.target.value }),
                 }))
               }
-              placeholder="匹配路径"
+              placeholder={t('config.nginx.matchPath')}
               spellCheck={false}
             />
           )}
@@ -311,7 +314,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
               type="button"
               onClick={() => mutateNode(node.id, () => null)}
               className="btn btn-danger btn-sm btn-icon reveal"
-              title="删除该模块"
+              title={t('config.nginx.deleteBlock')}
             >
               <Icon name="trash" className="w-3.5 h-3.5" />
             </button>
@@ -321,7 +324,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
             type="checkbox"
             className="swc"
             checked={node.enabled}
-            title={node.enabled ? '停用并注释整个模块' : '启用该模块'}
+            title={node.enabled ? t('config.nginx.blockDisable') : t('config.nginx.blockEnable')}
             onChange={() => mutateNode(node.id, (cur) => ({ ...cur, enabled: !cur.enabled }))}
           />
 
@@ -354,7 +357,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
                 onClick={() => addChild(node.id, 'directive')}
               >
                 <Icon name="plus" className="w-3 h-3" />
-                添加配置项
+                {t('config.nginx.addDirective')}
               </button>
               {node.key === 'http' && (
                 <button
@@ -364,7 +367,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
                   onClick={() => addChild(node.id, 'server')}
                 >
                   <Icon name="globe" className="w-3 h-3" />
-                  新增站点 (server)
+                  {t('config.nginx.addSite')}
                 </button>
               )}
               {node.key === 'server' && (
@@ -376,7 +379,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
                     onClick={() => addChild(node.id, 'proxy')}
                   >
                     <Icon name="route" className="w-3 h-3" />
-                    反向代理
+                    {t('config.nginx.reverseProxy')}
                   </button>
                   <button
                     type="button"
@@ -394,7 +397,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
                     onClick={() => addChild(node.id, 'cache')}
                   >
                     <Icon name="box" className="w-3 h-3" />
-                    静态缓存
+                    {t('config.nginx.staticCache')}
                   </button>
                 </>
               )}
@@ -408,7 +411,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
   if (loading) {
     return (
       <div className="panel p-12 text-center text-[13px] text-[var(--mut)]">
-        正在扫描 Nginx 配置…
+        {t('config.nginx.scanning')}
       </div>
     );
   }
@@ -419,9 +422,11 @@ export const NginxEditorPanel: React.FC<Props> = ({
         <div className="mx-auto w-fit">
           <Tile icon="globe" hue="#94a3b8" />
         </div>
-        <div className="mt-4 text-[15px] font-semibold">未发现 Nginx 配置文件</div>
+        <div className="mt-4 text-[15px] font-semibold">{t('config.nginx.noConfTitle')}</div>
         <div className="mt-1 text-[13px] text-[var(--mut)]">
-          当前路径 <span className="mono">{nginxDir || '/etc/nginx/conf.d'}</span> 下未找到配置，请在上方点「自动探测」或输入你的 Nginx 目录/文件路径。
+          {t('config.nginx.noConfDesc').split('{dir}')[0]}
+          <span className="mono">{nginxDir || '/etc/nginx/conf.d'}</span>
+          {t('config.nginx.noConfDesc').split('{dir}')[1]}
         </div>
       </div>
     );
@@ -446,7 +451,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
             </div>
             <div className="mt-1 flex items-center justify-between text-[12px] text-[var(--mut)]">
               <span className="mono truncate">{c.name}</span>
-              <span className="shrink-0">{c.blocks} 模块</span>
+              <span className="shrink-0">{t('config.nginx.blockCount', { count: c.blocks })}</span>
             </div>
           </button>
         ))}
@@ -469,9 +474,9 @@ export const NginxEditorPanel: React.FC<Props> = ({
                   onClick={() => setShowComments((v) => !v)}
                   className={`chipbtn ${showComments ? 'on' : ''}`}
                   style={{ height: 28, fontSize: 12 }}
-                  title="显示/隐藏纯说明注释行（被注释掉的配置项始终显示为禁用开关）"
+                  title={t('config.nginx.commentsTip')}
                 >
-                  说明注释
+                  {t('config.nginx.comments')}
                 </button>
               )}
               <div className="seg">
@@ -481,26 +486,26 @@ export const NginxEditorPanel: React.FC<Props> = ({
                   onClick={() => onSwitchMode('blocks')}
                 >
                   <Icon name="blocks" className="w-3.5 h-3.5" />
-                  模块
+                  {t('config.nginx.modeBlocks')}
                 </button>
                 <button
                   className={mode === 'raw' ? 'on' : ''}
                   onClick={() => onSwitchMode('raw')}
                 >
                   <Icon name="code" className="w-3.5 h-3.5" />
-                  源码
+                  {t('config.modeRaw')}
                 </button>
               </div>
               <button
                 onClick={() => onPin(doc.path, doc.domain)}
                 className="btn btn-ghost btn-sm btn-icon"
-                title="加入工作台"
+                title={t('config.nginx.pin')}
               >
                 <Icon name="star" className="w-3.5 h-3.5" />
               </button>
               <button onClick={onTest} className="btn btn-secondary btn-sm">
                 <Icon name="check" className="w-3.5 h-3.5" />
-                <span>检查</span>
+                <span>{t('config.nginx.test')}</span>
               </button>
               <button
                 disabled={saving}
@@ -508,7 +513,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
                 className="btn btn-primary btn-sm"
               >
                 <Icon name="refresh" className="w-3.5 h-3.5" />
-                <span>{saving ? '保存中…' : '保存并重载'}</span>
+                <span>{saving ? t('common.saving') : t('config.nginx.saveReload')}</span>
               </button>
             </div>
           </div>
@@ -516,7 +521,7 @@ export const NginxEditorPanel: React.FC<Props> = ({
           {/* Pinned Status Banners */}
           {doc.fallbackRaw && doc.fallbackReason && (
             <div className="shrink-0 mx-5 mt-3 px-3.5 py-2 rounded-xl pill-warn text-[12.5px]">
-              {doc.fallbackReason}
+              {payloadText(doc.fallbackReasonInfo, doc.fallbackReason)}
             </div>
           )}
           {banner && (
@@ -525,8 +530,8 @@ export const NginxEditorPanel: React.FC<Props> = ({
                 banner.ok ? 'bn-ok' : 'bn-err'
               }`}
             >
-              {banner.rolledBack && '[已自动回滚线上原配置，未影响线上服务]\n'}
-              {banner.output || (banner.ok ? 'nginx -t 校验通过' : '校验失败')}
+              {banner.rolledBack && t('config.nginx.rolledBack') + '\n'}
+              {banner.output || (banner.ok ? t('config.nginx.testOk') : t('config.nginx.testFailed'))}
             </div>
           )}
 

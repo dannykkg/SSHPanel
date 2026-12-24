@@ -16,6 +16,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 )
 
 const LocalHostID = "local"
@@ -208,6 +211,9 @@ type Settings struct {
 	AgentGlobalEnabled bool   `json:"agentGlobalEnabled"`
 	AutoLockMinutes    int    `json:"autoLockMinutes"`
 	Theme              string `json:"theme"` // "system" | "dark" | "light"
+	// Language is the UI language preference: "" (follow system) | "zh-CN" | "en".
+	// It also lives in the plaintext prefs so the lock screen can use it.
+	Language string `json:"language,omitempty"`
 }
 
 type AppState struct {
@@ -232,6 +238,7 @@ type SecureBackend interface {
 type publicSettings struct {
 	AutoLockMinutes int    `json:"autoLockMinutes"`
 	Theme           string `json:"theme"`
+	Language        string `json:"language,omitempty"`
 }
 
 type publicPrefsFile struct {
@@ -392,6 +399,11 @@ func (s *Store) SyncOnUnlock() error {
 			return fmt.Errorf("parse encrypted appState: %w", err)
 		}
 		normalizeAppState(&loaded)
+		// The language preference can change while the vault is locked (it lives in the
+		// plaintext prefs), so the value loaded before unlock wins over the encrypted copy.
+		if lang := s.state.Settings.Language; lang != "" {
+			loaded.Settings.Language = lang
+		}
 		s.state = loaded
 		// Ensure plaintext state.json contains ONLY non-sensitive public prefs (scrub any external tampering)
 		_ = s.savePublicPrefsLocked()
@@ -467,6 +479,7 @@ func (s *Store) savePublicPrefsLocked() error {
 		Settings: publicSettings{
 			AutoLockMinutes: s.state.Settings.AutoLockMinutes,
 			Theme:           s.state.Settings.Theme,
+			Language:        s.state.Settings.Language,
 		},
 	}
 	data, err := json.MarshalIndent(prefs, "", "  ")
@@ -547,7 +560,7 @@ func NewID(prefix string) string {
 
 func ValidateAlias(alias string) error {
 	if !aliasRegex.MatchString(alias) {
-		return fmt.Errorf("主机别名仅允许字母、数字、短横线与下划线（1-48 字符）")
+		return apperr.New("store.alias_invalid", "host aliases may contain only letters, digits, hyphens and underscores (1-48 characters)")
 	}
 	return nil
 }
@@ -624,7 +637,7 @@ func defaultLocalHost() HostMeta {
 	return HostMeta{
 		ID:         LocalHostID,
 		Alias:      "local",
-		Name:       "本机",
+		Name:       i18n.T("store.local_host_name"),
 		Host:       "127.0.0.1",
 		Port:       0,
 		Username:   currentLocalUsername(),
@@ -752,11 +765,11 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 			return HostMeta{}, err
 		}
 		if h.Alias == "local" {
-			return HostMeta{}, errors.New(`别名 "local" 为内置本机保留`)
+			return HostMeta{}, apperr.New("store.alias_reserved", `the alias "local" is reserved for the built-in local host`)
 		}
 		if h.ConnMode == "relay" {
 			if strings.TrimSpace(h.RelayID) == "" || strings.TrimSpace(h.RelayNodeID) == "" {
-				return HostMeta{}, errors.New("中转主机必须选择 Relay 与目标节点")
+				return HostMeta{}, apperr.New("store.relay_host_target_required", "a relay host needs a relay and a target node")
 			}
 			if strings.TrimSpace(h.Host) == "" {
 				h.Host = "relay-" + h.RelayNodeID + ".local"
@@ -766,14 +779,14 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 			}
 		} else {
 			if h.ConnMode == "jump" && strings.TrimSpace(h.JumpHostID) == "" {
-				return HostMeta{}, errors.New("跳板机模式必须指定跳板主机")
+				return HostMeta{}, apperr.New("store.jump_host_required", "jump host mode needs a jump host")
 			}
 			if h.Host == "" {
-				return HostMeta{}, errors.New("主机地址与用户名不能为空")
+				return HostMeta{}, apperr.New("store.host_address_user_required", "host address and username cannot be empty")
 			}
 		}
 		if h.Username == "" {
-			return HostMeta{}, errors.New("主机地址与用户名不能为空")
+			return HostMeta{}, apperr.New("store.host_address_user_required", "host address and username cannot be empty")
 		}
 		if h.Port <= 0 {
 			h.Port = 22
@@ -809,7 +822,7 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 	}
 	for _, existing := range s.state.Hosts {
 		if existing.Alias == h.Alias && existing.ID != h.ID {
-			return HostMeta{}, fmt.Errorf("别名 %q 已被其他主机使用", h.Alias)
+			return HostMeta{}, apperr.New("store.alias_taken", `the alias "{alias}" is already used by another host`, "alias", h.Alias)
 		}
 	}
 
@@ -926,7 +939,7 @@ func (s *Store) UpdateHostNginxDir(hostID, nginxDir string) (HostMeta, error) {
 
 func (s *Store) DeleteHost(id string) error {
 	if IsLocalHostID(id) {
-		return errors.New("内置本机节点不可删除")
+		return apperr.New("store.local_host_undeletable", "the built-in local node cannot be deleted")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -981,7 +994,7 @@ func (s *Store) ListGroups() []ServiceGroup {
 
 func (s *Store) SaveGroup(g ServiceGroup) (ServiceGroup, error) {
 	if g.Name == "" {
-		return ServiceGroup{}, errors.New("分组名称不能为空")
+		return ServiceGroup{}, apperr.New("store.group_name_required", "group name cannot be empty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1045,16 +1058,16 @@ func (s *Store) ListHostGroups() []HostGroup {
 func (s *Store) SaveHostGroup(g HostGroup) (HostGroup, error) {
 	g.Name = strings.TrimSpace(g.Name)
 	if g.Name == "" {
-		return HostGroup{}, errors.New("分组名称不能为空")
+		return HostGroup{}, apperr.New("store.group_name_required", "group name cannot be empty")
 	}
 	if len([]rune(g.Name)) > 40 {
-		return HostGroup{}, errors.New("分组名称不能超过 40 个字符")
+		return HostGroup{}, apperr.New("store.group_name_too_long", "group name cannot exceed {max} characters", "max", 40)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, existing := range s.state.HostGroups {
 		if existing.Name == g.Name && existing.ID != g.ID {
-			return HostGroup{}, fmt.Errorf("已存在名为「%s」的主机分组", g.Name)
+			return HostGroup{}, apperr.New("store.host_group_exists", `a host group named "{name}" already exists`, "name", g.Name)
 		}
 	}
 	if g.ID == "" {
@@ -1068,7 +1081,7 @@ func (s *Store) SaveHostGroup(g HostGroup) (HostGroup, error) {
 			return g, s.saveLocked()
 		}
 	}
-	return HostGroup{}, errors.New("主机分组不存在")
+	return HostGroup{}, apperr.New("store.host_group_not_found", "host group not found")
 }
 
 // DeleteHostGroup removes the group and moves its hosts back to ungrouped.
@@ -1095,12 +1108,12 @@ func (s *Store) DeleteHostGroup(id string) error {
 // any other host field.
 func (s *Store) SetHostGroup(hostID, groupID string) (HostMeta, error) {
 	if IsLocalHostID(hostID) {
-		return HostMeta{}, errors.New("内置本机节点固定显示在顶部，不参与分组")
+		return HostMeta{}, apperr.New("store.local_host_no_group", "the built-in local node is always shown at the top and cannot be grouped")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if groupID != "" && !s.hostGroupExistsLocked(groupID) {
-		return HostMeta{}, errors.New("主机分组不存在")
+		return HostMeta{}, apperr.New("store.host_group_not_found", "host group not found")
 	}
 	for i := range s.state.Hosts {
 		if s.state.Hosts[i].ID == hostID {
@@ -1108,7 +1121,7 @@ func (s *Store) SetHostGroup(hostID, groupID string) (HostMeta, error) {
 			return s.state.Hosts[i], s.saveLocked()
 		}
 	}
-	return HostMeta{}, errors.New("主机不存在")
+	return HostMeta{}, apperr.New("store.host_not_found", "host not found")
 }
 
 // --- Recent ---
@@ -1153,12 +1166,12 @@ func (s *Store) ListRecent() []RecentItem {
 // TouchRecent moves (or adds) an entry to the front and returns the new list.
 func (s *Store) TouchRecent(kind, id string, at int64) ([]RecentItem, error) {
 	if kind != "host" && kind != "service" {
-		return nil, fmt.Errorf("未知的最近使用类型 %q", kind)
+		return nil, apperr.New("store.recent_kind_unknown", `unknown recent item type "{kind}"`, "kind", kind)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.recentTargetExistsLocked(kind, id) {
-		return nil, errors.New("主机或服务不存在")
+		return nil, apperr.New("store.recent_target_not_found", "host or service not found")
 	}
 	next := []RecentItem{{Kind: kind, ID: id, At: at}}
 	for _, r := range s.liveRecentLocked() {
@@ -1188,7 +1201,7 @@ func (s *Store) ListWorkbench() []WorkbenchItem {
 
 func (s *Store) SaveWorkbenchItem(item WorkbenchItem) (WorkbenchItem, error) {
 	if item.Title == "" || item.HostID == "" {
-		return WorkbenchItem{}, errors.New("卡片标题与所属主机不能为空")
+		return WorkbenchItem{}, apperr.New("store.workbench_title_host_required", "card title and host cannot be empty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1254,7 +1267,7 @@ func (s *Store) GetGitRepo(id string) (GitRepoBinding, bool) {
 
 func (s *Store) SaveGitRepo(r GitRepoBinding) (GitRepoBinding, error) {
 	if r.HostID == "" || r.Path == "" {
-		return GitRepoBinding{}, errors.New("主机与仓库路径不能为空")
+		return GitRepoBinding{}, apperr.New("store.git_repo_host_path_required", "host and repository path cannot be empty")
 	}
 	if r.PullStrategy == "" {
 		r.PullStrategy = "ff-only"
@@ -1311,7 +1324,7 @@ func (s *Store) ListGitCredMetas() []GitCredMeta {
 
 func (s *Store) SaveGitCredMeta(m GitCredMeta) (GitCredMeta, error) {
 	if m.Label == "" {
-		return GitCredMeta{}, errors.New("凭据名称不能为空")
+		return GitCredMeta{}, apperr.New("store.git_cred_name_required", "credential name cannot be empty")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1368,6 +1381,19 @@ func (s *Store) SaveSettings(cfg Settings) error {
 	return s.saveLocked()
 }
 
+// SetLanguage stores the UI language preference. It works while the vault is
+// locked: the plaintext prefs are always written, and the encrypted state is
+// updated too when it is available.
+func (s *Store) SetLanguage(lang string, unlocked bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state.Settings.Language = lang
+	if s.secure != nil && !unlocked {
+		return s.savePublicPrefsLocked()
+	}
+	return s.saveLocked()
+}
+
 // --- DB Connections ---
 
 func (s *Store) ListDBConns(hostID string) []DBConnMeta {
@@ -1398,7 +1424,7 @@ func (s *Store) GetDBConn(id string) (DBConnMeta, bool) {
 
 func (s *Store) SaveDBConn(c DBConnMeta) (DBConnMeta, error) {
 	if c.HostID == "" || c.Engine == "" {
-		return DBConnMeta{}, errors.New("所属主机与数据库类型不能为空")
+		return DBConnMeta{}, apperr.New("store.db_conn_host_engine_required", "host and database type cannot be empty")
 	}
 	if c.Addr == "" {
 		c.Addr = "127.0.0.1"
@@ -1474,7 +1500,7 @@ func (s *Store) ListComposeProjects(hostID string) []ComposeProjectMeta {
 
 func (s *Store) SaveComposeProject(p ComposeProjectMeta) (ComposeProjectMeta, error) {
 	if p.HostID == "" || p.ConfigPath == "" {
-		return ComposeProjectMeta{}, errors.New("主机与 Compose 配置文件路径不能为空")
+		return ComposeProjectMeta{}, apperr.New("store.compose_host_path_required", "host and Compose file path cannot be empty")
 	}
 	if p.Workdir == "" {
 		p.Workdir = remotePathDir(p.ConfigPath)
@@ -1541,7 +1567,7 @@ func (s *Store) SaveRelay(rp RelayProfile) (RelayProfile, error) {
 	rp.Name = strings.TrimSpace(rp.Name)
 	rp.Endpoint = strings.TrimSpace(rp.Endpoint)
 	if rp.Name == "" || rp.Endpoint == "" {
-		return RelayProfile{}, errors.New("中转服务器名称与地址不能为空")
+		return RelayProfile{}, apperr.New("store.relay_name_endpoint_required", "relay server name and address cannot be empty")
 	}
 	if rp.Kind != "official" && rp.Kind != "self_hosted" {
 		rp.Kind = "self_hosted"

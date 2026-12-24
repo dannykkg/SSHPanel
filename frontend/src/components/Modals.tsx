@@ -20,6 +20,9 @@ import { HOST_HUES, Icon, KIND_META, Tile } from './Icons';
 import { RemoteFilePickerModal } from './RemoteFilePickerModal';
 import { CLOUD_PROVIDERS } from '../utils/cloudProviders';
 import { applyTheme, normalizeTheme, type ThemePref } from '../utils/theme';
+import { useI18n, type LangPref } from '../i18n';
+import { applyLanguage } from '../i18n/apply';
+import { errorText } from '../i18n/errors';
 
 export const ModalShell: React.FC<{
   title: string;
@@ -83,6 +86,7 @@ export const HostModal: React.FC<{
   onDelete?: (id: string) => void;
   onToast: (msg: string) => void;
 }> = ({ editHost, prefill, allHosts = [], hostGroups = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onToast }) => {
+  const { t } = useI18n();
   const initConnMode: 'direct' | 'relay' | 'jump' =
     editHost?.connMode === 'relay' || (!editHost && prefill?.connMode === 'relay')
       ? 'relay'
@@ -203,10 +207,10 @@ export const HostModal: React.FC<{
         res.wslDistros && res.wslDistros.length > 0 ? ` · WSL: ${res.wslDistros.join(', ')}` : '';
       setTestBanner({
         ok: true,
-        msg: `连接成功 · ${res.osName}${wslHint} · 延迟 ${res.latencyMs} ms（已获取主机公钥指纹）`,
+        msg: t('modals.host.testOk', { os: res.osName, wsl: wslHint, ms: res.latencyMs }),
       });
     } catch (err: any) {
-      setTestBanner({ ok: false, msg: String(err?.message || err) });
+      setTestBanner({ ok: false, msg: errorText(err) });
     } finally {
       setTesting(false);
     }
@@ -217,10 +221,10 @@ export const HostModal: React.FC<{
     setSaving(true);
     try {
       const saved = await api.saveHost(buildMeta(), { password, privateKeyPem, passphrase });
-      onToast(`已保存「${saved.name}」`);
+      onToast(t('modals.host.saved', { name: saved.name }));
       onSaved(saved);
     } catch (err: any) {
-      setTestBanner({ ok: false, msg: String(err?.message || err) });
+      setTestBanner({ ok: false, msg: errorText(err) });
     } finally {
       setSaving(false);
     }
@@ -229,7 +233,7 @@ export const HostModal: React.FC<{
   return (
     <form onSubmit={handleSubmit}>
       <ModalShell
-        title={editHost ? '编辑主机' : '添加主机'}
+        title={editHost ? t('modals.host.titleEdit') : t('modals.host.titleAdd')}
         closeOnBackdrop={false}
         onClose={onClose}
         footer={
@@ -242,7 +246,7 @@ export const HostModal: React.FC<{
                   className="btn btn-danger btn-sm"
                 >
                   <Icon name="trash" className="w-3.5 h-3.5" />
-                  <span>删除主机</span>
+                  <span>{t('modals.host.deleteHost')}</span>
                 </button>
               )}
             </div>
@@ -253,20 +257,20 @@ export const HostModal: React.FC<{
                 onClick={handleTest}
                 className="btn btn-secondary"
               >
-                {testing ? '测试中…' : '测试连接'}
+                {testing ? t('modals.host.testing') : t('modals.host.test')}
               </button>
               <button type="button" onClick={onClose} className="btn btn-ghost">
-                取消
+                {t('common.cancel')}
               </button>
               <button type="submit" disabled={saving} className="btn btn-primary">
-                {saving ? '保存中…' : editHost ? '保存' : '添加主机'}
+                {saving ? t('common.saving') : editHost ? t('common.save') : t('modals.host.titleAdd')}
               </button>
             </div>
           </div>
         }
       >
         <div>
-          <label className="label">连接方式</label>
+          <label className="label">{t('modals.host.connMode')}</label>
           <div className="seg">
             <button
               type="button"
@@ -274,7 +278,7 @@ export const HostModal: React.FC<{
               onClick={() => setConnMode('direct')}
             >
               <Icon name="globe" className="w-3.5 h-3.5" />
-              直连
+              {t('modals.host.direct')}
             </button>
             <button
               type="button"
@@ -285,7 +289,7 @@ export const HostModal: React.FC<{
               }}
             >
               <Icon name="route" className="w-3.5 h-3.5" />
-              Relay 中转
+              {t('modals.host.relay')}
             </button>
             <button
               type="button"
@@ -296,13 +300,13 @@ export const HostModal: React.FC<{
               }}
             >
               <Icon name="link" className="w-3.5 h-3.5" />
-              跳板机
+              {t('modals.host.jump')}
             </button>
           </div>
         </div>
 
         <div>
-          <label className="label">目标系统</label>
+          <label className="label">{t('modals.host.targetOs')}</label>
           <div className="seg">
             <button
               type="button"
@@ -318,24 +322,24 @@ export const HostModal: React.FC<{
               onClick={() => handleSelectOSFamily('windows')}
             >
               <Icon name="laptop" className="w-3.5 h-3.5" />
-              Windows（原生 SSH / WSL 2）
+              {t('modals.host.windowsOpt')}
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="label">名称</label>
+            <label className="label">{t('common.name')}</label>
             <input
               className="field"
               required
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={osFamily === 'windows' ? 'Windows 工作站 · RTX 4090' : '阿里云 · 杭州主力机'}
+              placeholder={osFamily === 'windows' ? t('modals.host.namePhWin') : t('modals.host.namePh')}
             />
           </div>
           <div>
-            <label className="label">别名（供 sp ssh 使用）</label>
+            <label className="label">{t('modals.host.alias')}</label>
             <input
               className="field mono"
               required
@@ -345,13 +349,13 @@ export const HostModal: React.FC<{
             />
           </div>
           <div className={hostGroups.length > 0 ? '' : 'sm:col-span-2'}>
-            <label className="label">云厂商（可选，用于工作台筛选）</label>
+            <label className="label">{t('modals.host.cloudProvider')}</label>
             <select
               className="field"
               value={cloudProvider}
               onChange={(e) => setCloudProvider(e.target.value)}
             >
-              <option value="">未标记</option>
+              <option value="">{t('modals.host.cloudUnset')}</option>
               {CLOUD_PROVIDERS.map((p) => (
                 <option key={p.key} value={p.key}>
                   {p.label}
@@ -361,9 +365,9 @@ export const HostModal: React.FC<{
           </div>
           {hostGroups.length > 0 && (
             <div>
-              <label className="label">主机分组</label>
+              <label className="label">{t('modals.host.group')}</label>
               <select className="field" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
-                <option value="">未分组</option>
+                <option value="">{t('modals.host.ungrouped')}</option>
                 {hostGroups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
@@ -375,7 +379,7 @@ export const HostModal: React.FC<{
           {connMode === 'relay' ? (
             <>
               <div>
-                <label className="label">中转服务器 (Relay)</label>
+                <label className="label">{t('modals.host.relayServer')}</label>
                 <select
                   className="field"
                   required
@@ -385,7 +389,7 @@ export const HostModal: React.FC<{
                     setRelayNodeId('');
                   }}
                 >
-                  <option value="">请选择 Relay…</option>
+                  <option value="">{t('modals.host.relayPick')}</option>
                   {relays.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name} ({r.endpoint})
@@ -394,7 +398,7 @@ export const HostModal: React.FC<{
                 </select>
               </div>
               <div>
-                <label className="label">目标被控设备 (Node)</label>
+                <label className="label">{t('modals.host.node')}</label>
                 {selectedRelayNodes.length > 0 ? (
                   <select
                     className="field mono"
@@ -415,7 +419,7 @@ export const HostModal: React.FC<{
                       }
                     }}
                   >
-                    <option value="">请选择在线设备…</option>
+                    <option value="">{t('modals.host.nodePick')}</option>
                     {selectedRelayNodes.map((n) => (
                       <option key={n.nodeId} value={n.nodeId}>
                         {n.online ? '● ' : '○ '}
@@ -434,7 +438,7 @@ export const HostModal: React.FC<{
                 )}
               </div>
               <div className="sm:col-span-2">
-                <label className="label">目标被控机 SSH 登录用户</label>
+                <label className="label">{t('modals.host.relayUser')}</label>
                 <input
                   className="field mono"
                   required
@@ -448,14 +452,14 @@ export const HostModal: React.FC<{
             <>
               {connMode === 'jump' && (
                 <div className="sm:col-span-2">
-                  <label className="label">跳板主机</label>
+                  <label className="label">{t('modals.host.jumpHost')}</label>
                   <select
                     className="field"
                     required
                     value={jumpHostId}
                     onChange={(e) => setJumpHostId(e.target.value)}
                   >
-                    <option value="">请选择已添加的跳板主机…</option>
+                    <option value="">{t('modals.host.jumpPick')}</option>
                     {jumpCandidates.map((h) => (
                       <option key={h.id} value={h.id}>
                         {h.name} ({h.host})
@@ -465,18 +469,18 @@ export const HostModal: React.FC<{
                 </div>
               )}
               <div>
-                <label className="label">地址</label>
+                <label className="label">{t('modals.host.address')}</label>
                 <input
                   className="field mono"
                   required
                   value={host}
                   onChange={(e) => setHost(e.target.value)}
-                  placeholder={connMode === 'jump' ? '内网 IP 或 127.0.0.1' : 'IP 或域名'}
+                  placeholder={connMode === 'jump' ? t('modals.host.addrPhJump') : t('modals.host.addrPh')}
                 />
               </div>
               <div className="grid grid-cols-[88px_1fr] gap-3">
                 <div>
-                  <label className="label">端口</label>
+                  <label className="label">{t('modals.host.port')}</label>
                   <input
                     className="field mono"
                     type="number"
@@ -485,7 +489,7 @@ export const HostModal: React.FC<{
                   />
                 </div>
                 <div>
-                  <label className="label">用户</label>
+                  <label className="label">{t('modals.host.user')}</label>
                   <input
                     className="field mono"
                     required
@@ -500,7 +504,7 @@ export const HostModal: React.FC<{
 
         <div>
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[12px] font-medium text-[var(--mut)]">登录方式</span>
+            <span className="text-[12px] font-medium text-[var(--mut)]">{t('modals.host.auth')}</span>
             <div className="flex items-center gap-1.5">
               {HOST_HUES.map((c) => (
                 <button
@@ -524,7 +528,7 @@ export const HostModal: React.FC<{
               onClick={() => setAuthType('ssh_key')}
             >
               <Icon name="key" className="w-3.5 h-3.5" />
-              SSH 密钥
+              {t('modals.host.sshKey')}
             </button>
             <button
               type="button"
@@ -532,7 +536,7 @@ export const HostModal: React.FC<{
               onClick={() => setAuthType('password')}
             >
               <Icon name="lock" className="w-3.5 h-3.5" />
-              密码
+              {t('modals.host.password')}
             </button>
           </div>
 
@@ -546,8 +550,8 @@ export const HostModal: React.FC<{
                 onChange={(e) => setPrivateKeyPem(e.target.value)}
                 placeholder={
                   editHost
-                    ? '留空则沿用已加密保存的私钥；如需更换请粘贴新的 PEM 私钥…'
-                    : '粘贴 -----BEGIN OPENSSH PRIVATE KEY----- 私钥内容…'
+                    ? t('modals.host.keyPhEdit')
+                    : t('modals.host.keyPh')
                 }
               />
               <input
@@ -555,7 +559,7 @@ export const HostModal: React.FC<{
                 className="field"
                 value={passphrase}
                 onChange={(e) => setPassphrase(e.target.value)}
-                placeholder="私钥口令（无口令可留空）"
+                placeholder={t('modals.host.passphrasePh')}
               />
             </div>
           ) : (
@@ -565,23 +569,23 @@ export const HostModal: React.FC<{
                 className="field"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={editHost ? '留空则沿用已保存密码' : '输入登录密码'}
+                placeholder={editHost ? t('modals.host.passwordPhEdit') : t('modals.host.passwordPh')}
               />
             </div>
           )}
 
           <div className="mt-2.5 flex items-center gap-1.5 text-[12px] text-[var(--mut)]">
             <Icon name="shield" className="w-3.5 h-3.5" />
-            加密存入本地 Vault，不读写 ~/.ssh 与钥匙串
+            {t('modals.host.vaultNote')}
           </div>
         </div>
 
         <div className="rounded-[14px] border hair divide">
           <label className="flex items-center gap-4 px-4 py-3 cursor-pointer">
             <div className="flex-1">
-              <div className="text-[13px] font-medium">绕过本机 TUN</div>
+              <div className="text-[13px] font-medium">{t('modals.host.bypassTun')}</div>
               <div className="text-[12px] text-[var(--mut)] mt-0.5">
-                绑定物理网卡直连，不受 Clash / Surge 的虚拟网卡影响
+                {t('modals.host.bypassTunDesc')}
               </div>
             </div>
             <input
@@ -593,9 +597,9 @@ export const HostModal: React.FC<{
           </label>
           <label className="flex items-center gap-4 px-4 py-3 cursor-pointer">
             <div className="flex-1">
-              <div className="text-[13px] font-medium">允许 AI 调用</div>
+              <div className="text-[13px] font-medium">{t('modals.host.allowAgent')}</div>
               <div className="text-[12px] text-[var(--mut)] mt-0.5">
-                AI 可通过 sp 命令获得这台主机的临时鉴权（需先完成测试连接记录指纹）
+                {t('modals.host.allowAgentDesc')}
               </div>
             </div>
             <input
@@ -610,17 +614,17 @@ export const HostModal: React.FC<{
         {osFamily === 'windows' ? (
           <div className="space-y-3">
             <div>
-              <label className="label">默认 WSL 2 发行版（可选，测试连接可自动识别）</label>
+              <label className="label">{t('modals.host.wslDistro')}</label>
               <input
                 className="field mono"
                 value={defaultWslDistro}
                 onChange={(e) => setDefaultWslDistro(e.target.value)}
-                placeholder="例如 Ubuntu-24.04（留空使用系统默认 WSL）"
+                placeholder={t('modals.host.wslDistroPh')}
               />
             </div>
             <div className="rounded-xl border hair bg-[var(--s1)] p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[12.5px] font-medium">Windows 端 OpenSSH 一键配置脚本</span>
+                <span className="text-[12.5px] font-medium">{t('modals.host.winScript')}</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -632,13 +636,13 @@ export const HostModal: React.FC<{
                       }
                       if (script) {
                         await navigator.clipboard.writeText(script);
-                        onToast('已复制 Windows PowerShell 初始化脚本');
+                        onToast(t('modals.host.winScriptCopied'));
                       }
                     }}
                     className="btn btn-secondary btn-sm"
                   >
                     <Icon name="copy" className="w-3.5 h-3.5" />
-                    <span>复制脚本</span>
+                    <span>{t('modals.host.copyScript')}</span>
                   </button>
                   <button
                     type="button"
@@ -651,12 +655,12 @@ export const HostModal: React.FC<{
                     }}
                     className="btn btn-ghost btn-sm"
                   >
-                    {showWinGuide ? '收起' : '查看'}
+                    {showWinGuide ? t('modals.host.hideScript') : t('modals.host.showScript')}
                   </button>
                 </div>
               </div>
               <div className="text-[11.5px] text-[var(--mut)] mt-1">
-                在目标 Windows 上以管理员 PowerShell 运行：自动开启 OpenSSH Server、设 PowerShell 为默认 Shell、放行 22 端口、关闭休眠与配置 WSL 2 保活。
+                {t('modals.host.winScriptDesc')}
               </div>
               {showWinGuide && winScript && (
                 <pre className="mt-2.5 p-2.5 rounded-lg bg-[var(--s2)] text-[11.5px] mono overflow-x-auto max-h-48 scroll whitespace-pre">
@@ -667,7 +671,7 @@ export const HostModal: React.FC<{
           </div>
         ) : (
           <div>
-            <label className="label">Nginx 配置目录（可选）</label>
+            <label className="label">{t('modals.host.nginxDir')}</label>
             <input
               className="field mono"
               value={nginxDir}
@@ -702,6 +706,7 @@ export const SmartServiceWizardModal: React.FC<{
   onAdded: (item: WorkbenchItem) => void;
   onToast: (msg: string) => void;
 }> = ({ hosts, groups, initialHostId, initialGroupId, onClose, onAdded, onToast }) => {
+  const { t } = useI18n();
   const [hostId, setHostId] = useState(initialHostId || hosts[0]?.id || '');
   const [groupId, setGroupId] = useState(initialGroupId || groups[0]?.id || '');
   const [mode, setMode] = useState<'custom' | 'discover'>('custom');
@@ -764,7 +769,7 @@ export const SmartServiceWizardModal: React.FC<{
   const handlePickDir = async (dir: string, overrideHostId?: string) => {
     const hid = overrideHostId || hostId;
     setSelectedDir(dir);
-    setTitle(dir.split('/').filter(Boolean).pop() || '自定义服务');
+    setTitle(dir.split('/').filter(Boolean).pop() || t('modals.wizard.defaultTitle'));
     setScanningDir(true);
     try {
       const res = await api.scanDirScripts(hid, dir);
@@ -825,10 +830,10 @@ export const SmartServiceWizardModal: React.FC<{
           logPath,
         },
       });
-      onToast(`已添加「${saved.title}」`);
+      onToast(t('modals.wizard.added', { title: saved.title }));
       onAdded(saved);
     } catch (err: any) {
-      onToast(`添加失败：${err?.message || err}`);
+      onToast(t('modals.wizard.addFailed', { err: errorText(err) }));
     } finally {
       setSaving(false);
     }
@@ -843,7 +848,7 @@ export const SmartServiceWizardModal: React.FC<{
       let quickActions: QuickAction[] = [];
 
       if (d.kind === 'systemd') {
-        onToast(`正在识别 ${d.label} 的目录、配置与端口…`);
+        onToast(t('modals.wizard.inspecting', { name: d.label }));
         try {
           const ctx = await api.inspectSystemdContext(hostId, d.target);
           if (ctx.workdir) workdir = ctx.workdir;
@@ -875,29 +880,29 @@ export const SmartServiceWizardModal: React.FC<{
       });
       onToast(
         configPath
-          ? `已添加「${saved.title}」（已自动识别配置 ${configPath.split('/').pop()}）`
-          : `已添加「${saved.title}」`,
+          ? t('modals.wizard.addedWithConfig', { title: saved.title, config: configPath.split('/').pop() })
+          : t('modals.wizard.added', { title: saved.title }),
       );
       onAdded(saved);
     } catch (err: any) {
-      onToast(`添加失败：${err?.message || err}`);
+      onToast(t('modals.wizard.addFailed', { err: errorText(err) }));
     }
   };
 
   if (hosts.length === 0) {
     return (
       <ModalShell
-        title="添加到工作台"
-        sub="请先至少添加一台云主机。"
+        title={t('modals.wizard.title')}
+        sub={t('modals.wizard.noHostsSub')}
         onClose={onClose}
         footer={
           <button type="button" onClick={onClose} className="btn btn-primary">
-            知道了
+            {t('modals.wizard.gotIt')}
           </button>
         }
       >
         <div className="text-[13px] text-[var(--mut)]">
-          添加主机后，这里会自动探测主机上的目录、可执行脚本与运行中的服务。
+          {t('modals.wizard.noHostsDesc')}
         </div>
       </ModalShell>
     );
@@ -905,8 +910,8 @@ export const SmartServiceWizardModal: React.FC<{
 
   return (
     <ModalShell
-      title="添加到工作台"
-      sub="选主机、挑目录，启动脚本与日志会自动识别。"
+      title={t('modals.wizard.title')}
+      sub={t('modals.wizard.sub')}
       wide
       closeOnBackdrop={false}
       onClose={onClose}
@@ -914,7 +919,7 @@ export const SmartServiceWizardModal: React.FC<{
         mode === 'custom' ? (
           <>
             <button type="button" onClick={onClose} className="btn btn-ghost">
-              取消
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -922,19 +927,19 @@ export const SmartServiceWizardModal: React.FC<{
               onClick={submitCustom}
               className="btn btn-primary"
             >
-              {saving ? '添加中…' : '添加到工作台'}
+              {saving ? t('modals.wizard.adding') : t('modals.wizard.title')}
             </button>
           </>
         ) : (
           <button type="button" onClick={onClose} className="btn btn-primary">
-            完成
+            {t('common.done')}
           </button>
         )
       }
     >
       {/* Step 1: Select Host */}
       <div>
-        <div className="text-[12px] font-medium text-[var(--mut)] mb-2">主机</div>
+        <div className="text-[12px] font-medium text-[var(--mut)] mb-2">{t('modals.wizard.host')}</div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {hosts.map((x) => (
             <button
@@ -963,7 +968,7 @@ export const SmartServiceWizardModal: React.FC<{
           onClick={() => setMode('custom')}
         >
           <Icon name="sparkles" className="w-3.5 h-3.5" />
-          从目录识别
+          {t('modals.wizard.fromDir')}
         </button>
         <button
           type="button"
@@ -971,7 +976,7 @@ export const SmartServiceWizardModal: React.FC<{
           onClick={() => setMode('discover')}
         >
           <Icon name="grid" className="w-3.5 h-3.5" />
-          已有服务
+          {t('modals.wizard.existing')}
           <span className="cnt">{loadingDisc ? '…' : discovered.length}</span>
         </button>
       </div>
@@ -981,7 +986,7 @@ export const SmartServiceWizardModal: React.FC<{
           {/* Linked Directory Picker */}
           <div>
             <div className="text-[12px] font-medium text-[var(--mut)] mb-2">
-              项目目录 {loadingDirs && <span className="ml-1 opacity-60">正在扫描…</span>}
+              {t('modals.wizard.projectDir')} {loadingDirs && <span className="ml-1 opacity-60">{t('modals.wizard.scanning')}</span>}
             </div>
             {dirs.length > 0 && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-2.5">
@@ -1006,16 +1011,16 @@ export const SmartServiceWizardModal: React.FC<{
                 className="field mono"
                 value={selectedDir}
                 onChange={(e) => setSelectedDir(e.target.value)}
-                placeholder="或点击右侧「浏览」选择远程目录，如 /opt/my-app"
+                placeholder={t('modals.wizard.dirPh')}
               />
               <button
                 type="button"
                 onClick={() => setPickerTarget('dir')}
                 className="btn btn-secondary shrink-0"
-                title="打开远程目录浏览器"
+                title={t('modals.wizard.openDirBrowser')}
               >
                 <Icon name="folder" className="w-3.5 h-3.5" />
-                <span>浏览</span>
+                <span>{t('modals.wizard.browse')}</span>
               </button>
               <button
                 type="button"
@@ -1023,7 +1028,7 @@ export const SmartServiceWizardModal: React.FC<{
                 onClick={() => handlePickDir(selectedDir)}
                 className="btn btn-secondary shrink-0"
               >
-                {scanningDir ? '扫描中…' : '扫描脚本'}
+                {scanningDir ? t('modals.wizard.scanningShort') : t('modals.wizard.scanScripts')}
               </button>
             </div>
           </div>
@@ -1032,10 +1037,10 @@ export const SmartServiceWizardModal: React.FC<{
           {scan && scan.scripts.length > 0 && (
             <div>
               <div className="text-[12px] font-medium text-[var(--mut)] mb-2 flex items-center">
-                启动方式
+                {t('modals.wizard.launchMode')}
                 <span className="pill pill-acc ml-2" style={{ height: 20 }}>
                   <Icon name="sparkles" className="w-3 h-3" />
-                  识别到 {scan.scripts.length} 个
+                  {t('modals.wizard.detected', { n: scan.scripts.length })}
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1056,17 +1061,17 @@ export const SmartServiceWizardModal: React.FC<{
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="label">名称</label>
+              <label className="label">{t('common.name')}</label>
               <input className="field" value={title} onChange={(e) => setTitle(e.target.value)} />
             </div>
             <div>
-              <label className="label">分组</label>
+              <label className="label">{t('modals.wizard.group')}</label>
               <select
                 className="field"
                 value={groupId}
                 onChange={(e) => setGroupId(e.target.value)}
               >
-                <option value="">不分组</option>
+                <option value="">{t('modals.svc.noGroup')}</option>
                 {groups.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
@@ -1075,7 +1080,7 @@ export const SmartServiceWizardModal: React.FC<{
               </select>
             </div>
             <div>
-              <label className="label">启动命令</label>
+              <label className="label">{t('modals.svc.startCmd')}</label>
               <input
                 className="field mono"
                 value={startCmd}
@@ -1083,7 +1088,7 @@ export const SmartServiceWizardModal: React.FC<{
               />
             </div>
             <div>
-              <label className="label">停止命令</label>
+              <label className="label">{t('modals.svc.stopCmd')}</label>
               <input
                 className="field mono"
                 value={stopCmd}
@@ -1091,16 +1096,16 @@ export const SmartServiceWizardModal: React.FC<{
               />
             </div>
             <div>
-              <label className="label">重启命令（配置后改配置支持联动重启）</label>
+              <label className="label">{t('modals.wizard.restartCmd')}</label>
               <input
                 className="field mono"
                 value={restartCmd}
                 onChange={(e) => setRestartCmd(e.target.value)}
-                placeholder="留空则修改配置时提示无法确定是否生效"
+                placeholder={t('modals.wizard.restartPh')}
               />
             </div>
             <div>
-              <label className="label">状态检测命令（退出码 0 视为运行中）</label>
+              <label className="label">{t('modals.wizard.statusCmd')}</label>
               <input
                 className="field mono"
                 value={statusCmd}
@@ -1109,26 +1114,26 @@ export const SmartServiceWizardModal: React.FC<{
               />
             </div>
             <div>
-              <label className="label">配置文件路径（支持 JSON / YAML / INI / .env 图形化）</label>
+              <label className="label">{t('modals.wizard.configPath')}</label>
               <div className="flex gap-1.5">
                 <input
                   className="field mono"
                   value={configPath}
                   onChange={(e) => setConfigPath(e.target.value)}
-                  placeholder="可选，如 /opt/app/config.yaml"
+                  placeholder={t('modals.wizard.configPh')}
                 />
                 <button
                   type="button"
                   onClick={() => setPickerTarget('config')}
                   className="btn btn-secondary shrink-0"
-                  title="浏览远程配置文件"
+                  title={t('modals.svc.browseConfig')}
                 >
                   <Icon name="folder" className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
             <div>
-              <label className="label">日志路径（支持 JSON 日志自动解析）</label>
+              <label className="label">{t('modals.wizard.logPath')}</label>
               <div className="flex gap-1.5">
                 <input
                   className="field mono"
@@ -1139,7 +1144,7 @@ export const SmartServiceWizardModal: React.FC<{
                   type="button"
                   onClick={() => setPickerTarget('log')}
                   className="btn btn-secondary shrink-0"
-                  title="浏览远程日志文件"
+                  title={t('modals.svc.browseLog')}
                 >
                   <Icon name="folder" className="w-3.5 h-3.5" />
                 </button>
@@ -1149,7 +1154,7 @@ export const SmartServiceWizardModal: React.FC<{
 
           {scan && scan.configs && scan.configs.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[12px] text-[var(--mut)]">发现配置</span>
+              <span className="text-[12px] text-[var(--mut)]">{t('modals.wizard.foundConfigs')}</span>
               {scan.configs.map((cf) => (
                 <button
                   key={cf.path}
@@ -1168,7 +1173,7 @@ export const SmartServiceWizardModal: React.FC<{
 
           {scan && scan.logs.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[12px] text-[var(--mut)]">发现日志</span>
+              <span className="text-[12px] text-[var(--mut)]">{t('modals.wizard.foundLogs')}</span>
               {scan.logs.map((lp) => (
                 <button
                   key={lp}
@@ -1185,13 +1190,13 @@ export const SmartServiceWizardModal: React.FC<{
       ) : (
         <div className="space-y-3">
           <div>
-            <label className="label">添加到分组</label>
+            <label className="label">{t('modals.wizard.addToGroup')}</label>
             <select
               className="field"
               value={groupId}
               onChange={(e) => setGroupId(e.target.value)}
             >
-              <option value="">不分组</option>
+              <option value="">{t('modals.svc.noGroup')}</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -1202,11 +1207,11 @@ export const SmartServiceWizardModal: React.FC<{
           <div className="divide rounded-[14px] border hair max-h-72 overflow-y-auto scroll">
             {loadingDisc ? (
               <div className="py-10 text-center text-[13px] text-[var(--mut)]">
-                正在探测该主机服务…
+                {t('modals.wizard.probing')}
               </div>
             ) : discovered.length === 0 ? (
               <div className="py-10 text-center text-[13px] text-[var(--mut)]">
-                这台主机上暂无已发现服务
+                {t('modals.wizard.noDiscovered')}
               </div>
             ) : (
               discovered.map((d, i) => (
@@ -1224,7 +1229,7 @@ export const SmartServiceWizardModal: React.FC<{
                     className="btn btn-secondary btn-sm"
                   >
                     <Icon name="plus" className="w-3.5 h-3.5" />
-                    添加
+                    {t('common.add')}
                   </button>
                 </div>
               ))
@@ -1248,10 +1253,10 @@ export const SmartServiceWizardModal: React.FC<{
           mode={pickerTarget === 'dir' ? 'dir' : 'file'}
           title={
             pickerTarget === 'dir'
-              ? '选择项目目录'
+              ? t('modals.wizard.pickDir')
               : pickerTarget === 'config'
-              ? '选择配置文件'
-              : '选择日志文件'
+              ? t('modals.wizard.pickConfig')
+              : t('modals.svc.pickLog')
           }
           onClose={() => setPickerTarget(null)}
           onSelect={(p) => {
@@ -1279,6 +1284,7 @@ export const GitCredModal: React.FC<{
   onRequestDelete?: (cred: GitCredMeta, doDelete: () => Promise<void>) => void;
   onToast: (msg: string) => void;
 }> = ({ creds, onClose, onChanged, onRequestDelete, onToast }) => {
+  const { t } = useI18n();
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState<'ssh_key' | 'https_token'>('ssh_key');
   const [username, setUsername] = useState('x-access-token');
@@ -1301,9 +1307,9 @@ export const GitCredModal: React.FC<{
       setPassphrase('');
       setToken('');
       onChanged();
-      onToast('已加密存入 Vault');
+      onToast(t('modals.gitCred.saved'));
     } catch (err: any) {
-      onToast(String(err?.message || err));
+      onToast(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -1313,7 +1319,7 @@ export const GitCredModal: React.FC<{
     const run = async () => {
       await api.deleteGitCred(cred.id);
       onChanged();
-      onToast('已删除 Git 凭据');
+      onToast(t('modals.gitCred.deleted'));
     };
     if (onRequestDelete) {
       onRequestDelete(cred, run);
@@ -1324,8 +1330,8 @@ export const GitCredModal: React.FC<{
 
   return (
     <ModalShell
-      title="Vault Git 拉取凭据"
-      sub="集中托管在本地加密库中，拉取代码时临时转发或一次性注入，绝不落盘到云服务器。"
+      title={t('modals.gitCred.title')}
+      sub={t('modals.gitCred.sub')}
       closeOnBackdrop={false}
       onClose={onClose}
     >
@@ -1337,7 +1343,7 @@ export const GitCredModal: React.FC<{
               <div className="flex-1 min-w-0">
                 <div className="text-[13px] font-medium truncate">{c.label}</div>
                 <div className="text-[12px] text-[var(--mut)]">
-                  {c.kind === 'ssh_key' ? 'SSH 私钥转发' : `HTTPS Token (${c.username || 'x-access-token'})`}
+                  {c.kind === 'ssh_key' ? t('modals.gitCred.sshForward') : `HTTPS Token (${c.username || 'x-access-token'})`}
                 </div>
               </div>
               <button
@@ -1353,7 +1359,7 @@ export const GitCredModal: React.FC<{
       )}
 
       <form onSubmit={handleSave} className="space-y-3 pt-2 border-t hair">
-        <div className="text-[12px] font-medium text-[var(--mut)]">新增 Git 凭据</div>
+        <div className="text-[12px] font-medium text-[var(--mut)]">{t('modals.gitCred.add')}</div>
         <div className="seg">
           <button
             type="button"
@@ -1361,7 +1367,7 @@ export const GitCredModal: React.FC<{
             onClick={() => setKind('ssh_key')}
           >
             <Icon name="key" className="w-3.5 h-3.5" />
-            SSH 私钥转发
+            {t('modals.gitCred.sshForward')}
           </button>
           <button
             type="button"
@@ -1373,13 +1379,13 @@ export const GitCredModal: React.FC<{
           </button>
         </div>
         <div>
-          <label className="label">名称</label>
+          <label className="label">{t('common.name')}</label>
           <input
             className="field"
             required
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            placeholder={kind === 'ssh_key' ? 'GitHub Ed25519 私钥' : 'GitHub PAT Token'}
+            placeholder={kind === 'ssh_key' ? t('modals.gitCred.keyNamePh') : 'GitHub PAT Token'}
           />
         </div>
         {kind === 'ssh_key' ? (
@@ -1391,25 +1397,25 @@ export const GitCredModal: React.FC<{
               spellCheck={false}
               value={privKey}
               onChange={(e) => setPrivKey(e.target.value)}
-              placeholder="粘贴用于拉取 Git 仓库的 PEM 私钥…"
+              placeholder={t('modals.gitCred.keyPh')}
             />
             <input
               type="password"
               className="field"
               value={passphrase}
               onChange={(e) => setPassphrase(e.target.value)}
-              placeholder="私钥口令（可选）"
+              placeholder={t('modals.gitCred.passphrasePh')}
             />
           </>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="label">用户名</label>
+              <label className="label">{t('modals.gitCred.username')}</label>
               <input
                 className="field mono"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="x-access-token 或用户名"
+                placeholder={t('modals.gitCred.usernamePh')}
               />
             </div>
             <div>
@@ -1427,7 +1433,7 @@ export const GitCredModal: React.FC<{
         )}
         <div className="flex justify-end">
           <button type="submit" disabled={saving} className="btn btn-primary btn-sm">
-            {saving ? '保存中…' : '加密保存凭据'}
+            {saving ? t('common.saving') : t('modals.gitCred.save')}
           </button>
         </div>
       </form>
@@ -1442,6 +1448,7 @@ export const BindGitRepoModal: React.FC<{
   onClose: () => void;
   onSaved: (r: GitRepoBinding) => void;
 }> = ({ hostId, creds, onClose, onSaved }) => {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [path, setPath] = useState('/var/www/');
   const [authMode, setAuthMode] = useState(creds[0]?.id || 'server_local');
@@ -1472,7 +1479,7 @@ export const BindGitRepoModal: React.FC<{
       });
       onSaved(saved);
     } catch (err: any) {
-      setSubmitErr(String(err?.message || err || '绑定失败'));
+      setSubmitErr(errorText(err, t('modals.bindRepo.bindFailed')));
     } finally {
       setBusy(false);
     }
@@ -1481,24 +1488,24 @@ export const BindGitRepoModal: React.FC<{
   return (
     <form onSubmit={handleSubmit}>
       <ModalShell
-        title="绑定代码目录"
-        sub="绑定服务器上的 Git 目录，支持一键拉取与自动重启关联服务。"
+        title={t('modals.bindRepo.title')}
+        sub={t('modals.bindRepo.sub')}
         closeOnBackdrop={false}
         onClose={onClose}
         footer={
           <>
             <button type="button" onClick={onClose} className="btn btn-ghost">
-              取消
+              {t('common.cancel')}
             </button>
             <button type="submit" disabled={busy} className="btn btn-primary">
-              {busy ? '绑定中…' : '绑定'}
+              {busy ? t('modals.bindRepo.binding') : t('modals.bindRepo.bind')}
             </button>
           </>
         }
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="label">仓库名称</label>
+            <label className="label">{t('modals.bindRepo.repoName')}</label>
             <input
               className="field"
               value={name}
@@ -1507,7 +1514,7 @@ export const BindGitRepoModal: React.FC<{
             />
           </div>
           <div>
-            <label className="label">服务器目录</label>
+            <label className="label">{t('modals.bindRepo.serverDir')}</label>
             <div className="flex gap-1.5">
               <input
                 className="field mono"
@@ -1519,7 +1526,7 @@ export const BindGitRepoModal: React.FC<{
                 type="button"
                 onClick={() => setBrowseOpen(true)}
                 className="btn btn-secondary shrink-0"
-                title="浏览远程目录"
+                title={t('modals.svc.browseDir')}
               >
                 <Icon name="folder" className="w-3.5 h-3.5" />
               </button>
@@ -1527,7 +1534,7 @@ export const BindGitRepoModal: React.FC<{
           </div>
         </div>
         <div>
-          <label className="label">默认拉取方式</label>
+          <label className="label">{t('modals.bindRepo.pullAuth')}</label>
           <select
             className="field"
             value={authMode}
@@ -1538,21 +1545,21 @@ export const BindGitRepoModal: React.FC<{
                 {c.label}
               </option>
             ))}
-            <option value="server_local">服务器自带凭据</option>
+            <option value="server_local">{t('modals.bindRepo.serverLocal')}</option>
           </select>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="label">关联服务名（可选）</label>
+            <label className="label">{t('modals.bindRepo.linkedService')}</label>
             <input
               className="field"
               value={linkedService}
               onChange={(e) => setLinkedService(e.target.value)}
-              placeholder="如：blog-api"
+              placeholder={t('modals.bindRepo.linkedServicePh')}
             />
           </div>
           <div>
-            <label className="label">拉取后联动命令（可选）</label>
+            <label className="label">{t('modals.bindRepo.postPull')}</label>
             <input
               className="field mono"
               value={postPullCmd}
@@ -1562,12 +1569,12 @@ export const BindGitRepoModal: React.FC<{
           </div>
         </div>
         <div>
-          <label className="label">WSL 2 发行版（仅 Windows 宿主机操作 WSL 内部仓库时填写）</label>
+          <label className="label">{t('modals.bindRepo.wslDistro')}</label>
           <input
             className="field mono"
             value={wslDistro}
             onChange={(e) => setWslDistro(e.target.value)}
-            placeholder="留空则在宿主机直接执行；例如 Ubuntu-24.04"
+            placeholder={t('modals.bindRepo.wslPh')}
           />
         </div>
         {submitErr && (
@@ -1578,7 +1585,7 @@ export const BindGitRepoModal: React.FC<{
             hostId={hostId}
             initialPath={path || '/'}
             mode="dir"
-            title="选择服务器 Git 仓库目录"
+            title={t('modals.bindRepo.pickDir')}
             onClose={() => setBrowseOpen(false)}
             onSelect={(p) => {
               setPath(p);
@@ -1599,10 +1606,12 @@ export const SystemdBlocksModal: React.FC<{
   unitName: string;
   blocks: SystemdUnitBlock[];
   onClose: () => void;
-}> = ({ unitName, blocks, onClose }) => (
-  <ModalShell title={unitName} sub="按 Unit 配置段分块展示" wide onClose={onClose}>
+}> = ({ unitName, blocks, onClose }) => {
+  const { t } = useI18n();
+  return (
+  <ModalShell title={unitName} sub={t('modals.systemd.sub')} wide onClose={onClose}>
     {blocks.length === 0 ? (
-      <div className="text-[13px] text-[var(--mut)]">未能读取到 Unit 配置文件内容</div>
+      <div className="text-[13px] text-[var(--mut)]">{t('modals.systemd.empty')}</div>
     ) : (
       blocks.map((b, i) => (
         <div key={b.section + i}>
@@ -1612,7 +1621,8 @@ export const SystemdBlocksModal: React.FC<{
       ))
     )}
   </ModalShell>
-);
+  );
+};
 
 export const PromptInputModal: React.FC<{
   title: string;
@@ -1624,7 +1634,8 @@ export const PromptInputModal: React.FC<{
   initialValue?: string;
   onClose: () => void;
   onSubmit: (val: string) => Promise<void>;
-}> = ({ title, sub, label, placeholder, mono, submitLabel = '创建', initialValue = '', onClose, onSubmit }) => {
+}> = ({ title, sub, label, placeholder, mono, submitLabel, initialValue = '', onClose, onSubmit }) => {
+  const { t } = useI18n();
   const [val, setVal] = useState(initialValue);
   const [busy, setBusy] = useState(false);
   const [submitErr, setSubmitErr] = useState('');
@@ -1637,7 +1648,7 @@ export const PromptInputModal: React.FC<{
     try {
       await onSubmit(val.trim());
     } catch (err: any) {
-      setSubmitErr(String(err?.message || err || '操作失败'));
+      setSubmitErr(errorText(err, t('common.opFailed')));
     } finally {
       setBusy(false);
     }
@@ -1653,10 +1664,10 @@ export const PromptInputModal: React.FC<{
         footer={
           <>
             <button type="button" onClick={onClose} className="btn btn-ghost">
-              取消
+              {t('common.cancel')}
             </button>
             <button type="submit" disabled={busy} className="btn btn-primary">
-              {busy ? '处理中…' : submitLabel}
+              {busy ? t('common.processing') : submitLabel ?? t('common.create')}
             </button>
           </>
         }
@@ -1688,6 +1699,7 @@ export const WorkbenchEditModal: React.FC<{
   onSaved: (updated: WorkbenchItem) => void;
   onToast: (msg: string) => void;
 }> = ({ item, groups, onClose, onSaved, onToast }) => {
+  const { t } = useI18n();
   const [title, setTitle] = useState(item.title);
   const [groupId, setGroupId] = useState(item.groupId);
   const [workdir, setWorkdir] = useState(item.workdir);
@@ -1752,10 +1764,10 @@ export const WorkbenchEditModal: React.FC<{
             }
           : {}),
       });
-      onToast(`已更新「${updated.title}」`);
+      onToast(t('modals.workbench.updated', { title: updated.title }));
       onSaved(updated);
     } catch (err: any) {
-      onToast(`保存失败：${err?.message || err}`);
+      onToast(t('modals.workbench.saveFailed', { err: errorText(err) }));
     } finally {
       setSaving(false);
     }
@@ -1766,31 +1778,31 @@ export const WorkbenchEditModal: React.FC<{
   return (
     <form onSubmit={handleSave}>
       <ModalShell
-        title={`编辑卡片 · ${item.title}`}
-        sub="挂接访问网址、核心配置文件（支持 JSON / YAML / INI / .env 图形化）及常用一键命令按钮。"
+        title={t('modals.workbench.title', { title: item.title })}
+        sub={t('modals.workbench.sub')}
         wide
         closeOnBackdrop={false}
         onClose={onClose}
         footer={
           <>
             <button type="button" onClick={onClose} className="btn btn-ghost">
-              取消
+              {t('common.cancel')}
             </button>
             <button type="submit" disabled={saving} className="btn btn-primary">
-              {saving ? '保存中…' : '保存卡片'}
+              {saving ? t('common.saving') : t('modals.workbench.saveCard')}
             </button>
           </>
         }
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label className="label">卡片名称</label>
+            <label className="label">{t('modals.workbench.cardName')}</label>
             <input className="field" required value={title} onChange={(e) => setTitle(e.target.value)} />
           </div>
           <div>
-            <label className="label">所属服务组</label>
+            <label className="label">{t('modals.workbench.group')}</label>
             <select className="field" value={groupId} onChange={(e) => setGroupId(e.target.value)}>
-              <option value="">不分组</option>
+              <option value="">{t('modals.svc.noGroup')}</option>
               {groups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -1799,7 +1811,7 @@ export const WorkbenchEditModal: React.FC<{
             </select>
           </div>
           <div>
-            <label className="label">真实工作目录（点目录/终端直达）</label>
+            <label className="label">{t('modals.workbench.workdir')}</label>
             <div className="flex gap-1.5">
               <input
                 className="field mono"
@@ -1811,14 +1823,14 @@ export const WorkbenchEditModal: React.FC<{
                 type="button"
                 onClick={() => setPickerTarget('dir')}
                 className="btn btn-secondary shrink-0"
-                title="浏览远程目录"
+                title={t('modals.svc.browseDir')}
               >
                 <Icon name="folder" className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
           <div>
-            <label className="label">端口 / 简要标识</label>
+            <label className="label">{t('modals.workbench.endpoint')}</label>
             <input
               className="field mono"
               value={endpoint}
@@ -1827,16 +1839,16 @@ export const WorkbenchEditModal: React.FC<{
             />
           </div>
           <div>
-            <label className="label">网页访问地址（挂上后卡片一键浏览器打开）</label>
+            <label className="label">{t('modals.workbench.webUrl')}</label>
             <input
               className="field mono"
               value={webUrl}
               onChange={(e) => setWebUrl(e.target.value)}
-              placeholder="https://git.yourdomain.com 或 http://ip:3000"
+              placeholder={t('modals.workbench.webUrlPh')}
             />
           </div>
           <div>
-            <label className="label">核心配置文件路径（JSON / YAML / INI / .env 自动图形化）</label>
+            <label className="label">{t('modals.workbench.configPath')}</label>
             <div className="flex gap-1.5">
               <input
                 className="field mono"
@@ -1848,7 +1860,7 @@ export const WorkbenchEditModal: React.FC<{
                 type="button"
                 onClick={() => setPickerTarget('config')}
                 className="btn btn-secondary shrink-0"
-                title="浏览远程配置文件"
+                title={t('modals.svc.browseConfig')}
               >
                 <Icon name="folder" className="w-3.5 h-3.5" />
               </button>
@@ -1857,36 +1869,36 @@ export const WorkbenchEditModal: React.FC<{
         </div>
 
         <div>
-          <label className="label">备注</label>
+          <label className="label">{t('modals.workbench.note')}</label>
           <input
             className="field"
             value={note}
             onChange={(e) => setNote(e.target.value)}
-            placeholder="记录该服务的用途、数据路径等"
+            placeholder={t('modals.workbench.notePh')}
           />
         </div>
 
         {item.kind === 'custom' && (
           <div className="space-y-2.5 pt-2 border-t hair">
             <div className="text-[12px] font-medium text-[var(--mut)]">
-              自定义启停与日志命令（填写重启命令后，改配置支持一键重启）
+              {t('modals.workbench.customCmds')}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="label">执行环境（Windows 主机可选 WSL 2）</label>
+                <label className="label">{t('modals.workbench.execEnv')}</label>
                 <select
                   className="field"
                   value={execEnv}
                   onChange={(e) => setExecEnv(e.target.value as '' | 'default' | 'powershell' | 'wsl')}
                 >
-                  <option value="">默认（Linux sh / Windows PowerShell）</option>
+                  <option value="">{t('modals.workbench.execDefault')}</option>
                   <option value="powershell">Windows PowerShell</option>
-                  <option value="wsl">WSL 2 Linux 环境</option>
+                  <option value="wsl">{t('modals.workbench.execWsl')}</option>
                 </select>
               </div>
               {execEnv === 'wsl' && (
                 <div>
-                  <label className="label">WSL 发行版（留空使用默认）</label>
+                  <label className="label">{t('modals.workbench.wslDistro')}</label>
                   <input
                     className="field mono"
                     value={wslDistro}
@@ -1898,7 +1910,7 @@ export const WorkbenchEditModal: React.FC<{
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="label">启动命令</label>
+                <label className="label">{t('modals.svc.startCmd')}</label>
                 <input
                   className="field mono"
                   value={startCmd}
@@ -1906,7 +1918,7 @@ export const WorkbenchEditModal: React.FC<{
                 />
               </div>
               <div>
-                <label className="label">停止命令</label>
+                <label className="label">{t('modals.svc.stopCmd')}</label>
                 <input
                   className="field mono"
                   value={stopCmd}
@@ -1914,16 +1926,16 @@ export const WorkbenchEditModal: React.FC<{
                 />
               </div>
               <div>
-                <label className="label">重启命令</label>
+                <label className="label">{t('modals.workbench.restartCmd')}</label>
                 <input
                   className="field mono"
                   value={restartCmd}
                   onChange={(e) => setRestartCmd(e.target.value)}
-                  placeholder="留空则改配置后不自动重启"
+                  placeholder={t('modals.workbench.restartPh')}
                 />
               </div>
               <div>
-                <label className="label">状态检测命令</label>
+                <label className="label">{t('modals.workbench.statusCmd')}</label>
                 <input
                   className="field mono"
                   value={statusCmd}
@@ -1931,7 +1943,7 @@ export const WorkbenchEditModal: React.FC<{
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="label">日志文件路径</label>
+                <label className="label">{t('modals.workbench.logPath')}</label>
                 <div className="flex gap-1.5">
                   <input
                     className="field mono"
@@ -1942,7 +1954,7 @@ export const WorkbenchEditModal: React.FC<{
                     type="button"
                     onClick={() => setPickerTarget('log')}
                     className="btn btn-secondary shrink-0"
-                    title="浏览远程日志文件"
+                    title={t('modals.svc.browseLog')}
                   >
                     <Icon name="folder" className="w-3.5 h-3.5" />
                   </button>
@@ -1956,7 +1968,7 @@ export const WorkbenchEditModal: React.FC<{
         <div className="space-y-2.5 pt-2 border-t hair">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[12px] font-medium text-[var(--mut)]">
-              自定义快捷动作按钮（在卡片上直接一键执行并回显结果）
+              {t('modals.workbench.quickActions')}
             </span>
             <div className="flex flex-wrap gap-1.5">
               {isGitea && (
@@ -1965,37 +1977,37 @@ export const WorkbenchEditModal: React.FC<{
                     type="button"
                     onClick={() =>
                       addPreset(
-                        '健康体检',
+                        t('modals.workbench.presetHealth'),
                         `gitea doctor check${configPath ? ` -c '${configPath}'` : ''}`,
                       )
                     }
                     className="add-dashed"
                     style={{ height: 24, fontSize: 12 }}
                   >
-                    + Gitea 体检
+                    {t('modals.workbench.presetGiteaCheck')}
                   </button>
                   <button
                     type="button"
                     onClick={() =>
                       addPreset(
-                        '打包备份',
+                        t('modals.workbench.presetBackup'),
                         `gitea dump${configPath ? ` -c '${configPath}'` : ''} -f /tmp/gitea-backup-$(date +%Y%m%d-%H%M).zip`,
                       )
                     }
                     className="add-dashed"
                     style={{ height: 24, fontSize: 12 }}
                   >
-                    + Gitea 备份
+                    {t('modals.workbench.presetGiteaBackup')}
                   </button>
                 </>
               )}
               <button
                 type="button"
-                onClick={() => addPreset('查看监听端口', 'ss -tlnp | head -n 20')}
+                onClick={() => addPreset(t('modals.workbench.presetPorts'), 'ss -tlnp | head -n 20')}
                 className="add-dashed"
                 style={{ height: 24, fontSize: 12 }}
               >
-                + 查端口
+                {t('modals.workbench.presetPortsBtn')}
               </button>
             </div>
           </div>
@@ -2023,13 +2035,13 @@ export const WorkbenchEditModal: React.FC<{
               className="field"
               value={newLabel}
               onChange={(e) => setNewLabel(e.target.value)}
-              placeholder="按钮名称"
+              placeholder={t('modals.workbench.btnNamePh')}
             />
             <input
               className="field mono"
               value={newCmd}
               onChange={(e) => setNewCmd(e.target.value)}
-              placeholder="点击执行的命令（自动在工作目录下执行）"
+              placeholder={t('modals.workbench.cmdPh')}
             />
             <button
               type="button"
@@ -2038,7 +2050,7 @@ export const WorkbenchEditModal: React.FC<{
               className="btn btn-secondary"
             >
               <Icon name="plus" className="w-3.5 h-3.5" />
-              添加
+              {t('common.add')}
             </button>
           </div>
         </div>
@@ -2056,10 +2068,10 @@ export const WorkbenchEditModal: React.FC<{
             mode={pickerTarget === 'dir' ? 'dir' : 'file'}
             title={
               pickerTarget === 'dir'
-                ? '选择服务工作目录'
+                ? t('modals.workbench.pickDir')
                 : pickerTarget === 'config'
-                ? '选择核心配置文件'
-                : '选择日志文件'
+                ? t('modals.workbench.pickConfig')
+                : t('modals.svc.pickLog')
             }
             onClose={() => setPickerTarget(null)}
             onSelect={(p) => {
@@ -2083,21 +2095,29 @@ export const SettingsModal: React.FC<{
   onClose: () => void;
   onSave: (next: Settings) => Promise<void>;
 }> = ({ settings, onClose, onSave }) => {
+  const { t } = useI18n();
   const initialTheme = normalizeTheme(settings.theme);
+  const initialLang: LangPref = settings.language || '';
   const [theme, setTheme] = useState<ThemePref>(initialTheme);
+  const [language, setLanguage] = useState<LangPref>(initialLang);
   const [autoLock, setAutoLock] = useState(
     AUTO_LOCK_OPTIONS.includes(settings.autoLockMinutes) ? settings.autoLockMinutes : 15,
   );
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
 
-  // Preview the theme immediately; cancelling restores the saved one.
-  const pickTheme = (t: ThemePref) => {
-    setTheme(t);
-    applyTheme(t);
+  // Preview theme and language immediately; cancelling restores the saved ones.
+  const pickTheme = (th: ThemePref) => {
+    setTheme(th);
+    applyTheme(th);
+  };
+  const pickLanguage = (l: LangPref) => {
+    setLanguage(l);
+    applyLanguage(l);
   };
   const cancel = () => {
     applyTheme(initialTheme);
+    applyLanguage(initialLang);
     onClose();
   };
 
@@ -2105,37 +2125,42 @@ export const SettingsModal: React.FC<{
     setSaving(true);
     setErr('');
     try {
-      await onSave({ ...settings, theme, autoLockMinutes: autoLock });
+      await onSave({ ...settings, theme, language, autoLockMinutes: autoLock });
     } catch (e: any) {
-      setErr(String(e?.message || e || '保存失败'));
+      setErr(errorText(e, t('common.saveFailed')));
       setSaving(false);
     }
   };
 
   const themes: [ThemePref, string, string, string][] = [
-    ['system', 'laptop', '跟随系统', '随 macOS / Windows 外观自动切换'],
-    ['light', 'sun', '浅色', '始终使用浅色界面'],
-    ['dark', 'moon', '深色', '始终使用深色界面'],
+    ['system', 'laptop', t('modals.settings.themeSystem'), t('modals.settings.themeSystemDesc')],
+    ['light', 'sun', t('modals.settings.themeLight'), t('modals.settings.themeLightDesc')],
+    ['dark', 'moon', t('modals.settings.themeDark'), t('modals.settings.themeDarkDesc')],
+  ];
+  const languages: [LangPref, string][] = [
+    ['', t('common.langSystem')],
+    ['zh-CN', t('common.langZh')],
+    ['en', t('common.langEn')],
   ];
 
   return (
     <ModalShell
-      title="设置"
-      sub="外观立即生效，点「保存」后记住。"
+      title={t('modals.settings.title')}
+      sub={t('modals.settings.sub')}
       onClose={cancel}
       footer={
         <>
           <button type="button" onClick={cancel} className="btn btn-ghost">
-            取消
+            {t('common.cancel')}
           </button>
           <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
-            {saving ? '保存中…' : '保存'}
+            {saving ? t('common.saving') : t('common.save')}
           </button>
         </>
       }
     >
       <div>
-        <label className="label">外观</label>
+        <label className="label">{t('modals.settings.appearance')}</label>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {themes.map(([k, ic, name, desc]) => (
             <button
@@ -2156,8 +2181,26 @@ export const SettingsModal: React.FC<{
       </div>
 
       <div>
+        <label className="label" htmlFor="settings-language">
+          {t('common.language')}
+        </label>
+        <select
+          id="settings-language"
+          className="field"
+          value={language}
+          onChange={(e) => pickLanguage(e.target.value as LangPref)}
+        >
+          {languages.map(([k, name]) => (
+            <option key={k || 'system'} value={k}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div>
         <label className="label" htmlFor="settings-autolock">
-          Vault 自动锁定
+          {t('modals.settings.autoLock')}
         </label>
         <select
           id="settings-autolock"
@@ -2167,11 +2210,11 @@ export const SettingsModal: React.FC<{
         >
           {AUTO_LOCK_OPTIONS.map((m) => (
             <option key={m} value={m}>
-              无操作 {m} 分钟后锁定
+              {t('modals.settings.autoLockOption', { m })}
             </option>
           ))}
         </select>
-        <div className="mt-1.5 text-[12px] text-[var(--mut)]">锁定后需要重新输入主密码，AI 鉴权通道也会一并断开。</div>
+        <div className="mt-1.5 text-[12px] text-[var(--mut)]">{t('modals.settings.autoLockHint')}</div>
       </div>
 
       {err && <div className="bn-err rounded-[10px] px-3 py-2 text-[12.5px]">{err}</div>}

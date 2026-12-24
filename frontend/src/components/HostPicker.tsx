@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostGroup, HostMeta, HostMetrics } from '../types';
 import { Icon } from './Icons';
 import { ALL_HOSTS, hostGroupOf, isHostOnline, type HostScope } from '../utils/scope';
+import { useI18n } from '../i18n';
 
 /**
  * Two-level host filter shared by the services and hosts pages:
@@ -18,6 +19,7 @@ export const HostPicker: React.FC<{
   /** Dim hosts whose count is 0 (services page: hosts with no services). */
   dimEmpty?: boolean;
 }> = ({ hosts, hostGroups, metricsMap, value, onChange, countFor, dimEmpty }) => {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
@@ -59,13 +61,13 @@ export const HostPicker: React.FC<{
 
   const label =
     value.kind === 'all'
-      ? '全部主机'
+      ? t('modals.hostPicker.all')
       : value.kind === 'group'
-        ? `分组：${value.id === '' ? '未分组' : hostGroups.find((g) => g.id === value.id)?.name || '已删除的分组'}`
-        : hosts.find((h) => h.id === value.id)?.name || '已删除的主机';
+        ? t('modals.hostPicker.groupLabel', { name: value.id === '' ? t('modals.hostPicker.ungrouped') : hostGroups.find((g) => g.id === value.id)?.name || t('modals.hostPicker.deletedGroup') })
+        : hosts.find((h) => h.id === value.id)?.name || t('modals.hostPicker.deletedHost');
 
   const local = hosts.filter((h) => h.isLocal);
-  const buckets = [...hostGroups.map((g) => ({ id: g.id, name: g.name })), { id: '', name: '未分组' }];
+  const buckets = [...hostGroups.map((g) => ({ id: g.id, name: g.name })), { id: '', name: t('modals.hostPicker.ungrouped') }];
 
   const hostRow = (h: HostMeta, child: boolean) => {
     const c = countFor(h);
@@ -85,7 +87,7 @@ export const HostPicker: React.FC<{
         )}
         <span className="flex-1 min-w-0 truncate">
           {h.name}
-          {h.isLocal ? '（本机）' : ''}
+          {h.isLocal ? t('modals.hostPicker.local') : ''}
         </span>
         <span className="text-[11.5px] text-[var(--mut)] num">{c}</span>
       </button>
@@ -104,7 +106,7 @@ export const HostPicker: React.FC<{
           isOn(ALL_HOSTS) ? 'bg-[var(--s3)]' : ''
         }`}
       >
-        <span className="flex-1">全部主机</span>
+        <span className="flex-1">{t('modals.hostPicker.all')}</span>
         <span className="text-[11.5px] text-[var(--mut)] num">{total}</span>
       </button>,
     );
@@ -143,7 +145,7 @@ export const HostPicker: React.FC<{
             ? 'bg-[var(--s1)] border-[var(--line)] hover:bg-[var(--s2)]'
             : 'bg-[var(--acc)]/10 border-[var(--acc)]/50'
         }`}
-        title="按主机筛选"
+        title={t('modals.hostPicker.filter')}
       >
         <Icon name={value.kind === 'group' ? 'folder' : 'server'} className="w-3.5 h-3.5 shrink-0" />
         <span className="truncate">{label}</span>
@@ -157,10 +159,10 @@ export const HostPicker: React.FC<{
             style={{ height: 30 }}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="搜索主机名、别名或 IP"
+            placeholder={t('modals.hostPicker.searchPh')}
           />
           <div className="max-h-[340px] overflow-y-auto scroll space-y-px">
-            {rows.length > 0 ? rows : <div className="px-2 py-3 text-[12px] text-[var(--mut)]">没有匹配的主机</div>}
+            {rows.length > 0 ? rows : <div className="px-2 py-3 text-[12px] text-[var(--mut)]">{t('modals.hostPicker.noMatch')}</div>}
           </div>
         </div>
       )}

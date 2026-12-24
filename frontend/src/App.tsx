@@ -48,6 +48,9 @@ import { ServicesView } from './views/ServicesView';
 import { HostsView } from './views/HostsView';
 import type { ServiceCardActions } from './components/ServiceCard';
 import { applyTheme } from './utils/theme';
+import { t, useI18n } from './i18n';
+import { errorText } from './i18n/errors';
+import { applyLanguage } from './i18n/apply';
 import {
   ALL_HOSTS,
   EMPTY_HOST_FILTER,
@@ -102,11 +105,11 @@ const loadRecentOpen = (): boolean => {
 
 const formatAgo = (unix: number): string => {
   const sec = Math.max(0, Math.floor(Date.now() / 1000) - unix);
-  if (sec < 60) return '刚刚';
-  if (sec < 3600) return `${Math.floor(sec / 60)} 分钟前`;
-  if (sec < 86400) return `${Math.floor(sec / 3600)} 小时前`;
-  if (sec < 2 * 86400) return '昨天';
-  return `${Math.floor(sec / 86400)} 天前`;
+  if (sec < 60) return t('app.ago.justNow');
+  if (sec < 3600) return t('app.ago.minutes', { n: Math.floor(sec / 60) });
+  if (sec < 86400) return t('app.ago.hours', { n: Math.floor(sec / 3600) });
+  if (sec < 2 * 86400) return t('app.ago.yesterday');
+  return t('app.ago.days', { n: Math.floor(sec / 86400) });
 };
 
 type View = 'workbench' | 'services' | 'hosts' | 'host' | 'agent' | 'relay';
@@ -123,6 +126,8 @@ interface RecentRow {
 }
 
 export const App: React.FC = () => {
+  // Subscribing here re-renders the whole tree when the language changes.
+  const { t, lang } = useI18n();
   const [vaultState, setVaultState] = useState<VaultState>('locked');
   const [view, setView] = useState<View>('workbench');
   const [activeHostId, setActiveHostId] = useState('');
@@ -223,6 +228,7 @@ export const App: React.FC = () => {
       if (cfg) {
         setSettings(cfg);
         applyTheme(cfg.theme);
+        applyLanguage(cfg.language);
       }
       setAgentLogs(aLogs || []);
       setApprovedAgentHostIds(approvedIds || []);
@@ -243,13 +249,27 @@ export const App: React.FC = () => {
     } catch {}
   }, [activeHostId]);
 
+  // Some host display data is built by the backend in the UI language (e.g. the local host's default name).
+  useEffect(() => {
+    if (vaultState !== 'unlocked') return;
+    api
+      .listHosts()
+      .then((h) => setHosts(h || []))
+      .catch(() => {});
+  }, [lang]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Initial startup check
   useEffect(() => {
     applyTheme('system');
-    // Theme lives in the plain-text prefs, so it applies on the lock screen too.
+    applyLanguage('');
+    // Theme and language live in the plain-text prefs, so they apply on the lock screen too.
     api
       .getSettings()
-      .then((cfg) => cfg && applyTheme(cfg.theme))
+      .then((cfg) => {
+        if (!cfg) return;
+        applyTheme(cfg.theme);
+        applyLanguage(cfg.language);
+      })
       .catch(() => {});
     api
       .getVaultState()
@@ -421,7 +441,7 @@ export const App: React.FC = () => {
   const openContextualTerminal = (hostId?: string, cwd?: string) => {
     const targetHost = hostId || activeHostId || hosts[0]?.id;
     if (!targetHost) {
-      showToast('请先添加一台云主机');
+      showToast(t('app.term.addHostFirst'));
       return;
     }
     setTermHostId(targetHost);
@@ -508,13 +528,13 @@ export const App: React.FC = () => {
     if (item.kind === 'pm2') return `pm2 ${action} ${item.target}`;
     if (item.kind === 'nginx' && action === 'reload') return 'nginx -t && nginx -s reload';
     if (item.kind === 'custom' && item.customCmds) {
-      if (action === 'start') return item.customCmds.startCmd || '（未配置启动命令）';
-      if (action === 'stop') return item.customCmds.stopCmd || '（未配置停止命令）';
+      if (action === 'start') return item.customCmds.startCmd || t('app.svc.noStartCmd');
+      if (action === 'stop') return item.customCmds.stopCmd || t('app.svc.noStopCmd');
       if (action === 'restart') {
         return (
           item.customCmds.restartCmd ||
           [item.customCmds.stopCmd, item.customCmds.startCmd].filter(Boolean).join('; ') ||
-          '（未配置重启命令）'
+          t('app.svc.noRestartCmd')
         );
       }
     }
@@ -558,7 +578,7 @@ export const App: React.FC = () => {
           const logText = await fetchLogs(120);
           setModal({
             type: 'logs',
-            title: `${item.title} 日志`,
+            title: t('app.svc.logsTitle', { name: item.title }),
             content: logText,
             onRefresh: fetchLogs,
             onFetchRange: fetchRange,
@@ -569,50 +589,51 @@ export const App: React.FC = () => {
             if (h) {
               setSudoPrompt({
                 host: h,
-                actionDesc: `查看 ${item.title} 日志`,
+                actionDesc: t('app.svc.viewLogsDesc', { name: item.title }),
                 onSuccess: () => runLogFetch(),
               });
               return;
             }
           }
-          showToast(`读取日志失败：${err?.message || err}`);
+          showToast(t('app.svc.readLogFailed', { err: errorText(err) }));
         }
       };
       await runLogFetch();
       return;
     }
 
-    const actionLabels: Record<string, { title: string; verb: string; risk: 'danger' | 'warning'; desc: string }> = {
+    const name = item.title;
+    const actionLabels: Record<string, { title: string; done: string; risk: 'danger' | 'warning'; desc: string }> = {
       stop: {
-        title: `确认停止「${item.title}」？`,
-        verb: '已停止',
+        title: t('app.svc.confirmStopTitle', { name }),
+        done: t('app.svc.stoppedToast', { name }),
         risk: 'danger',
-        desc: '停止服务可能导致线上业务中断，请确认目标主机与服务无误。',
+        desc: t('app.svc.confirmStopDesc'),
       },
       restart: {
-        title: `确认重启「${item.title}」？`,
-        verb: '已重启',
+        title: t('app.svc.confirmRestartTitle', { name }),
+        done: t('app.svc.restartedToast', { name }),
         risk: 'warning',
-        desc: '重启期间服务可能会短暂不可用，请确认后执行。',
+        desc: t('app.svc.confirmRestartDesc'),
       },
       reload: {
-        title: `确认重载「${item.title}」？`,
-        verb: '已校验并重载',
+        title: t('app.svc.confirmReloadTitle', { name }),
+        done: t('app.svc.reloadedToast', { name }),
         risk: 'warning',
-        desc: '将重新加载服务配置使其生效，请确认后执行。',
+        desc: t('app.svc.confirmReloadDesc'),
       },
       start: {
-        title: `确认启动「${item.title}」？`,
-        verb: '已启动',
+        title: t('app.svc.confirmStartTitle', { name }),
+        done: t('app.svc.startedToast', { name }),
         risk: 'warning',
-        desc: '将在目标主机启动该服务。',
+        desc: t('app.svc.confirmStartDesc'),
       },
     };
     const meta = actionLabels[action] || {
-      title: `确认执行「${action}」？`,
-      verb: '已执行',
+      title: t('app.svc.confirmRunTitle', { action }),
+      done: t('app.svc.ranToast', { name }),
       risk: 'warning' as const,
-      desc: '将在目标主机执行该服务操作。',
+      desc: t('app.svc.confirmRunDesc'),
     };
 
     setConfirmSpec({
@@ -622,11 +643,18 @@ export const App: React.FC = () => {
       hostLabel: getHostLabel(item.hostId),
       targetLabel: item.title,
       commandPreview: describeWorkbenchCommand(item, action),
-      confirmLabel: action === 'stop' ? '确认停止' : action === 'restart' ? '确认重启' : action === 'reload' ? '确认重载' : '确认启动',
+      confirmLabel:
+        action === 'stop'
+          ? t('app.svc.confirmStop')
+          : action === 'restart'
+          ? t('app.svc.confirmRestart')
+          : action === 'reload'
+          ? t('app.svc.confirmReload')
+          : t('app.svc.confirmStart'),
       onConfirm: async () => {
         const execAction = async () => {
           await api.runWorkbenchAction(item.id, action);
-          showToast(`${meta.verb} ${item.title}`);
+          showToast(meta.done);
           api.refreshAllStatus().catch(() => {});
         };
         try {
@@ -638,12 +666,12 @@ export const App: React.FC = () => {
               setSudoPrompt({
                 host: h,
                 actionDesc: `${action} ${item.title}`,
-                onSuccess: () => execAction().catch((e: any) => showToast(`操作失败：${e?.message || e}`)),
+                onSuccess: () => execAction().catch((e: any) => showToast(t('app.opFailedErr', { err: errorText(e) }))),
               });
               return;
             }
           }
-          showToast(`操作失败：${err?.message || err}`);
+          showToast(t('app.opFailedErr', { err: errorText(err) }));
           throw err;
         }
       },
@@ -685,29 +713,29 @@ export const App: React.FC = () => {
       const updated = await api.setHostGroup(hostId, groupId);
       setHosts((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
       const g = hostGroups.find((x) => x.id === groupId);
-      showToast(g ? `已将「${h.name}」移入「${g.name}」` : `已将「${h.name}」移出分组`);
+      showToast(g ? t('app.hostGroup.moved', { host: h.name, group: g.name }) : t('app.hostGroup.removedFrom', { host: h.name }));
     } catch (err: any) {
-      showToast(String(err?.message || err));
+      showToast(errorText(err));
     }
   };
 
   const confirmDeleteHostGroup = (g: HostGroup) => {
     const n = hosts.filter((h) => h.groupId === g.id).length;
     setConfirmSpec({
-      title: `确认删除主机分组「${g.name}」？`,
+      title: t('app.hostGroup.confirmDeleteTitle', { name: g.name }),
       description:
         n > 0
-          ? `组内 ${n} 台主机不会被删除，会移到「未分组」。`
-          : '这是一个空分组，删除后不影响任何主机。',
+          ? t('app.hostGroup.confirmDeleteDescN', { n })
+          : t('app.hostGroup.confirmDeleteDescEmpty'),
       risk: 'danger',
       targetLabel: g.name,
-      confirmLabel: '确认删除分组',
+      confirmLabel: t('app.confirmDeleteGroup'),
       onConfirm: async () => {
         await api.deleteHostGroup(g.id);
         const [hg, hl] = await Promise.all([api.listHostGroups(), api.listHosts()]);
         setHostGroups(hg || []);
         setHosts(hl || []);
-        showToast('主机分组已删除，组内主机已移到「未分组」');
+        showToast(t('app.hostGroup.deleted'));
       },
     });
   };
@@ -718,13 +746,11 @@ export const App: React.FC = () => {
     if (!h || h.isLocal) return;
     const n = workbench.filter((w) => w.hostId === id).length;
     setConfirmSpec({
-      title: `确认删除主机「${h.name}」？`,
-      description: `将删除该主机配置、本地加密凭据，以及绑定在此主机上的${
-        n > 0 ? ` ${n} 张` : ''
-      }服务卡片、Git 仓库、数据库连接与 Compose 项目记录。不会改动服务器本身。`,
+      title: t('app.host.confirmDeleteTitle', { name: h.name }),
+      description: n > 0 ? t('app.host.confirmDeleteDescN', { n }) : t('app.host.confirmDeleteDesc'),
       risk: 'danger',
       hostLabel: `${h.name} (${h.host})`,
-      confirmLabel: '确认删除主机',
+      confirmLabel: t('app.host.confirmDelete'),
       onConfirm: async () => {
         await api.deleteHost(id);
         const [hl, wb] = await Promise.all([api.listHosts(), api.listWorkbench()]);
@@ -732,7 +758,7 @@ export const App: React.FC = () => {
         setWorkbench(wb || []);
         setModal(null);
         if (view === 'host' && activeHost?.id === id) setView('hosts');
-        showToast(`已删除主机「${h.name}」`);
+        showToast(t('app.host.deleted', { name: h.name }));
       },
     });
   };
@@ -756,33 +782,33 @@ export const App: React.FC = () => {
       try {
         await api.openExternalURL(url);
       } catch (err: any) {
-        showToast(String(err?.message || err));
+        showToast(errorText(err));
       }
     },
     onRunQuickAction: (item, actionId, label) => {
       const qa = (item.quickActions || []).find((q) => q.id === actionId);
       setConfirmSpec({
-        title: `确认执行快捷动作「${label}」？`,
-        description: '该命令将在远程主机的服务工作目录下直接执行。',
+        title: t('app.quick.confirmTitle', { label }),
+        description: t('app.quick.confirmDesc'),
         risk: 'warning',
         hostLabel: getHostLabel(item.hostId),
         targetLabel: item.title,
         commandPreview: qa?.cmd || label,
-        confirmLabel: '确认执行',
+        confirmLabel: t('app.quick.confirm'),
         onConfirm: async () => {
-          showToast(`正在执行「${label}」…`);
+          showToast(t('app.quick.running', { label }));
           try {
             const out = await api.runWorkbenchQuickAction(item.id, actionId);
             setModal({
               type: 'logs',
               title: `${item.title} · ${label}`,
-              content: out || '（执行完成，无标准输出）',
+              content: out || t('app.quick.noOutput'),
             });
           } catch (err: any) {
             setModal({
               type: 'logs',
-              title: `${item.title} · ${label}（失败）`,
-              content: String(err?.message || err),
+              title: t('app.quick.failedTitle', { name: item.title, label }),
+              content: errorText(err),
             });
           }
         },
@@ -791,16 +817,16 @@ export const App: React.FC = () => {
     onRemoveItem: (id) => {
       const item = workbench.find((w) => w.id === id);
       setConfirmSpec({
-        title: `删除服务卡片「${item?.title || id}」？`,
-        description: '只删除 SSHPanel 里的这张卡片，不会停止或改动服务器上运行中的服务。',
+        title: t('app.card.confirmDeleteTitle', { name: item?.title || id }),
+        description: t('app.card.confirmDeleteDesc'),
         risk: 'warning',
         hostLabel: item ? getHostLabel(item.hostId) : undefined,
         targetLabel: item?.title || id,
-        confirmLabel: '确认删除',
+        confirmLabel: t('app.card.confirmDelete'),
         onConfirm: async () => {
           await api.removeWorkbenchItem(id);
           setWorkbench(await api.listWorkbench());
-          showToast('已删除服务卡片');
+          showToast(t('app.card.deleted'));
         },
       });
     },
@@ -812,24 +838,24 @@ export const App: React.FC = () => {
   const deleteServiceGroup = (gid: string) => {
       const grp = groups.find((g) => g.id === gid);
       setConfirmSpec({
-        title: `确认删除分组「${grp?.name || gid}」？`,
-        description: '删除分组不会停止远程服务，组内卡片将保留在「全部」视图中。',
+        title: t('app.svcGroup.confirmDeleteTitle', { name: grp?.name || gid }),
+        description: t('app.svcGroup.confirmDeleteDesc'),
         risk: 'danger',
         targetLabel: grp?.name || gid,
-        confirmLabel: '确认删除分组',
+        confirmLabel: t('app.confirmDeleteGroup'),
         onConfirm: async () => {
           await api.deleteGroup(gid);
           setGroups(await api.listGroups());
           setWorkbench(await api.listWorkbench());
           setActiveGroupId('all');
-          showToast('分组已删除，服务保留在「全部」中');
+          showToast(t('app.svcGroup.deleted'));
         },
       });
     };
 
   const refreshAllStatus = () => {
       api.refreshAllStatus().catch(() => {});
-      showToast('正在刷新各主机与服务状态…');
+      showToast(t('app.refreshingStatus'));
     };
 
   const hostsNeedingAttention = hosts.filter((h) => hostNeedsAttention(h, metricsMap[h.id])).length;
@@ -850,7 +876,7 @@ export const App: React.FC = () => {
           id: r.id,
           at: r.at,
           title: h.name,
-          sub: h.isLocal ? '主机 · 本机' : `主机 · ${g?.name || '未分组'}`,
+          sub: h.isLocal ? t('app.recent.hostLocal') : t('app.recent.hostIn', { group: g?.name || t('app.recent.ungrouped') }),
           icon: h.isLocal ? 'laptop' : 'server',
           hue: h.hue,
           open: () => selectHost(h.id),
@@ -866,7 +892,7 @@ export const App: React.FC = () => {
         id: r.id,
         at: r.at,
         title: w.title,
-        sub: `服务 · ${hosts.find((x) => x.id === w.hostId)?.name || '未知主机'}`,
+        sub: t('app.recent.serviceOn', { host: hosts.find((x) => x.id === w.hostId)?.name || t('app.recent.unknownHost') }),
         icon: km.icon,
         hue: km.hue,
         open: () => focusService(w.id),
@@ -875,7 +901,7 @@ export const App: React.FC = () => {
   });
 
   const activeHost = hosts.find((h) => h.id === activeHostId) || hosts[0];
-  const physName = netStatus?.physIface || '物理网卡';
+  const physName = netStatus?.physIface || t('app.physIface');
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[var(--background)] text-[var(--foreground)]">
@@ -893,7 +919,7 @@ export const App: React.FC = () => {
           />
           <div className="leading-tight">
             <div className="text-[14px] font-semibold tracking-tight">SSHPanel</div>
-            <div className="text-[12px] text-[var(--mut)]">个人云工作台</div>
+            <div className="text-[12px] text-[var(--mut)]">{t('app.tagline')}</div>
           </div>
         </div>
 
@@ -903,14 +929,14 @@ export const App: React.FC = () => {
             className={`nav ${view === 'workbench' ? 'on' : ''}`}
           >
             <Icon name="grid" />
-            <span className="flex-1">工作台</span>
+            <span className="flex-1">{t('app.nav.workbench')}</span>
           </button>
           <button
             onClick={() => setView('agent')}
             className={`nav ${view === 'agent' ? 'on' : ''}`}
           >
             <Icon name="bot" />
-            <span className="flex-1">AI 鉴权</span>
+            <span className="flex-1">{t('app.nav.agent')}</span>
             <span
               className={`dot ${settings.agentGlobalEnabled ? 'dot-ok dot-still' : 'dot-off'}`}
             />
@@ -920,7 +946,7 @@ export const App: React.FC = () => {
             className={`nav ${view === 'relay' ? 'on' : ''}`}
           >
             <Icon name="route" />
-            <span className="flex-1">中转网络</span>
+            <span className="flex-1">{t('app.nav.relay')}</span>
             <span
               className={`dot ${
                 Object.values(relayStates).some((s) => s.connected) ||
@@ -933,18 +959,18 @@ export const App: React.FC = () => {
           </button>
         </div>
 
-        <div className="px-4 pt-6 pb-1.5 text-[12px] font-medium text-[var(--mut)]">资源</div>
+        <div className="px-4 pt-6 pb-1.5 text-[12px] font-medium text-[var(--mut)]">{t('app.nav.resources')}</div>
         <div className="px-2.5 space-y-0.5">
           <button
             onClick={() => setView('hosts')}
             className={`nav ${view === 'hosts' || view === 'host' ? 'on' : ''}`}
           >
             <Icon name="server" />
-            <span className="flex-1">主机</span>
+            <span className="flex-1">{t('app.nav.hosts')}</span>
             {hostsNeedingAttention > 0 && (
               <span
                 className="min-w-[18px] h-[18px] px-1 rounded-full grid place-items-center text-[11px] font-semibold num bg-[var(--error)]/15 text-[var(--error)]"
-                title={`${hostsNeedingAttention} 台主机离线或占用过高`}
+                title={t('app.nav.hostsAttention', { n: hostsNeedingAttention })}
               >
                 {hostsNeedingAttention}
               </span>
@@ -956,11 +982,11 @@ export const App: React.FC = () => {
             className={`nav ${view === 'services' ? 'on' : ''}`}
           >
             <Icon name="layers" />
-            <span className="flex-1">服务</span>
+            <span className="flex-1">{t('app.nav.services')}</span>
             {servicesNeedingAttention > 0 && (
               <span
                 className="min-w-[18px] h-[18px] px-1 rounded-full grid place-items-center text-[11px] font-semibold num bg-[var(--warning)]/15 text-[var(--warning)]"
-                title={`${servicesNeedingAttention} 个服务需关注或离线`}
+                title={t('app.nav.servicesAttention', { n: servicesNeedingAttention })}
               >
                 {servicesNeedingAttention}
               </span>
@@ -972,16 +998,16 @@ export const App: React.FC = () => {
         <button
           onClick={toggleRecentOpen}
           className="mx-4 mt-6 mb-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[var(--mut)] hover:text-[var(--foreground)] cursor-pointer text-left"
-          title={recentOpen ? '收起最近使用' : '展开最近使用'}
+          title={recentOpen ? t('app.recent.collapse') : t('app.recent.expand')}
         >
           <Icon name="chevronRight" className={`w-3 h-3 transition-transform ${recentOpen ? 'rotate-90' : ''}`} />
-          <span className="flex-1">最近使用</span>
+          <span className="flex-1">{t('app.recent.title')}</span>
           {recentRows.length > 0 && <span className="num opacity-60">{recentRows.length}</span>}
         </button>
         <div className="px-2.5 space-y-0.5 flex-1 overflow-y-auto scroll pb-2">
           {recentOpen &&
             (recentRows.length === 0 ? (
-              <div className="px-2.5 py-1.5 text-[12px] text-[var(--mut)] opacity-80">打开主机或操作服务后会显示在这里</div>
+              <div className="px-2.5 py-1.5 text-[12px] text-[var(--mut)] opacity-80">{t('app.recent.empty')}</div>
             ) : (
               recentRows.map((r) => (
                 <button
@@ -1006,15 +1032,15 @@ export const App: React.FC = () => {
           <div className="rounded-[14px] p-3 bg-[var(--s2)] border hair flex items-center gap-2.5">
             <Tile icon="shield" hue="#10b981" sm />
             <div className="flex-1 min-w-0 leading-tight">
-              <div className="text-[13px] font-medium">Vault 已解锁</div>
+              <div className="text-[13px] font-medium">{t('app.vault.unlocked')}</div>
               <div className="text-[12px] text-[var(--mut)] mt-0.5">
-                {settings.autoLockMinutes} 分钟自动锁定
+                {t('app.vault.autoLock', { n: settings.autoLockMinutes })}
               </div>
             </div>
             <button
               onClick={() => api.lockVault()}
               className="btn btn-ghost btn-sm btn-icon"
-              title="立即锁定 Vault"
+              title={t('app.vault.lockNow')}
             >
               <Icon name="lock" className="w-3.5 h-3.5" />
             </button>
@@ -1039,14 +1065,22 @@ export const App: React.FC = () => {
                   onClick={() => setView('hosts')}
                   className="text-[var(--mut)] hover:text-[var(--foreground)] cursor-pointer"
                 >
-                  主机
+                  {t('app.nav.hosts')}
                 </button>
                 <Icon name="chevronRight" className="w-3.5 h-3.5 text-[var(--mut)]" />
                 <span className="font-medium truncate">{activeHost?.name || ''}</span>
               </>
             ) : (
               <span className="font-medium">
-                {{ workbench: '工作台', services: '服务', hosts: '主机', agent: 'AI 鉴权', relay: '中转网络' }[view]}
+                {
+                  {
+                    workbench: t('app.nav.workbench'),
+                    services: t('app.nav.services'),
+                    hosts: t('app.nav.hosts'),
+                    agent: t('app.nav.agent'),
+                    relay: t('app.nav.relay'),
+                  }[view]
+                }
               </span>
             )}
           </div>
@@ -1057,7 +1091,7 @@ export const App: React.FC = () => {
           >
             <Icon name="search" className="w-3.5 h-3.5" />
             <span className="flex-1 text-left text-[13px] truncate">
-              搜索主机、服务，或执行操作…
+              {t('app.top.searchPlaceholder')}
             </span>
             <span className="kbd">⌘K</span>
           </button>
@@ -1068,12 +1102,12 @@ export const App: React.FC = () => {
                 className="pill hidden xl:inline-flex"
                 title={
                   netStatus.hasTun
-                    ? `本机检测到 ${netStatus.tunIfaces.join(', ')}，绕过 TUN 将绑定物理网卡 ${netStatus.physIface}`
-                    : `当前活跃物理网卡 ${netStatus.physIface} (${netStatus.physIP})`
+                    ? t('app.top.tunDetected', { tun: netStatus.tunIfaces.join(', '), phys: netStatus.physIface })
+                    : t('app.top.activeIface', { phys: netStatus.physIface, ip: netStatus.physIP })
                 }
               >
                 <span className="dot dot-ok dot-still" />
-                {physName} 直连
+                {t('app.top.direct', { phys: physName })}
               </span>
             )}
             <button
@@ -1082,14 +1116,14 @@ export const App: React.FC = () => {
                 else setTermOpen(false);
               }}
               className="btn btn-ghost btn-icon"
-              title="终端  ⌃`"
+              title={t('app.top.terminal')}
             >
               <Icon name="terminal" />
             </button>
             <button
               onClick={() => setModal({ type: 'settings' })}
               className="btn btn-ghost btn-icon"
-              title="设置  ⌘,"
+              title={t('app.top.settings')}
             >
               <Icon name="cog" />
             </button>
@@ -1190,8 +1224,8 @@ export const App: React.FC = () => {
                 setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
                 showToast(
                   updated.bypassTun
-                    ? `已切换为 ${physName} 物理网卡直连`
-                    : '已切换为跟随系统路由',
+                    ? t('app.host.switchedDirect', { phys: physName })
+                    : t('app.host.switchedSystem'),
                 );
                 api.collectHostMetrics(updated.id).catch(() => {});
               }}
@@ -1210,7 +1244,7 @@ export const App: React.FC = () => {
                 let quickActions = undefined;
 
                 if (kind === 'systemd') {
-                  showToast(`正在识别 ${label} 的目录、配置与端口…`);
+                  showToast(t('app.pin.detecting', { label }));
                   try {
                     const ctx = await api.inspectSystemdContext(activeHost.id, target);
                     if (ctx.workdir) realWorkdir = ctx.workdir;
@@ -1244,8 +1278,8 @@ export const App: React.FC = () => {
                 api.refreshAllStatus().catch(() => {});
                 showToast(
                   configPath
-                    ? `已将「${label}」加入工作台（自动识别配置 ${configPath.split('/').pop()}）`
-                    : `已将「${label}」加入工作台`,
+                    ? t('app.pin.addedWithConfig', { label, file: configPath.split('/').pop() })
+                    : t('app.pin.added', { label }),
                 );
               }}
               onOpenFileEditor={(hostId, path, content, readOnly) =>
@@ -1286,7 +1320,7 @@ export const App: React.FC = () => {
               onToggleGlobal={async (v) => {
                 await api.setAgentGlobal(v);
                 setSettings((prev) => ({ ...prev, agentGlobalEnabled: v }));
-                showToast(v ? 'AI 鉴权接口已开启' : 'AI 鉴权接口已关闭');
+                showToast(v ? t('app.agent.enabled') : t('app.agent.disabled'));
               }}
               onToggleHost={async (hostId, v) => {
                 const updated = await api.setHostAllowAgent(hostId, v);
@@ -1294,11 +1328,11 @@ export const App: React.FC = () => {
               }}
               onRevokeApproval={async (hostId) => {
                 await api.revokeAgentHostApproval(hostId);
-                showToast('已撤销该主机的本次会话授权');
+                showToast(t('app.agent.revoked'));
               }}
               onSimulate={async (alias) => {
                 const entry = await api.simulateAgentCheck(alias);
-                showToast(entry.ok ? `已放行 ${alias}` : `已拦截：${entry.mech}`);
+                showToast(entry.ok ? t('app.agent.allowed', { alias }) : t('app.agent.blocked', { mech: entry.mech }));
               }}
               onToast={showToast}
             />
@@ -1371,7 +1405,7 @@ export const App: React.FC = () => {
           onUnlocked={() => {
             setVaultState('unlocked');
             loadWorkspaceData();
-            showToast('Vault 已解锁');
+            showToast(t('app.vault.unlocked'));
           }}
         />
       )}
@@ -1432,17 +1466,17 @@ export const App: React.FC = () => {
 
       {modal?.type === 'new_group' && (
         <PromptInputModal
-          title="新建分组"
-          sub="只是一个收纳夹，方便归类工作台上的服务。"
-          label="分组名称"
-          placeholder="例如：个人博客、测试环境"
+          title={t('app.svcGroup.newTitle')}
+          sub={t('app.svcGroup.newSub')}
+          label={t('app.groupName')}
+          placeholder={t('app.svcGroup.placeholder')}
           onClose={() => setModal(null)}
           onSubmit={async (name) => {
             const g = await api.saveGroup({ id: '', name });
             setGroups(await api.listGroups());
             setActiveGroupId(g.id);
             setModal(null);
-            showToast(`已创建分组「${name}」`);
+            showToast(t('app.svcGroup.created', { name }));
           }}
         />
       )}
@@ -1455,35 +1489,36 @@ export const App: React.FC = () => {
             await api.saveSettings(next);
             setSettings(next);
             applyTheme(next.theme);
+            applyLanguage(next.language);
             setModal(null);
-            showToast('设置已保存');
+            showToast(t('app.settingsSaved'));
           }}
         />
       )}
 
       {modal?.type === 'host_group' && (
         <PromptInputModal
-          title={modal.group ? '重命名主机分组' : '新建主机分组'}
-          sub="在主机页按分组分段显示，例如按项目、环境或云厂商归类。"
-          label="分组名称"
-          placeholder="例如：生产环境、个人项目"
+          title={modal.group ? t('app.hostGroup.renameTitle') : t('app.hostGroup.newTitle')}
+          sub={t('app.hostGroup.sub')}
+          label={t('app.groupName')}
+          placeholder={t('app.hostGroup.placeholder')}
           initialValue={modal.group?.name || ''}
-          submitLabel={modal.group ? '保存' : '创建'}
+          submitLabel={modal.group ? t('common.save') : t('common.create')}
           onClose={() => setModal(null)}
           onSubmit={async (name) => {
             await api.saveHostGroup({ id: modal.group?.id || '', name });
             setHostGroups(await api.listHostGroups());
             setModal(null);
-            showToast(modal.group ? `分组已重命名为「${name}」` : `已创建主机分组「${name}」`);
+            showToast(modal.group ? t('app.hostGroup.renamed', { name }) : t('app.hostGroup.created', { name }));
           }}
         />
       )}
 
       {modal?.type === 'new_folder' && activeHost && (
         <PromptInputModal
-          title="新建文件夹"
-          sub={`位置：${modal.cwd}`}
-          label="文件夹名称"
+          title={t('app.folder.newTitle')}
+          sub={t('app.folder.location', { path: modal.cwd })}
+          label={t('app.folder.name')}
           placeholder="backups"
           mono
           onClose={() => setModal(null)}
@@ -1494,7 +1529,7 @@ export const App: React.FC = () => {
             await api.mkdir(activeHost.id, full);
             setModal(null);
             modal.onDone();
-            showToast(`已创建 ${clean}`);
+            showToast(t('app.folder.created', { name: clean }));
           }}
         />
       )}
@@ -1517,7 +1552,7 @@ export const App: React.FC = () => {
             if (!targetHost) return;
             setSudoPrompt({
               host: targetHost,
-              actionDesc: `读写配置文件 ${modal.path}`,
+              actionDesc: t('app.config.sudoDesc', { path: modal.path }),
               onSuccess: retry,
             });
           }}
@@ -1565,11 +1600,11 @@ export const App: React.FC = () => {
           onChanged={async () => setGitCreds(await api.listGitCreds())}
           onRequestDelete={(cred, doDelete) =>
             setConfirmSpec({
-              title: `确认删除 Git 凭据「${cred.label}」？`,
-              description: '删除后依赖该凭据的仓库将无法使用此方式拉取代码。',
+              title: t('app.gitCred.confirmDeleteTitle', { label: cred.label }),
+              description: t('app.gitCred.confirmDeleteDesc'),
               risk: 'danger',
               targetLabel: cred.label,
-              confirmLabel: '确认删除凭据',
+              confirmLabel: t('app.gitCred.confirmDelete'),
               onConfirm: doDelete,
             })
           }
@@ -1586,7 +1621,7 @@ export const App: React.FC = () => {
             setModal(null);
             setActiveHostTab('files');
             setTimeout(() => setActiveHostTab('git'), 10);
-            showToast('已绑定代码目录');
+            showToast(t('app.git.bound'));
           }}
         />
       )}

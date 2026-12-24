@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -12,6 +11,8 @@ import (
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	relayClient "sshpanel/internal/relay/client"
 	relayDeploy "sshpanel/internal/relay/deploy"
 	relayNode "sshpanel/internal/relay/node"
@@ -103,7 +104,7 @@ func (a *App) SaveRelayProfile(in RelayProfileInput) (store.RelayProfile, error)
 	}
 	isNew := in.ID == ""
 	if isNew && strings.TrimSpace(in.MasterToken) == "" {
-		return store.RelayProfile{}, errors.New("新增中转服务器必须填写 Master Token")
+		return store.RelayProfile{}, apperr.New("app.relay_master_token_required", "a Master Token is required for a new relay server")
 	}
 
 	saved, err := a.store.SaveRelay(store.RelayProfile{
@@ -174,7 +175,7 @@ func (a *App) ExportRelayMasterBundle(relayID string) (string, error) {
 	}
 	rp, ok := a.store.GetRelay(relayID)
 	if !ok {
-		return "", errors.New("未找到该 Relay 配置")
+		return "", apperr.New("app.relay_not_found", "relay configuration not found")
 	}
 	sec, err := a.vault.GetRelaySecretCopy(relayID)
 	if err != nil {
@@ -202,7 +203,7 @@ func (a *App) DecodeRelayMasterBundle(bundle string) (RelayProfileInput, error) 
 	}
 	name := b.Name
 	if name == "" {
-		name = "已导入 Relay"
+		name = i18n.T("app.relay.imported_name")
 	}
 	return RelayProfileInput{
 		Name:            name,
@@ -230,7 +231,7 @@ func (a *App) DeploySelfHostedRelay(req relayDeploy.DeployRequest) (store.RelayP
 	}
 	meta, ok := a.store.GetHost(req.HostID)
 	if !ok {
-		return store.RelayProfile{}, fmt.Errorf("未找到主机 %s", req.HostID)
+		return store.RelayProfile{}, apperr.New("app.host_id_not_found", "host {id} not found", "id", req.HostID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
@@ -263,10 +264,10 @@ func (a *App) ManageRemoteRelay(relayID, action string) (relayDeploy.RemoteRelay
 	}
 	rp, ok := a.store.GetRelay(relayID)
 	if !ok {
-		return relayDeploy.RemoteRelayStatus{}, errors.New("未找到该 Relay 配置")
+		return relayDeploy.RemoteRelayStatus{}, apperr.New("app.relay_not_found", "relay configuration not found")
 	}
 	if rp.ManagedHostID == "" {
-		return relayDeploy.RemoteRelayStatus{}, errors.New("该 Relay 未关联受管公网主机，无法远程运维")
+		return relayDeploy.RemoteRelayStatus{}, apperr.New("app.relay_no_managed_host", "this relay is not linked to a managed public host, so it cannot be operated remotely")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -332,7 +333,7 @@ func (a *App) PairLocalNodeWithRelay(relayID, nodeName string, localSSHPort int)
 	}
 	rp, ok := a.store.GetRelay(relayID)
 	if !ok {
-		return LocalNodeSetupResult{}, errors.New("未找到所选 Relay")
+		return LocalNodeSetupResult{}, apperr.New("app.selected_relay_not_found", "the selected relay was not found")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -352,7 +353,7 @@ func (a *App) SetLocalNodeEnabled(enabled bool) (LocalNodeSetupResult, error) {
 	cfg.Enabled = enabled
 	if enabled {
 		if cfg.RelayEndpoint == "" || cfg.NodeToken == "" {
-			return LocalNodeSetupResult{}, errors.New("本机尚未配对 Relay，请先粘贴配对串或选择 Relay 完成配对")
+			return LocalNodeSetupResult{}, apperr.New("app.local_node_not_paired", "this machine is not paired with a relay yet; paste a pairing string or choose a relay to pair first")
 		}
 		if err := relayNode.SaveConfig(a.nodeConfigPath(), cfg); err != nil {
 			return LocalNodeSetupResult{}, err
@@ -412,27 +413,27 @@ func (a *App) GetLocalSSHGuide(port int) LocalSSHGuide {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		guide.Title = "macOS 远程登录（SSH）"
+		guide.Title = i18n.T("app.ssh_guide.darwin_title")
 		if ready {
-			guide.Description = fmt.Sprintf("本机 SSH 服务已在 127.0.0.1:%d 运行就绪，通过 Relay 可直接加密接入（无需对外网开放端口）。", port)
+			guide.Description = i18n.T("app.ssh_guide.darwin_ready", "port", port)
 		} else {
-			guide.Description = "请在「系统设置 → 通用 → 共享」中打开「远程登录」，即可让本机通过 Relay 被安全接入。"
+			guide.Description = i18n.T("app.ssh_guide.darwin_setup")
 			guide.CommandHint = "open x-apple.systempreferences:com.apple.Sharing-Settings.extension"
 		}
 	case "windows":
 		guide.Title = "Windows OpenSSH Server"
 		if ready {
-			guide.Description = fmt.Sprintf("本机 OpenSSH Server 已在 127.0.0.1:%d 运行就绪。", port)
+			guide.Description = i18n.T("app.ssh_guide.windows_ready", "port", port)
 		} else {
-			guide.Description = "请以管理员身份在 PowerShell 中安装并启动 OpenSSH Server 服务。"
+			guide.Description = i18n.T("app.ssh_guide.windows_setup")
 			guide.CommandHint = "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Start-Service sshd; Set-Service -Name sshd -StartupType Automatic"
 		}
 	default:
 		guide.Title = "Linux OpenSSH Server"
 		if ready {
-			guide.Description = fmt.Sprintf("本机 sshd 已在 127.0.0.1:%d 运行就绪。", port)
+			guide.Description = i18n.T("app.ssh_guide.linux_ready", "port", port)
 		} else {
-			guide.Description = "请确保本机已安装并启动 openssh-server（仅需监听 127.0.0.1 即可，无需对外暴露端口）。"
+			guide.Description = i18n.T("app.ssh_guide.linux_setup")
 			guide.CommandHint = "sudo systemctl enable --now ssh || sudo systemctl enable --now sshd"
 		}
 	}
@@ -449,7 +450,7 @@ func (a *App) OpenLocalSSHSettings() error {
 		return cmd.Start()
 	default:
 		if a.ctx != nil {
-			wailsRuntime.EventsEmit(a.ctx, "relay:toast", "请在终端执行 sudo systemctl enable --now sshd")
+			wailsRuntime.EventsEmit(a.ctx, "relay:toast", i18n.T("app.ssh_guide.linux_toast"))
 		}
 		return nil
 	}

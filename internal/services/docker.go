@@ -3,12 +3,13 @@ package services
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 )
 
@@ -112,7 +113,7 @@ func runDockerCmd(ctx context.Context, pool *sshpool.Pool, hostID, cmd string) (
 		return out, false, nil
 	}
 	if isDockerMissing(out) {
-		return out, false, errors.New("未检测到 Docker（该主机未安装 docker 或不在 PATH 中）")
+		return out, false, apperr.New("services.docker_not_installed", "Docker not found (docker is not installed on this host or not in PATH)")
 	}
 	if !pool.IsWindowsHost(hostID) && isDockerPermErr(out, err) {
 		sout, serr := pool.ExecSudo(ctx, hostID, "", cmd+" 2>&1")
@@ -128,7 +129,7 @@ func DockerNeedsSudo(ctx context.Context, pool *sshpool.Pool, hostID string) (bo
 		return false, nil
 	}
 	if isDockerMissing(out) {
-		return false, errors.New("未检测到 Docker")
+		return false, apperr.New("services.docker_not_installed", "Docker not found (docker is not installed on this host or not in PATH)")
 	}
 	if isDockerPermErr(out, err) {
 		return true, nil
@@ -281,7 +282,7 @@ func CollectDockerStats(ctx context.Context, pool *sshpool.Pool, hostID string) 
 func ControlDockerContainer(ctx context.Context, pool *sshpool.Pool, hostID, containerID, action string) (string, error) {
 	cid := strings.TrimSpace(containerID)
 	if cid == "" {
-		return "", errors.New("容器 ID 不能为空")
+		return "", apperr.New("services.container_id_required", "container ID is required")
 	}
 	var cmd string
 	switch action {
@@ -300,7 +301,7 @@ func ControlDockerContainer(ctx context.Context, pool *sshpool.Pool, hostID, con
 	case "rm-force":
 		cmd = "docker rm -f " + sshpool.ShellQuote(cid)
 	default:
-		return "", fmt.Errorf("不支持的容器操作: %s", action)
+		return "", apperr.New("services.unsupported_container_action", "unsupported container action: {action}", "action", action)
 	}
 	out, _, err := runDockerCmd(ctx, pool, hostID, cmd)
 	return strings.TrimSpace(out), err
@@ -377,7 +378,7 @@ func InspectDockerContainer(ctx context.Context, pool *sshpool.Pool, hostID, con
 		} `json:"NetworkSettings"`
 	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &arr); err != nil || len(arr) == 0 {
-		return DockerInspectInfo{}, fmt.Errorf("解析 docker inspect 失败")
+		return DockerInspectInfo{}, apperr.New("services.docker_inspect_parse_failed", "failed to parse docker inspect output")
 	}
 	raw := arr[0]
 	shortID := raw.ID
@@ -523,7 +524,7 @@ func DockerSystemDF(ctx context.Context, pool *sshpool.Pool, hostID string) (Doc
 		}
 		val := r.Size
 		if r.Reclaimable != "" {
-			val += " (可回收 " + r.Reclaimable + ")"
+			val += " " + i18n.T("services.docker.reclaimable", "size", r.Reclaimable)
 		}
 		switch strings.ToLower(r.Type) {
 		case "images":
@@ -551,7 +552,7 @@ func PruneDocker(ctx context.Context, pool *sshpool.Pool, hostID, target string)
 	case "system":
 		cmd = "docker system prune -f"
 	default:
-		return "", fmt.Errorf("不支持的清理类型: %s", target)
+		return "", apperr.New("services.unsupported_prune_target", "unsupported prune target: {target}", "target", target)
 	}
 	out, _, err := runDockerCmd(ctx, pool, hostID, cmd)
 	return strings.TrimSpace(out), err

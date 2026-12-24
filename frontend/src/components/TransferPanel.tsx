@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
+import { payloadText } from '../i18n/errors';
 import type { TransferProgress } from '../types';
 import { Icon } from './Icons';
+import { useI18n } from '../i18n';
 
 function formatBytes(b: number): string {
   if (!b || b <= 0) return '0 B';
@@ -33,6 +35,8 @@ export const TransferPanel: React.FC<Props> = ({
   onClearDone,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
+  // Aliased: `t` is the loop variable for transfers below.
+  const { t: tr } = useI18n();
 
   if (transfers.length === 0) return null;
 
@@ -43,7 +47,7 @@ export const TransferPanel: React.FC<Props> = ({
     <div
       className="fixed right-5 bottom-5 z-50 w-[380px] max-w-[calc(100vw-2rem)] sheet pop-in overflow-hidden shadow-2xl border hair"
       role="region"
-      aria-label="文件传输进度"
+      aria-label={tr('hostDetail.transfer.ariaLabel')}
     >
       <div className="px-4 py-3 flex items-center justify-between gap-2 border-b hair bg-[var(--s1)]">
         <div className="flex items-center gap-2 min-w-0">
@@ -54,8 +58,8 @@ export const TransferPanel: React.FC<Props> = ({
           />
           <span className="text-[13px] font-semibold truncate">
             {activeCount > 0
-              ? `文件传输中 (${activeCount})`
-              : `传输任务 (${transfers.length})`}
+              ? tr('hostDetail.transfer.activeTitle', { n: activeCount })
+              : tr('hostDetail.transfer.listTitle', { n: transfers.length })}
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -64,16 +68,16 @@ export const TransferPanel: React.FC<Props> = ({
               type="button"
               onClick={onClearDone}
               className="btn btn-ghost btn-sm text-[11.5px]"
-              title="清除已完成/已取消的任务"
+              title={tr('hostDetail.transfer.clearDoneTitle')}
             >
-              清除已完成
+              {tr('hostDetail.transfer.clearDone')}
             </button>
           )}
           <button
             type="button"
             onClick={() => setCollapsed((v) => !v)}
             className="btn btn-ghost btn-sm btn-icon"
-            title={collapsed ? '展开传输列表' : '折叠传输列表'}
+            title={collapsed ? tr('hostDetail.transfer.expand') : tr('hostDetail.transfer.collapse')}
           >
             <Icon name={collapsed ? 'chevronUp' : 'chevronDown'} className="w-3.5 h-3.5" />
           </button>
@@ -90,7 +94,7 @@ export const TransferPanel: React.FC<Props> = ({
               t.fileTotal && t.fileTotal > 1
                 ? `${t.fileIndex || 1}/${t.fileTotal}`
                 : t.fileIndex && t.fileIndex > 1
-                  ? `第 ${t.fileIndex} 个`
+                  ? tr('hostDetail.transfer.fileNth', { n: t.fileIndex })
                   : '';
 
             return (
@@ -132,7 +136,7 @@ export const TransferPanel: React.FC<Props> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <span className="text-[13px] font-medium truncate" title={t.filename}>
-                          {t.filename || (isUpload ? '上传文件' : '下载文件')}
+                          {t.filename || (isUpload ? tr('hostDetail.transfer.uploadFile') : tr('hostDetail.transfer.downloadFile'))}
                         </span>
                         {fileBadge && (
                           <span className="pill text-[10.5px] shrink-0 num">{fileBadge}</span>
@@ -141,14 +145,14 @@ export const TransferPanel: React.FC<Props> = ({
                       <div className="text-[11.5px] text-[var(--mut)] mt-0.5 flex items-center gap-2 num">
                         {t.done ? (
                           t.canceled ? (
-                            <span>已取消</span>
+                            <span>{tr('hostDetail.transfer.canceled')}</span>
                           ) : t.err ? (
-                            <span className="text-[#ef4444] truncate" title={t.err}>
-                              失败：{t.err}
+                            <span className="text-[#ef4444] truncate" title={payloadText(t.errInfo, t.err)}>
+                              {tr('hostDetail.transfer.failed', { err: payloadText(t.errInfo, t.err) })}
                             </span>
                           ) : (
                             <span className="text-[#10b981]">
-                              {isUpload ? '上传完成' : '下载完成'}
+                              {isUpload ? tr('hostDetail.transfer.uploadDone') : tr('hostDetail.transfer.downloadDone')}
                               {t.total > 0 ? ` · ${formatBytes(t.total)}` : ''}
                             </span>
                           )
@@ -159,7 +163,7 @@ export const TransferPanel: React.FC<Props> = ({
                                 ? `${formatBytes(t.transferred)} / ${formatBytes(t.total)}`
                                 : t.transferred > 0
                                   ? formatBytes(t.transferred)
-                                  : '准备中…'}
+                                  : tr('hostDetail.transfer.preparing')}
                             </span>
                             {speed && <span>· {speed}</span>}
                           </>
@@ -175,17 +179,17 @@ export const TransferPanel: React.FC<Props> = ({
                         disabled={isCanceling}
                         onClick={() => onCancel(t.taskId)}
                         className="btn btn-danger btn-sm"
-                        title="中途取消本次传输"
+                        title={tr('hostDetail.transfer.cancelTitle')}
                       >
                         <Icon name="x" className="w-3 h-3" />
-                        <span>{isCanceling ? '取消中…' : '取消'}</span>
+                        <span>{isCanceling ? tr('hostDetail.transfer.canceling') : tr('common.cancel')}</span>
                       </button>
                     ) : (
                       <button
                         type="button"
                         onClick={() => onDismiss(t.taskId)}
                         className="btn btn-ghost btn-sm btn-icon"
-                        title="关闭"
+                        title={tr('common.close')}
                       >
                         <Icon name="x" className="w-3.5 h-3.5" />
                       </button>

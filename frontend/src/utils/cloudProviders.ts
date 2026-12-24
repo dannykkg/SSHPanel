@@ -1,20 +1,22 @@
 // Cloud provider tags a host can carry. Keys match the provider IDs used by the
 // cloud asset module so that tags can later be filled automatically.
+import { t } from '../i18n';
+
 export interface CloudProviderMeta {
   key: string;
   label: string;
 }
 
 export const CLOUD_PROVIDERS: CloudProviderMeta[] = [
-  { key: 'aliyun', label: '阿里云' },
-  { key: 'tencent', label: '腾讯云' },
-  { key: 'huawei', label: '华为云' },
-  { key: 'volcengine', label: '火山引擎' },
-  { key: 'baidu', label: '百度智能云' },
-  { key: 'jdcloud', label: '京东云' },
-  { key: 'ksyun', label: '金山云' },
+  { key: 'aliyun', get label() { return t('components.cloud.aliyun'); } },
+  { key: 'tencent', get label() { return t('components.cloud.tencent'); } },
+  { key: 'huawei', get label() { return t('components.cloud.huawei'); } },
+  { key: 'volcengine', get label() { return t('components.cloud.volcengine'); } },
+  { key: 'baidu', get label() { return t('components.cloud.baidu'); } },
+  { key: 'jdcloud', get label() { return t('components.cloud.jdcloud'); } },
+  { key: 'ksyun', get label() { return t('components.cloud.ksyun'); } },
   { key: 'ucloud', label: 'UCloud' },
-  { key: 'rainyun', label: '雨云' },
+  { key: 'rainyun', get label() { return t('components.cloud.rainyun'); } },
   { key: 'aws', label: 'AWS' },
   { key: 'gcp', label: 'Google Cloud' },
   { key: 'azure', label: 'Azure' },
@@ -26,10 +28,8 @@ export const CLOUD_PROVIDERS: CloudProviderMeta[] = [
   { key: 'ovh', label: 'OVHcloud' },
   { key: 'scaleway', label: 'Scaleway' },
   { key: 'upcloud', label: 'UpCloud' },
-  { key: 'other', label: '其他' },
+  { key: 'other', get label() { return t('components.cloud.other'); } },
 ];
 
-const LABELS = new Map(CLOUD_PROVIDERS.map((p) => [p.key, p.label]));
-
 export const cloudProviderLabel = (key?: string): string =>
-  key ? LABELS.get(key) || key : '';
+  key ? CLOUD_PROVIDERS.find((p) => p.key === key)?.label || key : '';

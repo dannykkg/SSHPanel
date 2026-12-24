@@ -3,7 +3,6 @@ package dbclient
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -85,7 +86,7 @@ func (m *Manager) PgOverview(ctx context.Context, connID string) (SQLOverview, e
 func (m *Manager) PgKillProcess(ctx context.Context, connID, pid string) error {
 	id, err := strconv.Atoi(strings.TrimSpace(pid))
 	if err != nil {
-		return errors.New("无效的后端 PID")
+		return apperr.New("dbclient.invalid_backend_pid", "invalid backend PID")
 	}
 	db, _, err := m.getPGDB(ctx, connID, "")
 	if err != nil {
@@ -337,14 +338,14 @@ func parsePGStringArray(v any) []string {
 func BuildPGCreateTableDDL(spec DDLTableSpec) (string, error) {
 	table := strings.TrimSpace(spec.Table)
 	if table == "" {
-		return "", errors.New("表名不能为空")
+		return "", apperr.New("dbclient.table_name_required", "table name cannot be empty")
 	}
 	schema := spec.Schema
 	if schema == "" {
 		schema = "public"
 	}
 	if len(spec.Columns) == 0 {
-		return "", errors.New("至少需要一个字段")
+		return "", apperr.New("dbclient.column_required", "define at least one column")
 	}
 
 	var lines []string
@@ -359,7 +360,7 @@ func BuildPGCreateTableDDL(spec DDLTableSpec) (string, error) {
 		name := strings.TrimSpace(col.Name)
 		typ := strings.TrimSpace(col.Type)
 		if name == "" || typ == "" {
-			return "", errors.New("字段名与类型不能为空")
+			return "", apperr.New("dbclient.column_name_type_required", "column name and type cannot be empty")
 		}
 		if col.AutoIncrement {
 			low := strings.ToLower(typ)
@@ -419,7 +420,7 @@ func BuildPGCreateTableDDL(spec DDLTableSpec) (string, error) {
 func BuildPGAlterTableDDL(spec DDLTableSpec) (string, error) {
 	table := strings.TrimSpace(spec.Table)
 	if table == "" {
-		return "", errors.New("表名不能为空")
+		return "", apperr.New("dbclient.table_name_required", "table name cannot be empty")
 	}
 	schema := spec.Schema
 	if schema == "" {
@@ -445,7 +446,7 @@ func BuildPGAlterTableDDL(spec DDLTableSpec) (string, error) {
 		name := strings.TrimSpace(col.Name)
 		typ := strings.TrimSpace(col.Type)
 		if name == "" || typ == "" {
-			return "", errors.New("字段名与类型不能为空")
+			return "", apperr.New("dbclient.column_name_type_required", "column name and type cannot be empty")
 		}
 		if col.OriginalName == "" {
 			var b strings.Builder
@@ -510,7 +511,7 @@ func BuildPGAlterTableDDL(spec DDLTableSpec) (string, error) {
 		}
 	}
 	if len(stmts) == 0 {
-		return "", errors.New("未检测到任何结构变更")
+		return "", apperr.New("dbclient.no_schema_changes", "no table structure changes detected")
 	}
 	return strings.Join(stmts, "\n"), nil
 }
@@ -590,7 +591,7 @@ func (m *Manager) PgMutateRow(ctx context.Context, connID, dbName, schema, table
 	switch mut.Op {
 	case "insert":
 		if len(mut.Values) == 0 {
-			return 0, errors.New("插入数据为空")
+			return 0, apperr.New("dbclient.insert_empty", "no data to insert")
 		}
 		cols := sortedKeys(mut.Values)
 		var qCols, placeholders []string
@@ -614,10 +615,10 @@ func (m *Manager) PgMutateRow(ctx context.Context, connID, dbName, schema, table
 
 	case "update":
 		if len(mut.Keys) == 0 {
-			return 0, errors.New("更新行需要主键值定位")
+			return 0, apperr.New("dbclient.update_pk_required", "updating a row needs primary key values to locate it")
 		}
 		if len(mut.Values) == 0 {
-			return 0, errors.New("没有需要修改的字段")
+			return 0, apperr.New("dbclient.no_fields_to_update", "no fields to update")
 		}
 		var sets, wheres []string
 		var args []any
@@ -651,7 +652,7 @@ func (m *Manager) PgMutateRow(ctx context.Context, connID, dbName, schema, table
 
 	case "delete":
 		if len(mut.Keys) == 0 {
-			return 0, errors.New("删除行需要主键值定位")
+			return 0, apperr.New("dbclient.delete_pk_required", "deleting a row needs primary key values to locate it")
 		}
 		var wheres []string
 		var args []any
@@ -674,14 +675,14 @@ func (m *Manager) PgMutateRow(ctx context.Context, connID, dbName, schema, table
 		return n, nil
 
 	default:
-		return 0, fmt.Errorf("不支持的操作: %s", mut.Op)
+		return 0, apperr.New("dbclient.mutation_unsupported", "unsupported operation: {op}", "op", mut.Op)
 	}
 }
 
 func (m *Manager) PgExecSQL(ctx context.Context, connID, dbName, sqlText string, maxRows int) (QueryResult, error) {
 	sqlText = strings.TrimSpace(sqlText)
 	if sqlText == "" {
-		return QueryResult{}, errors.New("SQL 语句为空")
+		return QueryResult{}, apperr.New("dbclient.sql_empty", "SQL statement is empty")
 	}
 	if maxRows <= 0 || maxRows > 2000 {
 		maxRows = defaultConsoleMaxRows
@@ -692,7 +693,7 @@ func (m *Manager) PgExecSQL(ctx context.Context, connID, dbName, sqlText string,
 	}
 	stmts := splitSQLStatementsDialect(sqlText, true)
 	if len(stmts) == 0 {
-		return QueryResult{}, errors.New("未识别到可执行 SQL")
+		return QueryResult{}, apperr.New("dbclient.no_executable_sql", "no executable SQL found")
 	}
 
 	// Pin all statements in a single session connection so BEGIN/COMMIT, SET, and temp tables stay consistent.
@@ -735,7 +736,7 @@ func (m *Manager) PgExecSQL(ctx context.Context, connID, dbName, sqlText string,
 				Columns:      []QueryColumn{},
 				Rows:         [][]QueryCell{},
 				AffectedRows: totalAffected,
-				Message:      fmt.Sprintf("执行成功，影响 %d 行", totalAffected),
+				Message:      i18n.T("dbclient.exec_ok_affected", "count", totalAffected),
 			}
 		}
 	}
@@ -846,7 +847,7 @@ func (m *Manager) PgBackup(ctx context.Context, connID, dbName, localPath string
 		if onProgress != nil {
 			onProgress(BackupProgress{TaskID: taskID, ConnID: connID, Database: dbName, Bytes: written, Done: true, Error: errMsg})
 		}
-		return 0, fmt.Errorf("pg_dump 备份失败: %s", errMsg)
+		return 0, apperr.New("dbclient.backup_failed", "{tool} backup failed: {output}", "tool", "pg_dump", "output", errMsg)
 	}
 	if err := os.Rename(tmpPath, localPath); err != nil {
 		return written, err

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"sshpanel/internal/apperr"
+	"sshpanel/internal/i18n"
 	"sshpanel/internal/sshpool"
 	"sshpanel/internal/store"
 )
@@ -114,12 +116,12 @@ func isSystemdPermErr(out string, err error) bool {
 
 func ControlSystemd(ctx context.Context, pool *sshpool.Pool, hostID, unit, action string) (string, error) {
 	if !safeUnitRegex.MatchString(unit) {
-		return "", fmt.Errorf("非法的服务名: %s", unit)
+		return "", apperr.New("services.invalid_unit_name", "invalid service name: {unit}", "unit", unit)
 	}
 	switch action {
 	case "start", "stop", "restart", "reload":
 	default:
-		return "", fmt.Errorf("不支持的操作: %s", action)
+		return "", apperr.New("services.unsupported_action", "unsupported action: {action}", "action", action)
 	}
 	cmd := fmt.Sprintf("systemctl %s %s 2>&1", action, sshpool.ShellQuote(unit))
 	out, err := pool.Exec(ctx, hostID, "", cmd)
@@ -131,7 +133,7 @@ func ControlSystemd(ctx context.Context, pool *sshpool.Pool, hostID, unit, actio
 
 func GetSystemdUnitBlocks(ctx context.Context, pool *sshpool.Pool, hostID, unit string) ([]SystemdUnitBlock, error) {
 	if !safeUnitRegex.MatchString(unit) {
-		return nil, fmt.Errorf("非法的服务名: %s", unit)
+		return nil, apperr.New("services.invalid_unit_name", "invalid service name: {unit}", "unit", unit)
 	}
 	out, err := pool.Exec(ctx, hostID, "", "systemctl cat --no-pager "+sshpool.ShellQuote(unit))
 	if err != nil && out == "" {
@@ -152,7 +154,7 @@ func ParseINISections(src string) []SystemdUnitBlock {
 			})
 		} else if len(buf) > 0 {
 			blocks = append(blocks, SystemdUnitBlock{
-				Section: "[全局配置]",
+				Section: i18n.T(iniGlobalSectionKey),
 				Body:    strings.TrimSpace(strings.Join(buf, "\n")),
 			})
 		}
@@ -181,7 +183,7 @@ func CompileINISections(blocks []SystemdUnitBlock) string {
 	var parts []string
 	for _, b := range blocks {
 		body := strings.TrimRight(b.Body, "\n")
-		if b.Section == "[全局配置]" || b.Section == "" {
+		if b.Section == "" || isINIGlobalSectionLabel(b.Section) {
 			if strings.TrimSpace(body) != "" {
 				parts = append(parts, body)
 			}
@@ -308,9 +310,9 @@ fi
 		}
 		qBin := sshpool.ShellQuote(giteaBin)
 		res.SuggestedActions = []store.QuickAction{
-			{ID: store.NewID("qa"), Label: "健康体检", Cmd: fmt.Sprintf("%s doctor check%s", qBin, cfgArg)},
-			{ID: store.NewID("qa"), Label: "查看版本", Cmd: fmt.Sprintf("%s --version", qBin)},
-			{ID: store.NewID("qa"), Label: "打包备份到 /tmp", Cmd: fmt.Sprintf("%s dump%s -f /tmp/gitea-backup-$(date +%%Y%%m%%d-%%H%%M).zip", qBin, cfgArg)},
+			{ID: store.NewID("qa"), Label: i18n.T("services.gitea.qa_doctor"), Cmd: fmt.Sprintf("%s doctor check%s", qBin, cfgArg)},
+			{ID: store.NewID("qa"), Label: i18n.T("services.gitea.qa_version"), Cmd: fmt.Sprintf("%s --version", qBin)},
+			{ID: store.NewID("qa"), Label: i18n.T("services.gitea.qa_backup"), Cmd: fmt.Sprintf("%s dump%s -f /tmp/gitea-backup-$(date +%%Y%%m%%d-%%H%%M).zip", qBin, cfgArg)},
 		}
 	}
 
@@ -360,7 +362,7 @@ func extractConfigPathFromExec(execStart string) string {
 
 func TailSystemdLog(ctx context.Context, pool *sshpool.Pool, hostID, unit string, lines int) (string, error) {
 	if !safeUnitRegex.MatchString(unit) {
-		return "", fmt.Errorf("非法的服务名: %s", unit)
+		return "", apperr.New("services.invalid_unit_name", "invalid service name: {unit}", "unit", unit)
 	}
 	n := sshpool.ClampLogLines(lines)
 	cmd := fmt.Sprintf("journalctl -u %s -n %d --no-pager 2>&1", sshpool.ShellQuote(unit), n)

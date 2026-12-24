@@ -2,10 +2,11 @@ package localmon
 
 import (
 	"context"
-	"errors"
 	"os"
 	"sync"
 	"time"
+
+	"sshpanel/internal/apperr"
 )
 
 type rawCoreTicks struct {
@@ -75,10 +76,10 @@ func (c *Collector) Collect(ctx context.Context, includeProcesses bool) (Snapsho
 // KillProcess sends SIGTERM (force=false) or SIGKILL (force=true) to a local process.
 func KillProcess(pid int, force bool) error {
 	if pid <= 1 {
-		return errors.New("拒绝结束系统核心进程")
+		return apperr.New("localmon.kill_core_refused", "refusing to end a core system process")
 	}
 	if pid == os.Getpid() {
-		return errors.New("不能结束 SSHPanel 自身进程")
+		return apperr.New("localmon.kill_self_refused", "cannot end the SSHPanel process itself")
 	}
 	return killProcessPlatform(pid, force)
 }

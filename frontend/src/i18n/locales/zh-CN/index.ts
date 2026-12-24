@@ -1,0 +1,34 @@
+// Generated list of namespaces. Add a new namespace file here (and in the other language).
+import common from './common';
+import app from './app';
+import hostDetail from './hostDetail';
+import modals from './modals';
+import relay from './relay';
+import sysTools from './sysTools';
+import containers from './containers';
+import db from './db';
+import localMon from './localMon';
+import agent from './agent';
+import config from './config';
+import logs from './logs';
+import views from './views';
+import components from './components';
+
+const dict = {
+  ...common,
+  ...app,
+  ...hostDetail,
+  ...modals,
+  ...relay,
+  ...sysTools,
+  ...containers,
+  ...db,
+  ...localMon,
+  ...agent,
+  ...config,
+  ...logs,
+  ...views,
+  ...components,
+};
+
+export default dict;

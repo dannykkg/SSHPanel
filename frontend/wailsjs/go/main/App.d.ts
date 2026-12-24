@@ -370,7 +370,11 @@ export function SetHostGroup(arg1:string,arg2:string):Promise<store.HostMeta>;
 
 export function SetHostSudoPassword(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 
+export function SetLanguage(arg1:string):Promise<void>;
+
 export function SetLocalNodeEnabled(arg1:boolean):Promise<main.LocalNodeSetupResult>;
+
+export function SetUILanguage(arg1:string):Promise<void>;
 
 export function SimulateAgentCheck(arg1:string):Promise<agentvault.AgentLog>;
 

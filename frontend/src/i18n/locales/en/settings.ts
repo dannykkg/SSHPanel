@@ -52,6 +52,8 @@ const settings: Record<keyof typeof zh, string> = {
   'settings.about.download': 'Download',
   'settings.about.upToDate': 'You are on the latest version (v{current})',
   'settings.about.privacy': 'SSHPanel collects no usage data. It contacts GitHub only when you click Check for updates.',
+  'settings.term.scrollback': 'Scrollback lines',
+  'settings.term.scrollbackHint': 'Lines of history kept per terminal tab. Larger uses more memory.',
 };
 
 export default settings;

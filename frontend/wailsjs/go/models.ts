@@ -3635,6 +3635,7 @@ export namespace store {
 	    agentGlobalEnabled: boolean;
 	    autoLockMinutes: number;
 	    terminalFontSize?: number;
+	    terminalScrollback?: number;
 	    closeToTray?: boolean;
 	    patrolMinutes: number;
 	    theme: string;
@@ -3649,6 +3650,7 @@ export namespace store {
 	        this.agentGlobalEnabled = source["agentGlobalEnabled"];
 	        this.autoLockMinutes = source["autoLockMinutes"];
 	        this.terminalFontSize = source["terminalFontSize"];
+	        this.terminalScrollback = source["terminalScrollback"];
 	        this.closeToTray = source["closeToTray"];
 	        this.patrolMinutes = source["patrolMinutes"];
 	        this.theme = source["theme"];

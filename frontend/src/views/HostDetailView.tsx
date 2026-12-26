@@ -825,13 +825,16 @@ export const HostDetailView: React.FC<Props> = ({
               )}
             </>
           )}
-          <button
-            onClick={() => onOpenTerminal(host.id, host.isLocal ? '' : cwd)}
-            className="btn btn-primary"
-          >
-            <Icon name="terminal" className="w-4 h-4" />
-            <span>{host.isLocal ? t('hostDetail.header.localTerminal') : isWindows ? 'PowerShell' : t('hostDetail.header.terminal')}</span>
-          </button>
+          {/* The local terminal is macOS-only for now (no ConPTY / Linux PTY yet). */}
+          {(!host.isLocal || IS_MAC) && (
+            <button
+              onClick={() => onOpenTerminal(host.id, host.isLocal ? '' : cwd)}
+              className="btn btn-primary"
+            >
+              <Icon name="terminal" className="w-4 h-4" />
+              <span>{host.isLocal ? t('hostDetail.header.localTerminal') : isWindows ? 'PowerShell' : t('hostDetail.header.terminal')}</span>
+            </button>
+          )}
         </div>
       </section>
 

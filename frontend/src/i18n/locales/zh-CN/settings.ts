@@ -51,6 +51,8 @@ const settings = {
   'settings.about.download': '前往下载',
   'settings.about.upToDate': '已是最新版本 v{current}',
   'settings.about.privacy': 'SSHPanel 不收集任何使用数据。只有点「检查更新」时才会访问 GitHub 发布页。',
+  'settings.term.scrollback': '回滚行数',
+  'settings.term.scrollbackHint': '每个终端标签保留的历史行数。越大越占内存。',
 } satisfies Record<string, string>;
 
 export default settings;

@@ -213,6 +213,8 @@ type Settings struct {
 	AutoLockMinutes int `json:"autoLockMinutes"`
 	// TerminalFontSize in px (10-24).
 	TerminalFontSize int `json:"terminalFontSize,omitempty"`
+	// TerminalScrollback is the number of lines each terminal keeps (1000-100000).
+	TerminalScrollback int `json:"terminalScrollback,omitempty"`
 	// CloseToTray keeps SSHPanel running in the tray / Dock when the window is closed.
 	CloseToTray bool `json:"closeToTray,omitempty"`
 	// PatrolMinutes is the background status check interval; 0 = off.
@@ -463,7 +465,7 @@ func normalizeAppState(st *AppState) {
 
 // DefaultSettings are the settings of a fresh install.
 func DefaultSettings() Settings {
-	return Settings{AutoLockMinutes: 15, Theme: "system", TerminalFontSize: 13, PatrolMinutes: 5}
+	return Settings{AutoLockMinutes: 15, Theme: "system", TerminalFontSize: 13, TerminalScrollback: 5000, PatrolMinutes: 5}
 }
 
 func normalizeSettings(c *Settings) {
@@ -481,6 +483,15 @@ func normalizeSettings(c *Settings) {
 	}
 	if c.TerminalFontSize > 24 {
 		c.TerminalFontSize = 24
+	}
+	if c.TerminalScrollback == 0 {
+		c.TerminalScrollback = 5000
+	}
+	if c.TerminalScrollback < 1000 {
+		c.TerminalScrollback = 1000
+	}
+	if c.TerminalScrollback > 100000 {
+		c.TerminalScrollback = 100000
 	}
 	if c.PatrolMinutes < 0 {
 		c.PatrolMinutes = 5

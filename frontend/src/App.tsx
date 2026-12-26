@@ -26,7 +26,7 @@ import type {
 } from './types';
 import { Icon, KIND_META, Tile } from './components/Icons';
 import { VaultLockScreen } from './components/VaultLockScreen';
-import { TerminalDrawer } from './components/TerminalDrawer';
+import { TerminalDrawer, type TerminalRequest } from './components/TerminalDrawer';
 import { CommandPalette } from './components/CommandPalette';
 import { AgentApprovalModal } from './components/AgentApprovalModal';
 import { ConfirmActionModal, type ConfirmActionSpec } from './components/ConfirmActionModal';
@@ -168,11 +168,10 @@ export const App: React.FC = () => {
 
   // Terminal drawer state
   const [termOpen, setTermOpen] = useState(false);
-  const [termHostId, setTermHostId] = useState('');
-  const [termCwd, setTermCwd] = useState('/');
-  const [termInitCmd, setTermInitCmd] = useState<string | undefined>(undefined);
-  const [termBadge, setTermBadge] = useState<string | undefined>(undefined);
-  const [termNonce, setTermNonce] = useState(0);
+  const [termRequest, setTermRequest] = useState<TerminalRequest | null>(null);
+  const [termTabCount, setTermTabCount] = useState(0);
+  const [termReset, setTermReset] = useState(0);
+  const termNonceRef = useRef(0);
 
   // Palette, Modal, Confirm, Sudo, Toast
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -255,7 +254,6 @@ export const App: React.FC = () => {
       setRelayStates(rMap);
       if (hList && hList.length > 0 && !activeHostId) {
         setActiveHostId(hList[0].id);
-        setTermHostId(hList[0].id);
       }
       // Fire non-blocking background status probe
       api.refreshAllStatus().catch(() => {});
@@ -333,8 +331,7 @@ export const App: React.FC = () => {
         setLocalNode(null);
         setActiveHostId('');
         setView((v) => (v === 'host' ? 'hosts' : v));
-        setTermHostId('');
-        setTermInitCmd(undefined);
+        setTermReset((n) => n + 1);
       }),
       onEvent<HostMetrics>('host:metrics', (m) => {
         setMetricsMap((prev) => ({ ...prev, [m.hostId]: m }));
@@ -453,11 +450,7 @@ export const App: React.FC = () => {
         setPaletteOpen((p) => !p);
       } else if (e.ctrlKey && e.key === '`') {
         e.preventDefault();
-        if (termOpen) {
-          setTermOpen(false);
-        } else {
-          openContextualTerminal();
-        }
+        toggleTerminal();
       } else if (e.key === 'Escape') {
         setPaletteOpen(false);
         // Only Escape-close read-only viewers; protect editing forms from accidental dismissal
@@ -466,7 +459,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [vaultState, termOpen, activeHostId, hosts]);
+  }, [vaultState, termOpen, termTabCount, activeHostId, hosts]);
 
   const openContextualTerminal = (hostId?: string, cwd?: string) => {
     const targetHost = hostId || activeHostId || hosts[0]?.id;
@@ -474,21 +467,26 @@ export const App: React.FC = () => {
       showToast(t('app.term.addHostFirst'), 'warn');
       return;
     }
-    setTermHostId(targetHost);
-    setTermCwd(cwd || '/');
-    setTermInitCmd(undefined);
-    setTermBadge(undefined);
+    const target = hosts.find((h) => h.id === targetHost);
+    if (target?.isLocal && !IS_MAC) {
+      showToast(t('term.localUnsupported'), 'warn');
+      return;
+    }
+    setTermRequest({ nonce: ++termNonceRef.current, hostId: targetHost, cwd: cwd || '/' });
     setTermOpen(true);
-    setTermNonce((n) => n + 1);
   };
 
   const openExecTerminal = (hostId: string, cwd: string, initCmd: string, badge: string) => {
-    setTermHostId(hostId);
-    setTermCwd(cwd || '/');
-    setTermInitCmd(initCmd);
-    setTermBadge(badge);
+    setTermRequest({ nonce: ++termNonceRef.current, hostId, cwd: cwd || '/', initCmd, badge });
     setTermOpen(true);
-    setTermNonce((n) => n + 1);
+  };
+
+  // Show / hide the drawer. Hiding keeps every tab's session alive; with no
+  // tabs yet, opens a terminal for the current host.
+  const toggleTerminal = () => {
+    if (termOpen) setTermOpen(false);
+    else if (termTabCount > 0) setTermOpen(true);
+    else openContextualTerminal();
   };
 
   const selectHost = (hostId: string, tab?: HostTab) => {
@@ -1133,10 +1131,7 @@ export const App: React.FC = () => {
               </span>
             )}
             <button
-              onClick={() => {
-                if (!termOpen) openContextualTerminal();
-                else setTermOpen(false);
-              }}
+              onClick={toggleTerminal}
               className="btn btn-ghost btn-icon"
               title={t('app.top.terminal')}
             >
@@ -1405,20 +1400,13 @@ export const App: React.FC = () => {
         <TerminalDrawer
           open={termOpen}
           hosts={hosts}
-          hostId={termHostId}
-          cwd={termCwd}
-          initCmd={termInitCmd}
-          titleBadge={termBadge}
-          connectNonce={termNonce}
+          request={termRequest}
+          resetNonce={termReset}
           fontSize={settings.terminalFontSize || 13}
-          onChangeHost={(hid) => {
-            setTermHostId(hid);
-            setTermCwd('/');
-            setTermInitCmd(undefined);
-            setTermBadge(undefined);
-            setTermNonce((n) => n + 1);
-          }}
-          onClose={() => setTermOpen(false)}
+          scrollback={settings.terminalScrollback || 5000}
+          onNewTab={(hid) => openContextualTerminal(hid)}
+          onTabCountChange={setTermTabCount}
+          onHide={() => setTermOpen(false)}
         />
       </div>
 

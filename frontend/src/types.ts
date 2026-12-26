@@ -20,6 +20,8 @@ export interface Settings {
   language?: '' | 'zh-CN' | 'en';
   /** Terminal font size in px (10-24). */
   terminalFontSize?: number;
+  /** Lines of scrollback per terminal tab. */
+  terminalScrollback?: number;
   /** Keep running in the tray / Dock when the window is closed. */
   closeToTray?: boolean;
   /** Background status check interval in minutes; 0 = off. */

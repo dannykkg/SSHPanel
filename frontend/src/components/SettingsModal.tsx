@@ -12,6 +12,7 @@ import { IS_MAC } from '../utils/platform';
 const AUTO_LOCK_OPTIONS = [5, 10, 15, 30, 60, 240, 0];
 const PATROL_OPTIONS = [1, 5, 15, 30, 0];
 const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20];
+const SCROLLBACK = [1000, 5000, 10000, 50000, 100000];
 
 type Section = 'general' | 'security' | 'terminal' | 'about';
 
@@ -34,6 +35,7 @@ export const SettingsModal: React.FC<{
     PATROL_OPTIONS.includes(settings.patrolMinutes ?? 5) ? settings.patrolMinutes ?? 5 : 5,
   );
   const [fontSize, setFontSize] = useState(settings.terminalFontSize || 13);
+  const [scrollback, setScrollback] = useState(settings.terminalScrollback || 5000);
   const [closeToTray, setCloseToTray] = useState(!!settings.closeToTray);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -64,6 +66,7 @@ export const SettingsModal: React.FC<{
         autoLockMinutes: autoLock,
         patrolMinutes: patrol,
         terminalFontSize: fontSize,
+        terminalScrollback: scrollback,
         closeToTray,
       });
     } catch (e: any) {
@@ -139,6 +142,17 @@ export const SettingsModal: React.FC<{
             14:02:11 up 32 days, load average: 0.12, 0.08, 0.05
           </div>
           <div className="mt-1.5 text-[12px] text-[var(--mut)]">{t('settings.term.fontHint')}</div>
+          <label className="label mt-4" htmlFor="settings-scrollback">
+            {t('settings.term.scrollback')}
+          </label>
+          <select id="settings-scrollback" className="field" value={scrollback} onChange={(e) => setScrollback(Number(e.target.value))}>
+            {SCROLLBACK.map((n) => (
+              <option key={n} value={n}>
+                {n.toLocaleString()}
+              </option>
+            ))}
+          </select>
+          <div className="mt-1.5 text-[12px] text-[var(--mut)]">{t('settings.term.scrollbackHint')}</div>
         </div>
       )}
       {section === 'about' && <AboutSection onToast={onToast} />}

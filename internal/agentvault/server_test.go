@@ -299,27 +299,47 @@ func TestAgentVaultFirstAccessApprovalPopup(t *testing.T) {
 		t.Fatalf("denied host should not be cached")
 	}
 
-	// 2. Two concurrent requests for same host -> coalesce into a SINGLE popup; approving unblocks both
+	// 2. Two concurrent requests for the same host -> one popup EACH (no piggybacking);
+	//    approving one must not release the other, which waits for its own decision.
 	var wg sync.WaitGroup
 	results := make([]RPCResponse, 2)
+	cmds := []string{`sp ssh app-1 "uptime"`, `sp ssh app-1 "cat /etc/shadow"`}
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			results[idx] = rpc(t, srv.SocketPath(), RPCRequest{Action: "prepare", Alias: "app-1", Command: `sp ssh app-1 "uptime"`})
+			results[idx] = rpc(t, srv.SocketPath(), RPCRequest{Action: "prepare", Alias: "app-1", Command: cmds[idx]})
 		}(i)
 	}
-	req2 := <-reqCh
-	time.Sleep(40 * time.Millisecond) // allow second goroutine to coalesce
-	if got := popupCount.Load(); got != 2 {
-		t.Fatalf("expected coalesced popup count 2 (1 deny + 1 coalesced), got %d", got)
+	reqA := <-reqCh
+	reqB := <-reqCh
+	if reqA.ID == reqB.ID || reqA.Command == reqB.Command {
+		t.Fatalf("expected two distinct approval requests, got %+v and %+v", reqA, reqB)
 	}
-	srv.ResolveApproval(req2.ID, true)
+	if got := popupCount.Load(); got != 3 {
+		t.Fatalf("expected popup count 3 (1 deny + 2 concurrent), got %d", got)
+	}
+	if n := len(srv.GetPendingApprovals()); n != 2 {
+		t.Fatalf("expected 2 pending approvals, got %d", n)
+	}
+	srv.ResolveApproval(reqA.ID, true)
+	time.Sleep(40 * time.Millisecond)
+	if n := len(srv.GetPendingApprovals()); n != 1 {
+		t.Fatalf("approving one request must leave the other pending, got %d pending", n)
+	}
+	srv.ResolveApproval(reqB.ID, false)
 	wg.Wait()
+	okCount := 0
 	for i, r := range results {
-		if !r.OK {
-			t.Fatalf("concurrent request %d should succeed after approval, got %+v", i, r)
+		if r.OK {
+			okCount++
+			if cmds[i] != reqA.Command {
+				t.Fatalf("request %q succeeded but only %q was approved", cmds[i], reqA.Command)
+			}
 		}
+	}
+	if okCount != 1 {
+		t.Fatalf("expected exactly 1 approved request, got %d (%+v)", okCount, results)
 	}
 
 	// 3. Subsequent request in same unlock session -> immediate success, NO new popup
@@ -327,7 +347,7 @@ func TestAgentVaultFirstAccessApprovalPopup(t *testing.T) {
 	if !r3.OK {
 		t.Fatalf("subsequent request should pass without popup, got %+v", r3)
 	}
-	if got := popupCount.Load(); got != 2 {
+	if got := popupCount.Load(); got != 3 {
 		t.Fatalf("expected no additional popup after approval, got %d", got)
 	}
 
@@ -344,7 +364,7 @@ func TestAgentVaultFirstAccessApprovalPopup(t *testing.T) {
 		t.Fatalf("expected timeout rejection when user does not respond")
 	}
 	<-reqCh
-	if got := popupCount.Load(); got != 3 {
+	if got := popupCount.Load(); got != 4 {
 		t.Fatalf("expected popup after Vault unlock, got %d", got)
 	}
 }

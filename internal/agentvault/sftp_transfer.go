@@ -1,7 +1,6 @@
 package agentvault
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,65 +8,9 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/pkg/sftp"
 )
-
-func (s *Server) handleSFTPTransfer(req RPCRequest) RPCResponse {
-	s.mu.Lock()
-	entry, ok := s.sessions[req.Ticket]
-	if ok {
-		delete(s.sessions, req.Ticket)
-	}
-	pool := s.pool
-	s.mu.Unlock()
-
-	if !ok || time.Now().After(entry.expiresAt) {
-		return RPCResponse{OK: false, Error: "session ticket is invalid or expired"}
-	}
-	if err := s.vault.RequireUnlocked(); err != nil {
-		return RPCResponse{OK: false, Error: err.Error()}
-	}
-	if pool == nil {
-		return RPCResponse{OK: false, Error: "SSH connection pool is not initialized"}
-	}
-	if len(req.LocalPaths) == 0 {
-		return RPCResponse{OK: false, Error: "missing transfer path arguments"}
-	}
-
-	s.vault.BeginActiveOp()
-	defer s.vault.EndActiveOp()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	sc, err := pool.GetSFTP(ctx, entry.hostID)
-	cancel()
-	if err != nil {
-		return RPCResponse{OK: false, Error: err.Error()}
-	}
-
-	switch req.Direction {
-	case "upload":
-		if err := SFTPUploadAll(sc, req.LocalPaths, req.RemotePath, req.Recursive); err != nil {
-			return RPCResponse{OK: false, Error: err.Error()}
-		}
-		return RPCResponse{OK: true}
-	case "download":
-		if len(req.LocalPaths) != 1 {
-			return RPCResponse{OK: false, Error: "download destination must be a single local path"}
-		}
-		remotePaths := req.RemotePaths
-		if len(remotePaths) == 0 {
-			remotePaths = []string{req.RemotePath}
-		}
-		if err := SFTPDownloadAll(sc, remotePaths, req.LocalPaths[0], req.LocalIsDir, req.Recursive); err != nil {
-			return RPCResponse{OK: false, Error: err.Error()}
-		}
-		return RPCResponse{OK: true}
-	default:
-		return RPCResponse{OK: false, Error: "unsupported transfer direction"}
-	}
-}
 
 func safeLocalChild(parent, name string) (string, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {

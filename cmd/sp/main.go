@@ -15,6 +15,8 @@ import (
 	"sync"
 
 	"github.com/pkg/sftp"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"sshpanel/internal/agentvault"
 	"sshpanel/internal/sshpool"
@@ -392,7 +394,41 @@ func quoteOpenSSHPath(p string) string {
 	return p
 }
 
-func buildCommonOpenSSHOpts(selfExe string, resp agentvault.RPCResponse) ([]string, []string) {
+// writeAgentIdentityPub asks the ephemeral agent for its key and writes the public
+// half to a private temp file. Passing that file as IdentityFile together with
+// IdentitiesOnly=yes makes OpenSSH offer only the agent key; without it, once the
+// short-lived agent has expired OpenSSH would silently fall back to ~/.ssh/id_*.
+// The caller must remove the returned path.
+func writeAgentIdentityPub(agentSock string) (string, error) {
+	conn, err := net.Dial("unix", agentSock)
+	if err != nil {
+		return "", fmt.Errorf("无法连接临时签名代理: %w", err)
+	}
+	defer conn.Close()
+	keys, err := agent.NewClient(conn).List()
+	if err != nil {
+		return "", fmt.Errorf("读取临时签名代理密钥失败: %w", err)
+	}
+	if len(keys) == 0 {
+		return "", errors.New("临时签名代理中没有可用密钥")
+	}
+	pub, err := ssh.ParsePublicKey(keys[0].Blob)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp("", "sp-id-*.pub")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.Write(ssh.MarshalAuthorizedKey(pub)); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func buildCommonOpenSSHOpts(selfExe string, resp agentvault.RPCResponse, identityPub string) ([]string, []string) {
 	quotedSelf := sshpool.ShellQuote(selfExe)
 	opts := []string{
 		"-F", "/dev/null",
@@ -400,8 +436,10 @@ func buildCommonOpenSSHOpts(selfExe string, resp agentvault.RPCResponse) ([]stri
 		"-o", "UserKnownHostsFile=/dev/null",
 		"-o", "GlobalKnownHostsFile=/dev/null",
 		"-o", fmt.Sprintf("KnownHostsCommand=%s --known-hosts %s", quotedSelf, resp.SessionTicket),
-		"-o", "IdentitiesOnly=no",
+		"-o", "IdentitiesOnly=yes",
+		"-o", "IdentityFile=" + quoteOpenSSHPath(identityPub),
 		"-o", "PasswordAuthentication=no",
+		"-o", "KbdInteractiveAuthentication=no",
 		"-o", "IdentityAgent=" + quoteOpenSSHPath(resp.AgentSock),
 	}
 	if resp.BypassTun {
@@ -574,8 +612,15 @@ func runSSH(args []string) int {
 		return runBuiltinExec(resp.SessionTicket, args, aliasIdx)
 	}
 
+	identityPub, err := writeAgentIdentityPub(resp.AgentSock)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sp ssh:", err)
+		return 1
+	}
+	defer os.Remove(identityPub)
+
 	selfExe, _ := os.Executable()
-	opts, env := buildCommonOpenSSHOpts(selfExe, resp)
+	opts, env := buildCommonOpenSSHOpts(selfExe, resp, identityPub)
 
 	sshArgs := append([]string{}, opts...)
 	sshArgs = append(sshArgs, "-p", strconv.Itoa(resp.Port))
@@ -772,8 +817,15 @@ func runSCP(args []string) int {
 		return 0
 	}
 
+	identityPub, err := writeAgentIdentityPub(resp.AgentSock)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sp scp:", err)
+		return 1
+	}
+	defer os.Remove(identityPub)
+
 	selfExe, _ := os.Executable()
-	opts, env := buildCommonOpenSSHOpts(selfExe, resp)
+	opts, env := buildCommonOpenSSHOpts(selfExe, resp, identityPub)
 
 	rewritten := make([]string, len(args))
 	copy(rewritten, args)

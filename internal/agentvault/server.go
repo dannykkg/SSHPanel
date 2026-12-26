@@ -38,20 +38,14 @@ type AgentLog struct {
 }
 
 type RPCRequest struct {
-	Action      string   `json:"action"` // "prepare" | "known_hosts" | "dial" | "list_allowed" | "exec" | "sftp_transfer" | "sftp_pipe"
-	Alias       string   `json:"alias,omitempty"`
-	Command     string   `json:"command,omitempty"`
-	Ticket      string   `json:"ticket,omitempty"`
-	Subsystem   string   `json:"subsystem,omitempty"`
-	TTY         bool     `json:"tty,omitempty"`
-	Cols        int      `json:"cols,omitempty"`
-	Rows        int      `json:"rows,omitempty"`
-	Direction   string   `json:"direction,omitempty"` // "upload" | "download"
-	LocalPaths  []string `json:"localPaths,omitempty"`
-	LocalIsDir  bool     `json:"localIsDir,omitempty"`
-	RemotePath  string   `json:"remotePath,omitempty"`
-	RemotePaths []string `json:"remotePaths,omitempty"`
-	Recursive   bool     `json:"recursive,omitempty"`
+	Action    string `json:"action"` // "prepare" | "known_hosts" | "dial" | "list_allowed" | "exec" | "sftp_pipe"
+	Alias     string `json:"alias,omitempty"`
+	Command   string `json:"command,omitempty"`
+	Ticket    string `json:"ticket,omitempty"`
+	Subsystem string `json:"subsystem,omitempty"`
+	TTY       bool   `json:"tty,omitempty"`
+	Cols      int    `json:"cols,omitempty"`
+	Rows      int    `json:"rows,omitempty"`
 }
 
 type RPCResponse struct {
@@ -144,9 +138,11 @@ type Server struct {
 	sessions map[string]*sessionEntry
 	agents   map[string]*ephemeralAgent
 
-	approvalTimeout    time.Duration
-	approvedHosts      map[string]bool
-	pendingByHost      map[string]*pendingApproval
+	approvalTimeout time.Duration
+	approvedHosts   map[string]bool
+	// pendingByID holds one entry per waiting request. Requests are never merged:
+	// each one is shown to the user with its own command, so a concurrent request
+	// cannot ride along on an approval the user gave for a different command.
 	pendingByID        map[string]*pendingApproval
 	onApprovalRequest  func(ApprovalRequest)
 	onApprovalResolved func(id string)
@@ -189,7 +185,6 @@ func NewServer(baseDir string, st *store.Store, v *vault.Vault, pool *sshpool.Po
 		agents:          make(map[string]*ephemeralAgent),
 		approvalTimeout: 60 * time.Second,
 		approvedHosts:   make(map[string]bool),
-		pendingByHost:   make(map[string]*pendingApproval),
 		pendingByID:     make(map[string]*pendingApproval),
 		logs:            []AgentLog{},
 	}
@@ -265,9 +260,6 @@ func (s *Server) resolveApprovalInternal(id string, approved bool, reason error)
 		return false
 	}
 	delete(s.pendingByID, id)
-	if cur, exists := s.pendingByHost[p.req.HostID]; exists && cur == p {
-		delete(s.pendingByHost, p.req.HostID)
-	}
 	p.approved = approved
 	if !approved {
 		if reason == nil {
@@ -299,22 +291,26 @@ func (s *Server) RevokeHostApproval(hostID string) {
 	s.mu.Lock()
 	_, hadApproved := s.approvedHosts[hostID]
 	delete(s.approvedHosts, hostID)
-	var cancelledID string
-	if p, ok := s.pendingByHost[hostID]; ok {
-		delete(s.pendingByHost, hostID)
-		delete(s.pendingByID, p.req.ID)
+	var cancelledIDs []string
+	for id, p := range s.pendingByID {
+		if p.req.HostID != hostID {
+			continue
+		}
+		delete(s.pendingByID, id)
 		p.approved = false
 		p.reason = apperr.New("agentvault.approval_revoked", "AI access to this host was revoked")
 		close(p.done)
-		cancelledID = p.req.ID
+		cancelledIDs = append(cancelledIDs, id)
 	}
 	resolvedCb := s.onApprovalResolved
 	changedCb := s.onApprovalsChanged
 	approvedIDs := s.approvedHostIDsLocked()
 	s.mu.Unlock()
 
-	if cancelledID != "" && resolvedCb != nil {
-		resolvedCb(cancelledID)
+	if resolvedCb != nil {
+		for _, id := range cancelledIDs {
+			resolvedCb(id)
+		}
 	}
 	if hadApproved && changedCb != nil {
 		changedCb(approvedIDs)
@@ -334,7 +330,6 @@ func (s *Server) RevokeAllApprovals(reason string) {
 	cancelledIDs := make([]string, 0, len(s.pendingByID))
 	for id, p := range s.pendingByID {
 		delete(s.pendingByID, id)
-		delete(s.pendingByHost, p.req.HostID)
 		p.approved = false
 		p.reason = reasonErr
 		close(p.done)
@@ -365,39 +360,31 @@ func (s *Server) ensureHostApproved(meta store.HostMeta, cmdLog string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	p, exists := s.pendingByHost[meta.ID]
-	created := false
 	timeout := s.approvalTimeout
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	if !exists {
-		p = &pendingApproval{
-			req: ApprovalRequest{
-				ID:        store.NewID("apv"),
-				HostID:    meta.ID,
-				Alias:     meta.Alias,
-				HostName:  meta.Name,
-				AuthType:  meta.AuthType,
-				BypassTun: meta.BypassTun,
-				Command:   cmdLog,
-				ExpiresAt: time.Now().Add(timeout).UnixMilli(),
-			},
-			done: make(chan struct{}),
-		}
-		s.pendingByHost[meta.ID] = p
-		s.pendingByID[p.req.ID] = p
-		created = true
+	p := &pendingApproval{
+		req: ApprovalRequest{
+			ID:        store.NewID("apv"),
+			HostID:    meta.ID,
+			Alias:     meta.Alias,
+			HostName:  meta.Name,
+			AuthType:  meta.AuthType,
+			BypassTun: meta.BypassTun,
+			Command:   cmdLog,
+			ExpiresAt: time.Now().Add(timeout).UnixMilli(),
+		},
+		done: make(chan struct{}),
 	}
+	s.pendingByID[p.req.ID] = p
 	s.mu.Unlock()
 
-	if created {
-		req := p.req
-		go reqCb(req)
-		time.AfterFunc(timeout, func() {
-			s.resolveApprovalInternal(req.ID, false, apperr.New("agentvault.approval_timeout", "timed out waiting for approval in SSHPanel"))
-		})
-	}
+	req := p.req
+	go reqCb(req)
+	time.AfterFunc(timeout, func() {
+		s.resolveApprovalInternal(req.ID, false, apperr.New("agentvault.approval_timeout", "timed out waiting for approval in SSHPanel"))
+	})
 
 	s.vault.BeginActiveOp()
 	defer s.vault.EndActiveOp()
@@ -509,7 +496,6 @@ func (s *Server) RevokeAllEphemeral() {
 	cancelledIDs := make([]string, 0, len(s.pendingByID))
 	for id, p := range s.pendingByID {
 		delete(s.pendingByID, id)
-		delete(s.pendingByHost, p.req.HostID)
 		p.approved = false
 		p.reason = apperr.New("agentvault.approval_canceled_locked", "Vault was locked; the approval request was canceled")
 		close(p.done)
@@ -556,8 +542,6 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.handleDial(conn, reader, req.Ticket)
 	case "exec":
 		s.handleExec(conn, reader, req)
-	case "sftp_transfer":
-		writeResp(conn, s.handleSFTPTransfer(req))
 	case "sftp_pipe":
 		s.handleSFTPPipe(conn, reader, req)
 	default:

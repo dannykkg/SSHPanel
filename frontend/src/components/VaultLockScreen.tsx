@@ -49,7 +49,7 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked }) => 
   };
 
   return (
-    <div className="fixed inset-0 z-50 overlay flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 lock-backdrop flex items-center justify-center p-4">
       <div className="sheet pop-in w-full max-w-[390px] p-8 text-center">
         <div className="brand w-14 h-14 rounded-2xl mx-auto grid place-items-center">
           <Icon name={isInit ? 'shield' : 'lock'} className="w-6 h-6" />

@@ -356,6 +356,12 @@ textarea.code { width: 100%; padding: 12px 14px; outline: none; resize: vertical
 .diff-del { background: rgba(239, 68, 68, .15); color: #fecaca; }
 .diff-ctx { color: #9aa4b8; }
 
+/* Vault lock screen: fully opaque so nothing behind it can be read. */
+.lock-backdrop {
+  background:
+    radial-gradient(1200px 600px at 50% -10%, color-mix(in srgb, var(--primary, #7c6cff) 14%, transparent), transparent 60%),
+    var(--background);
+}
 .overlay {
   background: color-mix(in srgb, var(--background) 55%, transparent);
   backdrop-filter: blur(14px) saturate(140%);

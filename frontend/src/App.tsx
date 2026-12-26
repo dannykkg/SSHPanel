@@ -306,6 +306,22 @@ export const App: React.FC = () => {
         setRelayStates({});
         setTransfers([]);
         setCancelingTransferIds(new Set());
+        // Drop everything read from the Vault-backed workspace so nothing is left
+        // in memory or rendered behind the lock screen. Unlock reloads it.
+        setHosts([]);
+        setGroups([]);
+        setHostGroups([]);
+        setWorkbench([]);
+        setGitCreds([]);
+        setRecent([]);
+        setMetricsMap({});
+        setWbStatusMap({});
+        setAgentLogs([]);
+        setLocalNode(null);
+        setActiveHostId('');
+        setView((v) => (v === 'host' ? 'hosts' : v));
+        setTermHostId('');
+        setTermInitCmd(undefined);
       }),
       onEvent<HostMetrics>('host:metrics', (m) => {
         setMetricsMap((prev) => ({ ...prev, [m.hostId]: m }));

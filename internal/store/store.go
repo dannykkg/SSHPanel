@@ -833,8 +833,15 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 		found := false
 		for i, existing := range s.state.Hosts {
 			if existing.ID == h.ID {
-				if h.HostKeyPub == "" && existing.Host == h.Host && existing.Port == h.Port {
-					h.HostKeyPub = existing.HostKeyPub
+				if sameSSHEndpoint(existing, h) {
+					if h.HostKeyPub == "" {
+						h.HostKeyPub = existing.HostKeyPub
+					}
+				} else if h.HostKeyPub == existing.HostKeyPub {
+					// The address changed but the caller sent back the old key: it
+					// belongs to a different machine. Drop it so the next connection
+					// trusts the new host on first use instead of failing forever.
+					h.HostKeyPub = ""
 				}
 				if h.OSName == "" {
 					h.OSName = existing.OSName
@@ -865,6 +872,15 @@ func (s *Store) SaveHost(h HostMeta) (HostMeta, error) {
 		return HostMeta{}, err
 	}
 	return h, nil
+}
+
+// sameSSHEndpoint reports whether two host configs point at the same SSH server,
+// i.e. whether a stored host key is still valid.
+func sameSSHEndpoint(a, b HostMeta) bool {
+	if a.ConnMode == "relay" || b.ConnMode == "relay" {
+		return a.ConnMode == b.ConnMode && a.RelayID == b.RelayID && a.RelayNodeID == b.RelayNodeID
+	}
+	return strings.EqualFold(strings.TrimSpace(a.Host), strings.TrimSpace(b.Host)) && a.Port == b.Port
 }
 
 func (s *Store) UpdateHostKeyPub(hostID, pubLine string) error {
@@ -950,6 +966,18 @@ func (s *Store) DeleteHost(id string) error {
 		}
 	}
 	s.state.Hosts = next
+	// Clear references to the deleted host. Jump-mode hosts keep ConnMode "jump"
+	// so they fail with "no jump host selected" instead of silently going direct.
+	for i := range s.state.Hosts {
+		if s.state.Hosts[i].JumpHostID == id {
+			s.state.Hosts[i].JumpHostID = ""
+		}
+	}
+	for i := range s.state.Relays {
+		if s.state.Relays[i].ManagedHostID == id {
+			s.state.Relays[i].ManagedHostID = ""
+		}
+	}
 	// Cascade remove workbench items and git repos bound to deleted host
 	wb := s.state.Workbench[:0]
 	for _, w := range s.state.Workbench {

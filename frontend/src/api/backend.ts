@@ -144,6 +144,7 @@ export const api = {
   testAndFetchHostKey: (meta: HostMeta, sec: HostSecretInput) => appMethod<TestConnectResult>('TestAndFetchHostKey', meta, sec),
   saveHost: (meta: HostMeta, sec: HostSecretInput) => appMethod<HostMeta>('SaveHost', meta, sec),
   deleteHost: (id: string) => appMethod<void>('DeleteHost', id),
+  resetHostKey: (id: string) => appMethod<HostMeta>('ResetHostKey', id),
   toggleHostBypassTun: (id: string) => appMethod<HostMeta>('ToggleHostBypassTun', id),
   updateHostBookmarks: (hostId: string, bms: string[]) => appMethod<void>('UpdateHostBookmarks', hostId, bms),
   updateHostNginxDir: (hostId: string, dir: string) => appMethod<HostMeta>('UpdateHostNginxDir', hostId, dir),

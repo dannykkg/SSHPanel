@@ -314,6 +314,8 @@ export function RemoveDockerImage(arg1:string,arg2:string,arg3:boolean):Promise<
 
 export function RemoveWorkbenchItem(arg1:string):Promise<void>;
 
+export function ResetHostKey(arg1:string):Promise<store.HostMeta>;
+
 export function ResizeTerminal(arg1:string,arg2:number,arg3:number):Promise<void>;
 
 export function ResolveAgentApproval(arg1:string,arg2:boolean):Promise<boolean>;

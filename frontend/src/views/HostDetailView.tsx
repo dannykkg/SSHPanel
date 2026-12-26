@@ -35,7 +35,7 @@ import { LocalMonitorTab } from './LocalMonitorTab';
 import { WindowsDevTab } from './WindowsDevTab';
 import { ServiceCard, ServiceGrid, type ServiceCardActions } from '../components/ServiceCard';
 import { useI18n } from '../i18n';
-import { errorText, hasErrorMarker, payloadText } from '../i18n/errors';
+import { errorText, hasErrorCode, hasErrorMarker, payloadText } from '../i18n/errors';
 
 export type HostTab =
   | 'files'
@@ -964,8 +964,35 @@ export const HostDetailView: React.FC<Props> = ({
 
       {metrics?.error && !metrics.online && (
         <div className="px-4 py-3 rounded-xl bn-err text-[13px] flex items-center gap-2.5">
-          <Icon name="x" className="w-4 h-4" />
-          <span className="break-all">{payloadText(metrics.errorInfo, metrics.error)}</span>
+          <Icon name="x" className="w-4 h-4 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <span className="break-all">{payloadText(metrics.errorInfo, metrics.error)}</span>
+            {hasErrorCode(metrics.errorInfo, 'sshpool.host_key_mismatch') && (
+              <div className="mt-1 text-[12px] opacity-90">{t('modals.host.hostKeyMismatchHint')}</div>
+            )}
+          </div>
+          {hasErrorCode(metrics.errorInfo, 'sshpool.host_key_mismatch') && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm shrink-0"
+              onClick={() =>
+                onRequestConfirm({
+                  title: t('modals.host.hostKeyResetTitle', { name: host.name }),
+                  description: t('modals.host.hostKeyResetDesc'),
+                  risk: 'warning',
+                  hostLabel: host.name,
+                  confirmLabel: t('modals.host.hostKeyReset'),
+                  onConfirm: async () => {
+                    const updated = await api.resetHostKey(host.id);
+                    onHostUpdated(updated);
+                    onToast(t('modals.host.hostKeyResetDone'));
+                  },
+                })
+              }
+            >
+              {t('modals.host.hostKeyReset')}
+            </button>
+          )}
         </div>
       )}
 

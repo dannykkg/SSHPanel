@@ -22,7 +22,7 @@ import { CLOUD_PROVIDERS } from '../utils/cloudProviders';
 import { applyTheme, normalizeTheme, type ThemePref } from '../utils/theme';
 import { useI18n, type LangPref } from '../i18n';
 import { applyLanguage } from '../i18n/apply';
-import { errorText } from '../i18n/errors';
+import { errorText, hasErrorCode } from '../i18n/errors';
 
 export const ModalShell: React.FC<{
   title: string;
@@ -84,8 +84,9 @@ export const HostModal: React.FC<{
   onClose: () => void;
   onSaved: (h: HostMeta) => void;
   onDelete?: (id: string) => void;
+  onHostKeyReset?: (h: HostMeta) => void;
   onToast: (msg: string) => void;
-}> = ({ editHost, prefill, allHosts = [], hostGroups = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onToast }) => {
+}> = ({ editHost, prefill, allHosts = [], hostGroups = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onHostKeyReset, onToast }) => {
   const { t } = useI18n();
   const initConnMode: 'direct' | 'relay' | 'jump' =
     editHost?.connMode === 'relay' || (!editHost && prefill?.connMode === 'relay')
@@ -133,7 +134,45 @@ export const HostModal: React.FC<{
   const [winScript, setWinScript] = useState('');
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testBanner, setTestBanner] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [testBanner, setTestBanner] = useState<{ ok: boolean; msg: string; keyMismatch?: boolean } | null>(null);
+  const [confirmKeyReset, setConfirmKeyReset] = useState(false);
+  const [keyFingerprint, setKeyFingerprint] = useState('');
+
+  // The stored host key belongs to the server at the old address. Once the address
+  // changes it must not be sent back, or every connection fails the key check.
+  const addressChanged =
+    !!editHost &&
+    (connMode === 'relay'
+      ? editHost.connMode !== 'relay' || editHost.relayId !== relayId || editHost.relayNodeId !== relayNodeId.trim()
+      : editHost.connMode === 'relay' ||
+        editHost.host.trim().toLowerCase() !== host.trim().toLowerCase() ||
+        (editHost.port || 22) !== (Number(port) || 22));
+  const effectiveHostKeyPub = addressChanged && hostKeyPub === editHost?.hostKeyPub ? '' : hostKeyPub;
+
+  useEffect(() => {
+    const b64 = effectiveHostKeyPub.trim().split(/\s+/)[1] || '';
+    if (!b64) {
+      setKeyFingerprint('');
+      return;
+    }
+    let cancelled = false;
+    try {
+      const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      crypto.subtle
+        .digest('SHA-256', raw)
+        .then((d) => {
+          if (cancelled) return;
+          const fp = btoa(String.fromCharCode(...new Uint8Array(d))).replace(/=+$/, '');
+          setKeyFingerprint(`${effectiveHostKeyPub.split(' ')[0]} SHA256:${fp}`);
+        })
+        .catch(() => !cancelled && setKeyFingerprint(effectiveHostKeyPub.slice(0, 48)));
+    } catch {
+      setKeyFingerprint(effectiveHostKeyPub.slice(0, 48));
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveHostKeyPub]);
 
   const selectedRelayNodes = relayStates[relayId]?.nodes || [];
   const jumpCandidates = allHosts.filter((h) => !h.isLocal && h.id !== editHost?.id);
@@ -152,7 +191,7 @@ export const HostModal: React.FC<{
     bookmarks:
       editHost?.bookmarks ||
       (osFamily === 'windows' ? ['/C:/Users', '/C:/'] : ['/', '/etc/nginx', '/var/www', '/opt']),
-    hostKeyPub,
+    hostKeyPub: effectiveHostKeyPub,
     osName,
     osFamily,
     shellType: shellType || (osFamily === 'windows' ? 'powershell' : 'sh'),
@@ -183,11 +222,13 @@ export const HostModal: React.FC<{
     }
   };
 
-  const handleTest = async () => {
+  const handleTest = async (retrust = false) => {
     setTesting(true);
     setTestBanner(null);
     try {
-      const res = await api.testAndFetchHostKey(buildMeta(), {
+      const meta = buildMeta();
+      if (retrust) meta.hostKeyPub = '';
+      const res = await api.testAndFetchHostKey(meta, {
         password,
         privateKeyPem,
         passphrase,
@@ -210,9 +251,22 @@ export const HostModal: React.FC<{
         msg: t('modals.host.testOk', { os: res.osName, wsl: wslHint, ms: res.latencyMs }),
       });
     } catch (err: any) {
-      setTestBanner({ ok: false, msg: errorText(err) });
+      setTestBanner({ ok: false, msg: errorText(err), keyMismatch: hasErrorCode(err, 'sshpool.host_key_mismatch') });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleResetHostKey = async () => {
+    if (!editHost) return;
+    try {
+      const updated = await api.resetHostKey(editHost.id);
+      setHostKeyPub('');
+      setConfirmKeyReset(false);
+      onHostKeyReset?.(updated);
+      onToast(t('modals.host.hostKeyResetDone'));
+    } catch (err: any) {
+      setTestBanner({ ok: false, msg: errorText(err) });
     }
   };
 
@@ -254,7 +308,7 @@ export const HostModal: React.FC<{
               <button
                 type="button"
                 disabled={testing || (connMode === 'relay' ? !relayId || !relayNodeId : !host)}
-                onClick={handleTest}
+                onClick={() => handleTest()}
                 className="btn btn-secondary"
               >
                 {testing ? t('modals.host.testing') : t('modals.host.test')}
@@ -611,6 +665,40 @@ export const HostModal: React.FC<{
           </label>
         </div>
 
+        {editHost && !editHost.isLocal && (
+          <div className="rounded-[14px] border hair px-4 py-3">
+            <div className="flex items-center gap-3">
+              <div className="flex-1 min-w-0">
+                <div className="text-[13px] font-medium">{t('modals.host.hostKey')}</div>
+                <div className="text-[12px] text-[var(--mut)] mt-0.5 mono break-all selectable">
+                  {addressChanged && editHost.hostKeyPub && !effectiveHostKeyPub
+                    ? t('modals.host.hostKeyAddrChanged')
+                    : keyFingerprint || t('modals.host.hostKeyNone')}
+                </div>
+              </div>
+              {editHost.hostKeyPub && !addressChanged && !confirmKeyReset && (
+                <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => setConfirmKeyReset(true)}>
+                  {t('modals.host.hostKeyReset')}
+                </button>
+              )}
+            </div>
+            {confirmKeyReset && (
+              <div className="mt-2.5 p-3 rounded-xl bn-warn text-[12.5px] space-y-2">
+                <div className="font-medium">{t('modals.host.hostKeyResetTitle', { name: editHost.name })}</div>
+                <div>{t('modals.host.hostKeyResetDesc')}</div>
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setConfirmKeyReset(false)}>
+                    {t('common.cancel')}
+                  </button>
+                  <button type="button" className="btn btn-danger btn-sm" onClick={handleResetHostKey}>
+                    {t('modals.host.hostKeyReset')}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {osFamily === 'windows' ? (
           <div className="space-y-3">
             <div>
@@ -687,8 +775,18 @@ export const HostModal: React.FC<{
               testBanner.ok ? 'bn-ok' : 'bn-err'
             }`}
           >
-            <Icon name={testBanner.ok ? 'check' : 'x'} className="w-4 h-4" />
-            <span className="break-all">{testBanner.msg}</span>
+            <Icon name={testBanner.ok ? 'check' : 'x'} className="w-4 h-4 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <span className="break-all">{testBanner.msg}</span>
+              {testBanner.keyMismatch && (
+                <div className="mt-2 flex items-center gap-2 flex-wrap">
+                  <span className="text-[12px] opacity-90">{t('modals.host.hostKeyMismatchHint')}</span>
+                  <button type="button" className="btn btn-secondary btn-sm" disabled={testing} onClick={() => handleTest(true)}>
+                    {t('modals.host.hostKeyRetrust')}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </ModalShell>

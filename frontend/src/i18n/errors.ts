@@ -78,6 +78,13 @@ export function rawErrorText(e: unknown): string {
   return String((e as any)?.message || e || '');
 }
 
+/** True if any error in the chain (an Error or a raw payload) has the given backend code. */
+export function hasErrorCode(e: unknown, code: string): boolean {
+  let p: ErrorPayload | undefined = e instanceof AppError ? e.payload : isPayload(e) ? e : undefined;
+  for (; p; p = p.cause) if (p.code === code) return true;
+  return false;
+}
+
 /** True if the error chain carries a backend marker such as SUDO_PASSWORD_REQUIRED or TRANSFER_CANCELED. */
 export const hasErrorMarker = (e: unknown, marker: string): boolean => rawErrorText(e).includes(marker);
 

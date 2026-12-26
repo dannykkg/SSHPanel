@@ -465,6 +465,9 @@ func (a *App) SaveHost(meta store.HostMeta, secInput HostSecretInput) (store.Hos
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return store.HostMeta{}, err
 	}
+	if err := a.validateHostSecretInput(meta, secInput); err != nil {
+		return store.HostMeta{}, err
+	}
 	saved, err := a.store.SaveHost(meta)
 	if err != nil {
 		return store.HostMeta{}, err
@@ -483,6 +486,53 @@ func (a *App) SaveHost(meta store.HostMeta, secInput HostSecretInput) (store.Hos
 	// Reset existing pooled connection so updated host config/TUN/auth takes effect immediately
 	a.pool.CloseHost(saved.ID)
 	return saved, nil
+}
+
+// validateHostSecretInput makes sure a remote host has the credential its auth type
+// needs: a new password/key in the form, or one already stored in the Vault.
+func (a *App) validateHostSecretInput(meta store.HostMeta, in HostSecretInput) error {
+	if meta.IsLocal || store.IsLocalHostID(meta.ID) {
+		return nil
+	}
+	if in.PrivateKeyPEM != "" {
+		if _, _, err := sshpool.ParsePrivateKey([]byte(in.PrivateKeyPEM), []byte(in.Passphrase)); err != nil {
+			return apperr.Wrap(err, "app.private_key_invalid", "the private key cannot be read (wrong format or passphrase)")
+		}
+	}
+	needKey := meta.AuthType != "password"
+	if needKey && in.PrivateKeyPEM != "" || !needKey && in.Password != "" {
+		return nil
+	}
+	if meta.ID != "" {
+		if sec, err := a.vault.GetHostSecretCopy(meta.ID); err == nil && sec != nil {
+			ok := needKey && len(sec.PrivateKeyPEM) > 0 || !needKey && len(sec.Password) > 0
+			sec.Zero()
+			if ok {
+				return nil
+			}
+		}
+	}
+	if needKey {
+		return apperr.New("app.private_key_required", "a private key is required for key authentication")
+	}
+	return apperr.New("app.password_required", "a password is required for password authentication")
+}
+
+// ResetHostKey forgets the stored SSH host key of a host (after a reinstall or an
+// address change) so the next connection trusts the server again on first use.
+func (a *App) ResetHostKey(id string) (store.HostMeta, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return store.HostMeta{}, err
+	}
+	if store.IsLocalHostID(id) {
+		return store.HostMeta{}, apperr.New("app.local_host_no_host_key", "the local node has no SSH host key")
+	}
+	if err := a.store.UpdateHostKeyPub(id, ""); err != nil {
+		return store.HostMeta{}, apperr.New("app.host_not_found", "host not found")
+	}
+	a.pool.CloseHost(id)
+	meta, _ := a.store.GetHost(id)
+	return meta, nil
 }
 
 func (a *App) DeleteHost(id string) error {

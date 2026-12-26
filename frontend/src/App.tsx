@@ -1443,6 +1443,7 @@ export const App: React.FC = () => {
             selectHost(saved.id, 'files');
           }}
           onDelete={confirmDeleteHost}
+          onHostKeyReset={(updated) => setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)))}
           onToast={showToast}
         />
       )}

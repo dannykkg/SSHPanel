@@ -39,6 +39,8 @@ const app: Record<string, string> = {
   'app.update_check_failed': '无法连接发布服务器',
   'app.backup_read_failed': '无法读取备份文件',
   'app.reset_confirm_mismatch': '请输入 RESET 以确认',
+  'app.invalid_conflict_policy': '无效的冲突处理方式',
+  'app.invalid_local_path': '本地路径无效',
 };
 
 export default app;

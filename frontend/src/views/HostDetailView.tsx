@@ -35,9 +35,10 @@ import { ContainersTab } from './ContainersTab';
 import { SysToolsTab } from './SysToolsTab';
 import { LocalMonitorTab } from './LocalMonitorTab';
 import { WindowsDevTab } from './WindowsDevTab';
+import { FilesTab } from './FilesTab';
 import { ServiceCard, ServiceGrid, type ServiceCardActions } from '../components/ServiceCard';
 import { t as ti, useI18n } from '../i18n';
-import { errorText, hasErrorCode, hasErrorMarker, payloadText } from '../i18n/errors';
+import { errorText, hasErrorCode, payloadText } from '../i18n/errors';
 
 export type HostTab =
   | 'files'
@@ -98,15 +99,6 @@ const BLOCK_META: Record<string, [string, string]> = {
   location: ['route', '#38bdf8'],
   custom: ['code', '#94a3b8'],
 };
-
-function fileHue(name: string): string {
-  if (name.endsWith('.sh')) return '#10b981';
-  if (/\.(json|cjs|js|ts)$/.test(name)) return '#f59e0b';
-  if (name.endsWith('.conf')) return '#4f8bff';
-  if (/\.ya?ml$/.test(name)) return '#a855f7';
-  if (name.endsWith('.gz') || name.endsWith('.zip')) return '#ef4444';
-  return '#94a3b8';
-}
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -224,13 +216,7 @@ export const HostDetailView: React.FC<Props> = ({
   const cwd = cwdState.hostId === host.id ? cwdState.dir : defaultDirForHost;
   const setCwd = (dir: string) => setCwdState({ hostId: host.id, dir });
   const hostEpochRef = useRef(0);
-  const filesReqRef = useRef(0);
   const [drives, setDrives] = useState<DriveInfo[]>([]);
-  const [files, setFiles] = useState<FileEntry[]>([]);
-  const [loadingFiles, setLoadingFiles] = useState(false);
-  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => new Set());
-  const [lastSelectedIdx, setLastSelectedIdx] = useState<number | null>(null);
-  const [downloading, setDownloading] = useState(false);
 
   // Nginx state
   const [nginxDirInput, setNginxDirInput] = useState(host.nginxDir || '/etc/nginx/conf.d');
@@ -276,12 +262,10 @@ export const HostDetailView: React.FC<Props> = ({
 
   useEffect(() => {
     const epoch = ++hostEpochRef.current;
-    filesReqRef.current += 1;
     setLatencyHist([]);
     setLocalLive(null);
     setLocalCpuHist([]);
     setDrives([]);
-    setFiles([]);
     setUnits([]);
     setPm2List([]);
     setGitBindings([]);
@@ -337,37 +321,7 @@ export const HostDetailView: React.FC<Props> = ({
     if (initialNginxPath) setActiveConfPath(initialNginxPath);
   }, [initialNginxPath]);
 
-  useEffect(() => {
-    setSelectedPaths(new Set());
-    setLastSelectedIdx(null);
-  }, [host.id, cwd]);
-
   // Load tab data on switch
-  const loadFiles = async (dir: string) => {
-    const epoch = hostEpochRef.current;
-    const reqId = ++filesReqRef.current;
-    setLoadingFiles(true);
-    try {
-      const list = await api.listDir(host.id, dir);
-      if (hostEpochRef.current !== epoch || filesReqRef.current !== reqId) return;
-      const next = list || [];
-      setFiles(next);
-      setSelectedPaths((prev) => {
-        if (prev.size === 0) return prev;
-        const valid = new Set(next.map((f) => f.path));
-        const filtered = new Set([...prev].filter((p) => valid.has(p)));
-        return filtered.size === prev.size ? prev : filtered;
-      });
-    } catch (err: any) {
-      if (hostEpochRef.current !== epoch || filesReqRef.current !== reqId) return;
-      onToast(t('hostDetail.files.listFailed', { err: errorText(err) }), 'error');
-    } finally {
-      if (hostEpochRef.current === epoch && filesReqRef.current === reqId) {
-        setLoadingFiles(false);
-      }
-    }
-  };
-
   const loadNginxList = async (dirOverride?: string) => {
     const epoch = hostEpochRef.current;
     const targetDir = (dirOverride ?? host.nginxDir) || '/etc/nginx/conf.d';
@@ -508,10 +462,6 @@ export const HostDetailView: React.FC<Props> = ({
     else if (activeTab === 'git') loadGit();
   }, [host.id, activeTab]);
 
-  useEffect(() => {
-    if (!host.isLocal && activeTab === 'files') loadFiles(cwd);
-  }, [host.id, activeTab, cwd]);
-
   // Live Git pull steps subscription
   useEffect(() => {
     return onEvent<GitPullStep>('git:pull:step', (step) => {
@@ -556,130 +506,6 @@ export const HostDetailView: React.FC<Props> = ({
     }
     // Delegate editable text/config files directly to ConfigEditorModal (auto-detects JSON/YAML/INI/.env)
     onOpenFileEditor(host.id, entry.path, '', false);
-  };
-
-  const handleUpload = async () => {
-    try {
-      const cnt = await api.uploadFilesDialog(host.id, cwd);
-      if (cnt > 0) {
-        onToast(t('hostDetail.files.uploaded', { n: cnt }));
-        loadFiles(cwd);
-      }
-    } catch (err: any) {
-      if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
-        onToast(t('hostDetail.files.uploadCanceled'));
-        loadFiles(cwd);
-      } else {
-        onToast(t('hostDetail.files.uploadFailed', { err: errorText(err) }), 'error');
-      }
-    }
-  };
-
-  const toggleSelectFile = (idx: number, filePath: string, shiftKey: boolean) => {
-    setSelectedPaths((prev) => {
-      const next = new Set(prev);
-      if (shiftKey && lastSelectedIdx !== null && lastSelectedIdx >= 0 && lastSelectedIdx < files.length) {
-        const start = Math.min(lastSelectedIdx, idx);
-        const end = Math.max(lastSelectedIdx, idx);
-        const shouldSelect = !prev.has(filePath);
-        for (let i = start; i <= end; i++) {
-          if (shouldSelect) next.add(files[i].path);
-          else next.delete(files[i].path);
-        }
-      } else {
-        if (next.has(filePath)) next.delete(filePath);
-        else next.add(filePath);
-      }
-      return next;
-    });
-    setLastSelectedIdx(idx);
-  };
-
-  const allFilesSelected = files.length > 0 && files.every((f) => selectedPaths.has(f.path));
-  const someFilesSelected = files.some((f) => selectedPaths.has(f.path));
-
-  const toggleSelectAllFiles = () => {
-    if (allFilesSelected) {
-      setSelectedPaths(new Set());
-      setLastSelectedIdx(null);
-    } else {
-      setSelectedPaths(new Set(files.map((f) => f.path)));
-    }
-  };
-
-  const handleDownload = async (remotePath: string) => {
-    if (downloading) return;
-    setDownloading(true);
-    try {
-      const dst = await api.downloadFileDialog(host.id, remotePath);
-      if (dst) onToast(t('hostDetail.files.savedTo', { path: dst }));
-    } catch (err: any) {
-      if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
-        onToast(t('hostDetail.files.downloadCanceled'));
-      } else {
-        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }), 'error');
-      }
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  const handleDownloadPaths = async (paths: string[], clearAfter = false) => {
-    if (downloading || paths.length === 0) return;
-    setDownloading(true);
-    try {
-      const res = await api.downloadPathsDialog(host.id, paths);
-      if (res?.destDir) {
-        const summary =
-          res.dirCount > 0
-            ? t('hostDetail.files.downloadedWithDirs', { files: res.fileCount, dirs: res.dirCount, dest: res.destDir })
-            : t('hostDetail.files.downloaded', { files: res.fileCount, dest: res.destDir });
-        onToast(summary);
-        if (clearAfter) {
-          setSelectedPaths(new Set());
-          setLastSelectedIdx(null);
-        }
-      }
-    } catch (err: any) {
-      if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
-        onToast(t('hostDetail.files.downloadCanceled'));
-      } else {
-        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }), 'error');
-      }
-    } finally {
-      setDownloading(false);
-    }
-  };
-
-  const handleDeleteFile = (entry: FileEntry) => {
-    const winPath = entry.path.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\');
-    const cmdPreview = isWindows
-      ? entry.isDir
-        ? `Remove-Item -LiteralPath '${winPath}' -Recurse -Force`
-        : `Remove-Item -LiteralPath '${winPath}' -Force`
-      : entry.isDir
-        ? `rm -rf -- '${entry.path}'`
-        : `rm -- '${entry.path}'`;
-    onRequestConfirm({
-      title: entry.isDir ? t('hostDetail.files.deleteDirTitle', { name: entry.name }) : t('hostDetail.files.deleteFileTitle', { name: entry.name }),
-      description: entry.isDir
-        ? t('hostDetail.files.deleteDirDesc')
-        : t('hostDetail.files.deleteFileDesc'),
-      risk: 'danger',
-      hostLabel: `${host.name} (${host.host})`,
-      targetLabel: entry.path,
-      commandPreview: cmdPreview,
-      confirmLabel: entry.isDir ? t('hostDetail.files.deleteDirConfirm') : t('hostDetail.files.deleteFileConfirm'),
-      onConfirm: async () => {
-        try {
-          await api.deletePath(host.id, entry.path);
-          onToast(t('hostDetail.files.deleted', { name: entry.name }));
-          loadFiles(cwd);
-        } catch (err: any) {
-          onToast(t('hostDetail.files.deleteFailed', { err: errorText(err) }), 'error');
-        }
-      },
-    });
   };
 
   // Nginx mode switch & save (opens Diff confirmation first)
@@ -888,7 +714,6 @@ export const HostDetailView: React.FC<Props> = ({
       (!sdQuery || u.name.toLowerCase().includes(sdQuery.toLowerCase())),
   );
 
-  const crumbs = cwd === '/' ? [] : cwd.split('/').filter(Boolean);
 
   return (
     <div className="max-w-[1720px] mx-auto px-8 py-8 space-y-6 fade-in">
@@ -1264,247 +1089,21 @@ export const HostDetailView: React.FC<Props> = ({
       </nav>
 
       {/* TAB 1: SFTP FILES */}
-      {activeTab === 'files' && (
-        <div className="panel overflow-hidden grid grid-cols-1 md:grid-cols-[200px_1fr]">
-          <div className="border-b md:border-b-0 md:border-r hair p-3 bg-[var(--s1)] space-y-0.5">
-            {isWindows && drives.length > 0 && (
-              <div className="mb-3">
-                <div className="px-2 pb-1.5 text-[12px] font-medium text-[var(--mut)]">{t('hostDetail.files.drives')}</div>
-                {drives.map((d) => (
-                  <button
-                    key={d.path}
-                    onClick={() => setCwd(d.path)}
-                    className={`nav ${cwd.startsWith(d.path) || cwd === d.path.replace(/\/$/, '') ? 'on' : ''}`}
-                  >
-                    <Icon name="hardDrive" className="w-3.5 h-3.5" />
-                    <span className="mono text-[12.5px]">{d.name}</span>
-                    {d.totalGb > 0 && (
-                      <span className="ml-auto text-[11px] text-[var(--mut)] num">{d.usedPct}%</span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="px-2 pb-2 text-[12px] font-medium text-[var(--mut)]">{t('hostDetail.files.bookmarks')}</div>
-            {(host.bookmarks || [isWindows ? '/C:/' : '/']).map((b) => (
-              <button
-                key={b}
-                onClick={() => setCwd(b)}
-                className={`nav ${cwd === b ? 'on' : ''}`}
-              >
-                <Icon name={b === '/' ? 'server' : 'folder'} className="w-3.5 h-3.5" />
-                <span className="mono text-[12.5px] truncate">
-                  {b === '/' ? (isWindows ? t('hostDetail.files.thisPc') : t('hostDetail.files.root')) : b.replace(/\/$/, '').split('/').pop() || b}
-                </span>
-              </button>
-            ))}
-          </div>
-
-          <div className="min-w-0">
-            <div className="h-12 px-3 flex items-center gap-2 border-b hair">
-              <div className="flex items-center min-w-0 overflow-x-auto">
-                <button onClick={() => setCwd('/')} className="btn btn-ghost btn-sm">
-                  <Icon name="server" className="w-3.5 h-3.5" />
-                  <span>{isWindows ? t('hostDetail.files.thisPc') : t('hostDetail.files.root')}</span>
-                </button>
-                {crumbs.map((seg, i) => {
-                  const rawTarget = '/' + crumbs.slice(0, i + 1).join('/');
-                  const target = isWindows && i === 0 && /^[A-Za-z]:$/.test(seg) ? rawTarget + '/' : rawTarget;
-                  return (
-                    <React.Fragment key={target}>
-                      <Icon name="chevronRight" className="w-3.5 h-3.5 text-[var(--mut)] opacity-60" />
-                      <button
-                        onClick={() => setCwd(target)}
-                        className="btn btn-ghost btn-sm mono"
-                      >
-                        {seg}
-                      </button>
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-              <div className="ml-auto flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() => loadFiles(cwd)}
-                  className="btn btn-ghost btn-sm btn-icon"
-                  title={t('hostDetail.files.refreshDir')}
-                >
-                  <Icon name="refresh" className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => onOpenTerminal(host.id, cwd)}
-                  className="btn btn-ghost btn-sm btn-icon"
-                  title={t('hostDetail.files.openTerminalHere')}
-                >
-                  <Icon name="terminal" className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => onOpenNewFolder(cwd, () => loadFiles(cwd))}
-                  className="btn btn-ghost btn-sm"
-                >
-                  <Icon name="folderPlus" className="w-3.5 h-3.5" />
-                  <span>{t('hostDetail.files.newFolder')}</span>
-                </button>
-                <button onClick={handleUpload} className="btn btn-primary btn-sm">
-                  <Icon name="upload" className="w-3.5 h-3.5" />
-                  <span>{t('hostDetail.files.upload')}</span>
-                </button>
-              </div>
-            </div>
-
-            {selectedPaths.size > 0 && (
-              <div className="px-4 py-2 flex flex-wrap items-center gap-2 border-b hair bg-[var(--acc-s)]">
-                <span className="text-[12.5px] font-medium num">
-                  {t('hostDetail.files.selectedCount', { n: selectedPaths.size })}
-                </span>
-                <button
-                  disabled={downloading}
-                  onClick={() => handleDownloadPaths([...selectedPaths], true)}
-                  className="btn btn-primary btn-sm"
-                >
-                  <Icon name="download" className="w-3.5 h-3.5" />
-                  <span>{downloading ? t('hostDetail.files.downloading') : t('hostDetail.files.downloadToFolder')}</span>
-                </button>
-                {!allFilesSelected && (
-                  <button onClick={toggleSelectAllFiles} className="btn btn-ghost btn-sm">
-                    {t('hostDetail.files.selectAll', { n: files.length })}
-                  </button>
-                )}
-                <button
-                  onClick={() => {
-                    setSelectedPaths(new Set());
-                    setLastSelectedIdx(null);
-                  }}
-                  className="btn btn-ghost btn-sm"
-                >
-                  {t('hostDetail.files.clearSelection')}
-                </button>
-              </div>
-            )}
-
-            <div className="grid grid-cols-[36px_1fr_90px_130px_110px] px-4 h-9 items-center text-[12px] text-[var(--mut)] border-b hair">
-              <div className="flex items-center justify-center">
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={allFilesSelected ? true : someFilesSelected ? 'mixed' : false}
-                  disabled={files.length === 0}
-                  onClick={toggleSelectAllFiles}
-                  title={allFilesSelected ? t('hostDetail.files.deselectAll') : t('hostDetail.files.selectAllInDir')}
-                  className={`w-4 h-4 rounded-[5px] border grid place-items-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                    allFilesSelected || someFilesSelected
-                      ? 'bg-[var(--acc)] border-[var(--acc)] text-white'
-                      : 'border-[var(--line-2)] bg-transparent hover:border-[var(--mut)]'
-                  }`}
-                >
-                  {allFilesSelected ? (
-                    <Icon name="check" className="w-3 h-3" />
-                  ) : someFilesSelected ? (
-                    <span className="w-2 h-0.5 rounded-full bg-current" />
-                  ) : null}
-                </button>
-              </div>
-              <span>{t('common.name')}</span>
-              <span>{t('hostDetail.files.colSize')}</span>
-              <span className="hidden sm:block">{t('hostDetail.files.colModified')}</span>
-              <span />
-            </div>
-
-            <div>
-              {loadingFiles ? (
-                <div className="py-14 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.files.loading')}</div>
-              ) : files.length === 0 ? (
-                <div className="py-14 text-center text-[13px] text-[var(--mut)]">{t('hostDetail.files.emptyDir')}</div>
-              ) : (
-                files.map((f, idx) => {
-                  const isSelected = selectedPaths.has(f.path);
-                  return (
-                    <div
-                      key={f.path}
-                      className={`group row-hover grid grid-cols-[36px_1fr_90px_130px_110px] px-4 h-12 items-center ${
-                        isSelected ? 'bg-[var(--acc-s)]' : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-center">
-                        <button
-                          type="button"
-                          role="checkbox"
-                          aria-checked={isSelected}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleSelectFile(idx, f.path, e.shiftKey);
-                          }}
-                          title={t('hostDetail.files.checkTitle')}
-                          className={`w-4 h-4 rounded-[5px] border grid place-items-center transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'bg-[var(--acc)] border-[var(--acc)] text-white'
-                              : 'border-[var(--line-2)] bg-transparent opacity-60 group-hover:opacity-100 hover:border-[var(--mut)]'
-                          }`}
-                        >
-                          {isSelected && <Icon name="check" className="w-3 h-3" />}
-                        </button>
-                      </div>
-                      <button
-                        onClick={() => handleOpenFile(f)}
-                        className="flex items-center gap-3 min-w-0 text-left cursor-pointer"
-                      >
-                        <Tile
-                          icon={f.isDir ? 'folder' : 'file'}
-                          hue={f.isDir ? '#4f8bff' : fileHue(f.name)}
-                          sm
-                        />
-                        <span className={`truncate text-[13px] ${f.isDir ? 'font-medium' : ''}`}>
-                          {f.name}
-                        </span>
-                      </button>
-                      <span className="text-[12.5px] text-[var(--mut)] num">{f.sizeHuman}</span>
-                      <span className="text-[12.5px] text-[var(--mut)] hidden sm:block num">
-                        {f.modified}
-                      </span>
-                      <div className="reveal flex items-center justify-end">
-                        {!f.isDir ? (
-                          <>
-                            <button
-                              onClick={() => handleOpenFile(f)}
-                              className="btn btn-ghost btn-sm btn-icon"
-                              title={t('common.edit')}
-                            >
-                              <Icon name="edit" className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              disabled={downloading}
-                              onClick={() => handleDownload(f.path)}
-                              className="btn btn-ghost btn-sm btn-icon"
-                              title={t('hostDetail.files.saveAs')}
-                            >
-                              <Icon name="download" className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            disabled={downloading}
-                            onClick={() => handleDownloadPaths([f.path])}
-                            className="btn btn-ghost btn-sm btn-icon"
-                            title={t('hostDetail.files.downloadFolderTo')}
-                          >
-                            <Icon name="download" className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          onClick={() => handleDeleteFile(f)}
-                          className="btn btn-danger btn-sm btn-icon"
-                          title={t('common.delete')}
-                        >
-                          <Icon name="trash" className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
+      {activeTab === 'files' && !host.isLocal && (
+        <FilesTab
+          host={host}
+          isWindows={isWindows}
+          cwd={cwd}
+          setCwd={setCwd}
+          drives={drives}
+          active={activeTab === 'files'}
+          onOpenEntry={handleOpenFile}
+          onOpenTerminal={onOpenTerminal}
+          onOpenNewFolder={onOpenNewFolder}
+          onRequestConfirm={onRequestConfirm}
+          onHostUpdated={onHostUpdated}
+          onToast={onToast}
+        />
       )}
 
       {/* TAB 2: NGINX MODULAR BLOCKS */}

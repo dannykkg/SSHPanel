@@ -31,6 +31,7 @@ func init() {
 
 		// Native dialogs
 		"app.dialog.upload_files":        "选择要上传到 {dir} 的文件",
+		"app.dialog.upload_folder":       "上传文件夹到 {dir}",
 		"app.dialog.save_remote_file":    "保存远程文件到本地",
 		"app.dialog.save_items":          "选择保存 {count} 项的目标文件夹",
 		"app.dialog.save_item":           "选择保存 {name} 的目标文件夹",
@@ -104,6 +105,7 @@ func init() {
 
 		// Native dialogs
 		"app.dialog.upload_files":        "Choose files to upload to {dir}",
+		"app.dialog.upload_folder":       "Upload a folder to {dir}",
 		"app.dialog.save_remote_file":    "Save remote file",
 		"app.dialog.save_items":          "Choose a folder to save {count} {count|item|items}",
 		"app.dialog.save_item":           "Choose a folder to save {name}",

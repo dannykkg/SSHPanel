@@ -29,6 +29,8 @@ export function ChangeMasterPassword(arg1:string,arg2:string):Promise<void>;
 
 export function CheckForUpdate():Promise<main.UpdateCheckResult>;
 
+export function ChmodPath(arg1:string,arg2:string,arg3:string):Promise<void>;
+
 export function ClearDBConnPassword(arg1:string):Promise<void>;
 
 export function CloseDBConn(arg1:string):Promise<void>;
@@ -52,6 +54,10 @@ export function ControlSupervisorProc(arg1:string,arg2:string,arg3:string):Promi
 export function ControlSystemd(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function ControlWindowsService(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function CopyPath(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function CreateEmptyFile(arg1:string,arg2:string):Promise<void>;
 
 export function CreateRelayJoinBundle(arg1:string,arg2:string,arg3:number,arg4:number):Promise<client.JoinBundleResult>;
 
@@ -285,6 +291,8 @@ export function PgQueryTableRows(arg1:string,arg2:string,arg3:string,arg4:string
 
 export function PgTableSchema(arg1:string,arg2:string,arg3:string,arg4:string):Promise<dbclient.TableSchema>;
 
+export function PickUploadPaths(arg1:string,arg2:string):Promise<Array<string>>;
+
 export function PickVaultBackupFile():Promise<string>;
 
 export function PreviewConfigPatches(arg1:string,arg2:string,arg3:string,arg4:Array<services.ConfigPatch>):Promise<string>;
@@ -330,6 +338,8 @@ export function RefreshRelayNodes(arg1:string):Promise<Array<proto.NodeInfo>>;
 export function RemoveDockerImage(arg1:string,arg2:string,arg3:boolean):Promise<string>;
 
 export function RemoveWorkbenchItem(arg1:string):Promise<void>;
+
+export function RenamePath(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function ResetHostKey(arg1:string):Promise<store.HostMeta>;
 
@@ -457,7 +467,9 @@ export function UpdateHostNginxDir(arg1:string,arg2:string):Promise<store.HostMe
 
 export function UpdateLocalNodeSettings(arg1:string,arg2:number,arg3:boolean,arg4:boolean):Promise<main.LocalNodeSetupResult>;
 
-export function UploadFilesDialog(arg1:string,arg2:string):Promise<number>;
+export function UploadConflicts(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<string>>;
+
+export function UploadPaths(arg1:string,arg2:string,arg3:Array<string>,arg4:string):Promise<number>;
 
 export function ValidateCaddyfile(arg1:string,arg2:string,arg3:string):Promise<services.NginxSaveResult>;
 

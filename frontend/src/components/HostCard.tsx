@@ -22,6 +22,9 @@ export const HostCard: React.FC<{
   metrics?: HostMetrics;
   physName: string;
   onOpen: () => void;
+  /** Shortcuts shown on remote hosts: open the file manager / a terminal. */
+  onOpenFiles?: () => void;
+  onOpenTerminal?: () => void;
   /** Omitted for the built-in local host, which cannot be edited or deleted. */
   onEdit?: () => void;
   onDelete?: () => void;
@@ -29,7 +32,7 @@ export const HostCard: React.FC<{
   dragging?: boolean;
   onDragStart?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
-}> = ({ host: h, metrics: m, physName, onOpen, onEdit, onDelete, draggable, dragging, onDragStart, onDragEnd }) => {
+}> = ({ host: h, metrics: m, physName, onOpen, onOpenFiles, onOpenTerminal, onEdit, onDelete, draggable, dragging, onDragStart, onDragEnd }) => {
   const { t } = useI18n();
   const online = m?.online ?? false;
   const hasMetrics = Boolean(m);
@@ -71,8 +74,18 @@ export const HostCard: React.FC<{
           <span className={`dot ${h.isLocal ? 'dot-ok' : !hasMetrics ? 'dot-off' : online ? 'dot-ok' : 'dot-err'}`} />
           {h.isLocal ? t('components.hostCard.local') : !hasMetrics ? t('components.hostCard.pending') : online ? `${m!.latencyMs} ms` : t('common.offline')}
         </span>
-        {(onEdit || onDelete) && (
+        {(onEdit || onDelete || onOpenFiles || onOpenTerminal) && (
           <span className="flex items-center -mr-1.5 shrink-0">
+            {onOpenFiles && (
+              <button type="button" onClick={stop(onOpenFiles)} className="btn btn-ghost btn-sm btn-icon" title={t('components.hostCard.openFiles')}>
+                <Icon name="folder" className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onOpenTerminal && (
+              <button type="button" onClick={stop(onOpenTerminal)} className="btn btn-ghost btn-sm btn-icon" title={t('components.hostCard.openTerminal')}>
+                <Icon name="terminal" className="w-3.5 h-3.5" />
+              </button>
+            )}
             {onEdit && (
               <button type="button" onClick={stop(onEdit)} className="btn btn-ghost btn-sm btn-icon" title={t('components.hostCard.editHost')}>
                 <Icon name="edit" className="w-3.5 h-3.5" />

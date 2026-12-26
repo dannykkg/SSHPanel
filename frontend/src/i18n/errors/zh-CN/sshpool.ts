@@ -69,6 +69,15 @@ const sshpool: Record<string, string> = {
   'sshpool.copy_same_path': '源路径与目标路径相同: {path}',
   'sshpool.copy_into_self': '不能将目录 {path} 复制到其自身子目录中',
   'sshpool.keepalive_timeout': 'SSH 连接 {sec} 秒内无响应，已断开',
+  'sshpool.path_exists': '{path} 已存在',
+  'sshpool.invalid_name': '文件名无效: {name}',
+  'sshpool.rename_root_forbidden': '不能重命名根目录或盘符根目录',
+  'sshpool.rename_failed': '重命名 {path} 失败',
+  'sshpool.invalid_mode': '权限值无效: {mode}',
+  'sshpool.chmod_windows': 'Windows 主机不支持 chmod',
+  'sshpool.chmod_failed': '修改 {path} 的权限失败',
+  'sshpool.copy_failed': '复制 {path} 失败',
+  'sshpool.mkdir_failed': '创建目录 {path} 失败',
 };
 
 export default sshpool;

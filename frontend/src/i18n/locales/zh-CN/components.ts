@@ -90,6 +90,8 @@ const components = {
   'components.lock.resetDone': 'Vault 已重置，原文件保留在 {kept}。请设置新的主密码。',
   'components.lock.restoreTitle': '从备份恢复',
   'components.lock.restoreDesc': '选择之前导出的 Vault 备份，输入导出时使用的主密码。恢复后直接进入工作台。',
+  'components.hostCard.openFiles': '文件管理',
+  'components.hostCard.openTerminal': '打开终端',
 } satisfies Record<string, string>;
 
 export default components;

@@ -39,7 +39,10 @@ func main() {
 			setDockIcon(appIcon)
 			app.startup(ctx)
 		},
-		Menu:          appMenu(app),
+		Menu: appMenu(app),
+		// Files dropped on the file manager upload to the current folder; drops
+		// elsewhere are ignored instead of navigating the webview.
+		DragAndDrop:   &options.DragAndDrop{EnableFileDrop: true, DisableWebViewDrop: true},
 		OnDomReady:    app.fitWindowToScreen,
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,

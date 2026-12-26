@@ -14,6 +14,7 @@ import logs from './logs';
 import views from './views';
 import components from './components';
 import settings from './settings';
+import files from './files';
 
 const dict = {
   ...common,
@@ -31,6 +32,7 @@ const dict = {
   ...views,
   ...components,
   ...settings,
+  ...files,
 };
 
 export default dict;

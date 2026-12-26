@@ -194,7 +194,14 @@ export const api = {
   writeTextFile: (hostId: string, path: string, content: string) => appMethod<void>('WriteTextFile', hostId, path, content),
   mkdir: (hostId: string, path: string) => appMethod<void>('Mkdir', hostId, path),
   deletePath: (hostId: string, path: string) => appMethod<void>('DeletePath', hostId, path),
-  uploadFilesDialog: (hostId: string, dir: string) => appMethod<number>('UploadFilesDialog', hostId, dir),
+  renamePath: (hostId: string, oldPath: string, newPath: string) => appMethod<void>('RenamePath', hostId, oldPath, newPath),
+  copyPath: (hostId: string, src: string, dst: string) => appMethod<void>('CopyPath', hostId, src, dst),
+  createEmptyFile: (hostId: string, path: string) => appMethod<void>('CreateEmptyFile', hostId, path),
+  chmodPath: (hostId: string, path: string, octal: string) => appMethod<void>('ChmodPath', hostId, path, octal),
+  pickUploadPaths: (mode: 'files' | 'folder', dir: string) => appMethod<string[]>('PickUploadPaths', mode, dir),
+  uploadConflicts: (hostId: string, dir: string, paths: string[]) => appMethod<string[]>('UploadConflicts', hostId, dir, paths),
+  uploadPaths: (hostId: string, dir: string, paths: string[], conflict: 'overwrite' | 'skip' | 'rename') =>
+    appMethod<number>('UploadPaths', hostId, dir, paths, conflict),
   downloadFileDialog: (hostId: string, remotePath: string) => appMethod<string>('DownloadFileDialog', hostId, remotePath),
   downloadPathsDialog: (hostId: string, remotePaths: string[]) =>
     appMethod<DownloadBatchResult>('DownloadPathsDialog', hostId, remotePaths),

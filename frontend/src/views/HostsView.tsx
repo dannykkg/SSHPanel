@@ -53,7 +53,8 @@ export const HostsView: React.FC<{
   netStatus: LocalNetStatus | null;
   filter: HostFilter;
   onFilterChange: (f: HostFilter) => void;
-  onSelectHost: (hostId: string) => void;
+  onSelectHost: (hostId: string, tab?: 'files') => void;
+  onOpenTerminal?: (hostId: string) => void;
   onAddHost: () => void;
   onNewGroup: () => void;
   onRenameGroup: (g: HostGroup) => void;
@@ -69,6 +70,7 @@ export const HostsView: React.FC<{
   filter,
   onFilterChange,
   onSelectHost,
+  onOpenTerminal,
   onAddHost,
   onNewGroup,
   onRenameGroup,
@@ -164,6 +166,8 @@ export const HostsView: React.FC<{
       metrics={metricsMap[h.id]}
       physName={physName}
       onOpen={() => onSelectHost(h.id)}
+      onOpenFiles={h.isLocal ? undefined : () => onSelectHost(h.id, 'files')}
+      onOpenTerminal={onOpenTerminal ? () => onOpenTerminal(h.id) : undefined}
       onEdit={h.isLocal ? undefined : () => onEditHost(h)}
       onDelete={h.isLocal ? undefined : () => onDeleteHost(h)}
       draggable={canDrag && !h.isLocal}

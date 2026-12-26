@@ -34,6 +34,10 @@ export function CheckForUpdate() {
   return window['go']['main']['App']['CheckForUpdate']();
 }
 
+export function ChmodPath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ChmodPath'](arg1, arg2, arg3);
+}
+
 export function ClearDBConnPassword(arg1) {
   return window['go']['main']['App']['ClearDBConnPassword'](arg1);
 }
@@ -80,6 +84,14 @@ export function ControlSystemd(arg1, arg2, arg3) {
 
 export function ControlWindowsService(arg1, arg2, arg3) {
   return window['go']['main']['App']['ControlWindowsService'](arg1, arg2, arg3);
+}
+
+export function CopyPath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['CopyPath'](arg1, arg2, arg3);
+}
+
+export function CreateEmptyFile(arg1, arg2) {
+  return window['go']['main']['App']['CreateEmptyFile'](arg1, arg2);
 }
 
 export function CreateRelayJoinBundle(arg1, arg2, arg3, arg4) {
@@ -546,6 +558,10 @@ export function PgTableSchema(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['PgTableSchema'](arg1, arg2, arg3, arg4);
 }
 
+export function PickUploadPaths(arg1, arg2) {
+  return window['go']['main']['App']['PickUploadPaths'](arg1, arg2);
+}
+
 export function PickVaultBackupFile() {
   return window['go']['main']['App']['PickVaultBackupFile']();
 }
@@ -636,6 +652,10 @@ export function RemoveDockerImage(arg1, arg2, arg3) {
 
 export function RemoveWorkbenchItem(arg1) {
   return window['go']['main']['App']['RemoveWorkbenchItem'](arg1);
+}
+
+export function RenamePath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RenamePath'](arg1, arg2, arg3);
 }
 
 export function ResetHostKey(arg1) {
@@ -890,8 +910,12 @@ export function UpdateLocalNodeSettings(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['UpdateLocalNodeSettings'](arg1, arg2, arg3, arg4);
 }
 
-export function UploadFilesDialog(arg1, arg2) {
-  return window['go']['main']['App']['UploadFilesDialog'](arg1, arg2);
+export function UploadConflicts(arg1, arg2, arg3) {
+  return window['go']['main']['App']['UploadConflicts'](arg1, arg2, arg3);
+}
+
+export function UploadPaths(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['UploadPaths'](arg1, arg2, arg3, arg4);
 }
 
 export function ValidateCaddyfile(arg1, arg2, arg3) {

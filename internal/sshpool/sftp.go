@@ -611,49 +611,27 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 	}
 
 	res := DownloadBatchResult{DestDir: localDir}
-	var lastFilename string
-	if len(cleaned) == 1 {
-		lastFilename = path.Base(strings.TrimSuffix(strings.ReplaceAll(cleaned[0], `\`, "/"), "/"))
-	} else {
-		lastFilename = i18n.T("sshpool.download_items", "count", len(cleaned))
-	}
-	fileProgress := func(tp TransferProgress) {
-		if tp.Filename != "" {
-			lastFilename = tp.Filename
-		}
-		if onProgress == nil {
-			return
-		}
-		// Keep batch task active across individual files; final completion is emitted once below.
-		tp.Done = false
-		tp.Err = ""
-		tp.ErrInfo = nil
-		tp.Canceled = false
-		tp.FileIndex = res.FileCount + 1
-		onProgress(tp)
-	}
-	emitBatchFinal := func(runErr error) {
-		if onProgress == nil {
-			return
-		}
-		tp := TransferProgress{
-			TaskID:    taskID,
-			Filename:  lastFilename,
-			Direction: "download",
-			FileIndex: res.FileCount,
-			FileTotal: res.FileCount,
-			Done:      true,
-		}
-		if runErr != nil {
-			if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
-				tp.Canceled = true
-			} else {
-				tp.Err, tp.ErrInfo = runErr.Error(), apperr.ToPayload(runErr)
-			}
+	var agg *batchProgress
+	// Pre-scan sizes so the bar shows bytes across the whole batch instead of
+	// restarting at 0% for every file.
+	prepare := func(total int64, files int) {
+		agg = newBatchProgress(taskID, "download", files, total, onProgress)
+		if len(cleaned) == 1 {
+			agg.lastName = path.Base(strings.TrimSuffix(strings.ReplaceAll(cleaned[0], `\`, "/"), "/"))
 		} else {
-			tp.Pct = 100
+			agg.lastName = i18n.T("sshpool.download_items", "count", len(cleaned))
 		}
-		onProgress(tp)
+	}
+	fileProgress := func(tp TransferProgress) { agg.autoCB(tp) }
+	emitBatchFinal := func(runErr error) {
+		if agg == nil {
+			prepare(0, 0)
+		}
+		if runErr != nil && errors.Is(ctx.Err(), context.Canceled) {
+			runErr = context.Canceled
+		}
+		agg.files = res.FileCount
+		agg.finish(runErr)
 	}
 
 	if p.IsLocalHost(hostID) {
@@ -661,6 +639,8 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 			emitBatchFinal(err)
 			return DownloadBatchResult{}, err
 		}
+		total, files, _ := scanLocalSize(cleaned, 50000)
+		prepare(total, files)
 		for _, srcPath := range cleaned {
 			if err := ctx.Err(); err != nil {
 				emitBatchFinal(err)
@@ -687,6 +667,12 @@ func (p *Pool) DownloadPaths(ctx context.Context, hostID, taskID string, remoteP
 		return DownloadBatchResult{}, err
 	}
 	osFamily := p.HostOSFamily(hostID)
+	normalized := make([]string, 0, len(cleaned))
+	for _, rp := range cleaned {
+		normalized = append(normalized, NormalizeSFTPPath(osFamily, rp))
+	}
+	total, files, _ := scanRemoteSize(sc, normalized, 50000)
+	prepare(total, files)
 	for _, rp := range cleaned {
 		if err := ctx.Err(); err != nil {
 			emitBatchFinal(err)

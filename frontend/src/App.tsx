@@ -1216,7 +1216,8 @@ export const App: React.FC = () => {
               netStatus={netStatus}
               filter={hostFilter}
               onFilterChange={setHostFilter}
-              onSelectHost={(hid) => selectHost(hid)}
+              onSelectHost={(hid, tab) => selectHost(hid, tab)}
+              onOpenTerminal={(hid) => openContextualTerminal(hid)}
               onAddHost={() => setModal({ type: 'host', host: null })}
               onNewGroup={() => setModal({ type: 'host_group', group: null })}
               onRenameGroup={(g) => setModal({ type: 'host_group', group: g })}

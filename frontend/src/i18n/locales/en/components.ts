@@ -91,6 +91,8 @@ const components: Record<keyof typeof zh, string> = {
   'components.lock.resetDone': 'The Vault was reset; the old file is kept at {kept}. Set a new master password.',
   'components.lock.restoreTitle': 'Restore from a backup',
   'components.lock.restoreDesc': 'Choose a Vault backup you exported earlier and enter the master password it was exported with. You go straight to the workspace afterwards.',
+  'components.hostCard.openFiles': 'Files',
+  'components.hostCard.openTerminal': 'Open terminal',
 };
 
 export default components;

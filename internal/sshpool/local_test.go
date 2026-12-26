@@ -88,7 +88,13 @@ func TestLocalExecAndDialAndFSAndMetrics(t *testing.T) {
 		t.Fatalf("Exec got (%q, %v)", out, err)
 	}
 
-	out, err = p.ExecWithStdin(ctx, store.LocalHostID, "", "cat", []byte("stdin-data-123"))
+	// The local node runs PowerShell on Windows and sh elsewhere.
+	catCmd, upperCmd := "cat", "tr a-z A-Z"
+	if runtime.GOOS == "windows" {
+		catCmd = "[Console]::Out.Write([Console]::In.ReadToEnd())"
+		upperCmd = "[Console]::Out.Write([Console]::In.ReadToEnd().ToUpper())"
+	}
+	out, err = p.ExecWithStdin(ctx, store.LocalHostID, "", catCmd, []byte("stdin-data-123"))
 	if err != nil || out != "stdin-data-123" {
 		t.Fatalf("ExecWithStdin got (%q, %v)", out, err)
 	}
@@ -138,7 +144,7 @@ func TestLocalExecAndDialAndFSAndMetrics(t *testing.T) {
 	}
 
 	// 4. StartPipeCommand
-	pcmd, err := p.StartPipeCommand(ctx, store.LocalHostID, "tr a-z A-Z")
+	pcmd, err := p.StartPipeCommand(ctx, store.LocalHostID, upperCmd)
 	if err != nil {
 		t.Fatalf("StartPipeCommand: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -53,7 +54,8 @@ func TestRemoteFileOps(t *testing.T) {
 	if err := p.ChmodPath(ctx, hid, newFile, "640"); err != nil {
 		t.Fatal(err)
 	}
-	if fi, _ := os.Stat(newFile); fi.Mode().Perm() != 0o640 {
+	// The mock SFTP server writes to the local disk; NTFS has no Unix modes.
+	if fi, _ := os.Stat(newFile); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o640 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 	if err := p.ChmodPath(ctx, hid, newFile, "99"); err == nil {
@@ -146,7 +148,9 @@ func TestDownloadPathsProgressIsMonotonic(t *testing.T) {
 	}
 	var pcts []int
 	var final TransferProgress
-	res, err := p.DownloadPaths(ctx, hid, "d1", []string{src}, dst, func(tp TransferProgress) {
+	// The mock host is a Linux host whose files live on this machine's disk;
+	// give it a forward-slash path on Windows.
+	res, err := p.DownloadPaths(ctx, hid, "d1", []string{filepath.ToSlash(src)}, dst, func(tp TransferProgress) {
 		if tp.Done {
 			final = tp
 		} else {

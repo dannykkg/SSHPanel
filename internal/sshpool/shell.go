@@ -26,7 +26,10 @@ func CmdQuote(s string) string {
 }
 
 func encodePowerShellBase64(script string) string {
-	prelude := "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n"
+	// $ProgressPreference: without it, the first use of a module writes progress
+	// records that a redirected powershell.exe serializes as "#< CLIXML" noise
+	// into the captured output.
+	prelude := "$ProgressPreference = 'SilentlyContinue'; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8;\n"
 	full := prelude + script
 	u16 := utf16.Encode([]rune(full))
 	raw := make([]byte, len(u16)*2)

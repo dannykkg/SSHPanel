@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"image/png"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,9 @@ import (
 )
 
 func TestTerminalAndStreamAttachContinuesEmittingLiveOutput(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the local terminal is implemented on macOS only")
+	}
 	dir := t.TempDir()
 	st, err := store.NewStore(dir)
 	if err != nil {

@@ -386,6 +386,12 @@ textarea.code { width: 100%; padding: 12px 14px; outline: none; resize: vertical
   box-shadow: 0 12px 30px -8px rgba(0, 0, 0, .45);
   display: flex; align-items: center; gap: 8px; max-width: 90vw;
 }
+.toast .btn { color: inherit; opacity: .7; padding: 2px 4px; min-height: 0; height: auto; }
+.toast .btn:hover { opacity: 1; background: color-mix(in srgb, var(--background) 14%, transparent); }
+.toast-error, .toast-warn { border-radius: 14px; align-items: flex-start; max-width: min(640px, 90vw); }
+.toast-error { box-shadow: 0 0 0 1.5px var(--error), 0 12px 30px -8px rgba(0, 0, 0, .45); }
+.toast-warn { box-shadow: 0 0 0 1.5px var(--warning), 0 12px 30px -8px rgba(0, 0, 0, .45); }
+.toast-msg { white-space: pre-wrap; word-break: break-word; max-height: 40vh; overflow: auto; line-height: 1.45; padding-top: 1px; }
 
 .fade-in { animation: fadeIn .18s ease; }
 .pop-in { animation: popIn .2s cubic-bezier(.2, .9, .3, 1.15); }

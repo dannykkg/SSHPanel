@@ -749,6 +749,55 @@ func (a *App) RefreshAllStatus() {
 	}()
 }
 
+// TailWorkbenchLog returns the latest log lines of a workspace service card. Each
+// kind reads its own source; kinds without logs return an error instead of "".
+func (a *App) TailWorkbenchLog(itemID string, lines int) (string, error) {
+	if err := a.vault.RequireUnlocked(); err != nil {
+		return "", err
+	}
+	var item *store.WorkbenchItem
+	for _, w := range a.store.ListWorkbench() {
+		if w.ID == itemID {
+			cp := w
+			item = &cp
+			break
+		}
+	}
+	if item == nil {
+		return "", apperr.New("app.workbench_item_not_found", "workspace item not found")
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+	switch item.Kind {
+	case "systemd":
+		return services.TailSystemdLog(ctx, a.pool, item.HostID, item.Target, lines)
+	case "pm2":
+		return services.TailPm2Log(ctx, a.pool, item.HostID, item.Target, lines)
+	case "docker":
+		return services.TailDockerLogs(ctx, a.pool, item.HostID, item.Target, sshpool.ClampLogLines(lines))
+	case "compose":
+		cfg, projName := "", ""
+		if strings.HasSuffix(item.Target, ".yml") || strings.HasSuffix(item.Target, ".yaml") {
+			cfg = item.Target
+		} else {
+			projName = item.Target
+		}
+		return services.TailComposeLogs(ctx, a.pool, item.HostID, item.Workdir, cfg, projName, lines)
+	case "supervisor":
+		return services.TailSupervisorLog(ctx, a.pool, item.HostID, item.Target, false)
+	case "nginx":
+		return services.TailNginxLog(ctx, a.pool, item.HostID, lines)
+	case "caddy":
+		return services.TailCaddyLog(ctx, a.pool, item.HostID, lines)
+	case "custom":
+		if item.CustomCmds == nil || item.CustomCmds.LogPath == "" {
+			return "", apperr.New("app.log_path_missing", "no log file path configured")
+		}
+		return a.pool.TailFile(ctx, item.HostID, item.CustomCmds.LogPath, sshpool.ClampLogLines(lines))
+	}
+	return "", apperr.New("app.action_unsupported", "unsupported action: {action}", "action", "log")
+}
+
 func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 	if err := a.vault.RequireUnlocked(); err != nil {
 		return "", err
@@ -789,6 +838,9 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 			}
 			return services.ReloadNginx(ctx, a.pool, item.HostID)
 		}
+		if action == "log" {
+			return services.TailNginxLog(ctx, a.pool, item.HostID, sshpool.DefaultLogFetchLines)
+		}
 		return "", nil
 	case "docker":
 		if action == "log" {
@@ -800,6 +852,9 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 		}
 		return out, err
 	case "compose":
+		if action == "log" {
+			return a.TailWorkbenchLog(itemID, sshpool.DefaultLogFetchLines)
+		}
 		mapped := action
 		if action == "start" {
 			mapped = "up"
@@ -830,6 +885,9 @@ func (a *App) RunWorkbenchAction(itemID, action string) (string, error) {
 	case "caddy":
 		if action == "reload" {
 			return services.ReloadCaddy(ctx, a.pool, item.HostID, item.Target)
+		}
+		if action == "log" {
+			return services.TailCaddyLog(ctx, a.pool, item.HostID, sshpool.DefaultLogFetchLines)
 		}
 		return "", nil
 	case "custom":

@@ -406,6 +406,8 @@ export function TailSupervisorLog(arg1:string,arg2:string,arg3:boolean):Promise<
 
 export function TailSystemdLog(arg1:string,arg2:string,arg3:number):Promise<string>;
 
+export function TailWorkbenchLog(arg1:string,arg2:number):Promise<string>;
+
 export function TestAndFetchHostKey(arg1:store.HostMeta,arg2:main.HostSecretInput):Promise<sshpool.TestConnectResult>;
 
 export function TestDBConn(arg1:store.DBConnMeta,arg2:string):Promise<string>;

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api/backend';
-import type { DBConnMeta, RedisKeyMeta, RedisKeyValue, RedisOverview } from '../../types';
+import type { DBConnMeta, RedisKeyMeta, RedisKeyValue, RedisOverview, ToastLevel } from '../../types';
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
 import { Icon } from '../Icons';
 import { JsonTreeView } from '../JsonTreeView';
@@ -10,7 +10,7 @@ import { errorText } from '../../i18n/errors';
 interface Props {
   conn: DBConnMeta;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 const TYPE_COLOR: Record<string, string> = {
@@ -81,7 +81,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setCursor(scan.cursor);
       setScanDone(scan.done);
     } catch (e: any) {
-      if (connEpochRef.current === epoch) onToast(t('db.redis.connectFailed', { err: errorText(e) }));
+      if (connEpochRef.current === epoch) onToast(t('db.redis.connectFailed', { err: errorText(e) }), 'error');
     } finally {
       if (connEpochRef.current === epoch) setScanning(false);
     }
@@ -111,7 +111,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setCursor(res.cursor);
       setScanDone(res.done);
     } catch (e: any) {
-      onToast(t('db.redis.loadFailed', { err: errorText(e) }));
+      onToast(t('db.redis.loadFailed', { err: errorText(e) }), 'error');
     } finally {
       setScanning(false);
     }
@@ -139,7 +139,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         }
       }
     } catch (e: any) {
-      onToast(t('db.redis.readKeyFailed', { err: errorText(e) }));
+      onToast(t('db.redis.readKeyFailed', { err: errorText(e) }), 'error');
     } finally {
       setLoadingVal(false);
     }
@@ -161,7 +161,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       onToast(t('db.redis.stringSaved'));
       inspectKey(keyVal.key);
     } catch (e: any) {
-      onToast(t('db.redis.saveFailed', { err: errorText(e) }));
+      onToast(t('db.redis.saveFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -174,7 +174,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       onToast(n < 0 ? t('db.redis.ttlPersisted') : t('db.redis.ttlSet', { n }));
       inspectKey(keyVal.key);
     } catch (e: any) {
-      onToast(t('db.redis.ttlFailed', { err: errorText(e) }));
+      onToast(t('db.redis.ttlFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -243,7 +243,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       loadOverviewAndScan(dbIndex, pattern);
       inspectKey(k);
     } catch (e: any) {
-      onToast(t('db.redis.createFailed', { err: errorText(e) }));
+      onToast(t('db.redis.createFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -539,7 +539,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               setAddVal('');
                               inspectKey(keyVal.key);
                             } catch (e: any) {
-                              onToast(t('db.redis.writeFailed', { err: errorText(e) }));
+                              onToast(t('db.redis.writeFailed', { err: errorText(e) }), 'error');
                             }
                           }}
                         >
@@ -566,7 +566,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   });
                                   inspectKey(keyVal.key);
                                 } catch (e: any) {
-                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }));
+                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }), 'error');
                                 }
                               }}
                             >
@@ -604,7 +604,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               setAddVal('');
                               inspectKey(keyVal.key);
                             } catch (e: any) {
-                              onToast(t('db.redis.appendFailed', { err: errorText(e) }));
+                              onToast(t('db.redis.appendFailed', { err: errorText(e) }), 'error');
                             }
                           }}
                         >
@@ -630,7 +630,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   });
                                   inspectKey(keyVal.key);
                                 } catch (e: any) {
-                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }));
+                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }), 'error');
                                 }
                               }}
                             >
@@ -676,7 +676,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                               setAddVal('');
                               inspectKey(keyVal.key);
                             } catch (e: any) {
-                              onToast(t('db.redis.writeFailed', { err: errorText(e) }));
+                              onToast(t('db.redis.writeFailed', { err: errorText(e) }), 'error');
                             }
                           }}
                         >
@@ -701,7 +701,7 @@ export const RedisWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
                                   });
                                   inspectKey(keyVal.key);
                                 } catch (e: any) {
-                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }));
+                                  onToast(t('db.redis.deleteFailed', { err: errorText(e) }), 'error');
                                 }
                               }}
                             >

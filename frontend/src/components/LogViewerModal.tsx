@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { api, onEvent } from '../api/backend';
-import type { FileLogChunk } from '../types';
+import type { FileLogChunk, ToastLevel } from '../types';
 import { parseLogContent, type LogLevel, type ParsedLogEntry } from '../utils/logParser';
 import { Icon } from './Icons';
 import { JsonTreeView } from './JsonTreeView';
@@ -19,7 +19,7 @@ interface Props {
   onClose: () => void;
   onRefresh?: (lines: number) => Promise<string>;
   onFetchRange?: (startLine: number, endLine: number) => Promise<FileLogChunk>;
-  onToast?: (msg: string) => void;
+  onToast?: (msg: string, level?: ToastLevel) => void;
 }
 
 const LEVEL_PILL: Record<LogLevel, string> = {
@@ -173,7 +173,7 @@ export const LogViewerModal: React.FC<Props> = ({
         setViewMode('structured');
       }
     } catch (err: any) {
-      onToast?.(t('logs.toast.loadFailed', { err: errorText(err) }));
+      onToast?.(t('logs.toast.loadFailed', { err: errorText(err) }), 'error');
     } finally {
       setLoading(false);
     }
@@ -184,7 +184,7 @@ export const LogViewerModal: React.FC<Props> = ({
     const s = Math.max(1, rawStart !== undefined ? rawStart : Number.parseInt(startInput, 10) || 1);
     let e = rawEnd !== undefined ? rawEnd : Number.parseInt(endInput, 10) || s + DEFAULT_LOG_LINES - 1;
     if (e < s) {
-      onToast?.(t('logs.toast.endBeforeStart'));
+      onToast?.(t('logs.toast.endBeforeStart'), 'warn');
       return;
     }
     if (e - s + 1 > MAX_LOG_LINES) {
@@ -209,7 +209,7 @@ export const LogViewerModal: React.FC<Props> = ({
         setViewMode('structured');
       }
     } catch (err: any) {
-      onToast?.(t('logs.toast.rangeFailed', { err: errorText(err) }));
+      onToast?.(t('logs.toast.rangeFailed', { err: errorText(err) }), 'error');
     } finally {
       setLoading(false);
     }

@@ -15,6 +15,7 @@ import type {
   Settings,
   SystemdUnitBlock,
   WorkbenchItem,
+  ToastLevel,
 } from '../types';
 import { HOST_HUES, Icon, KIND_META, Tile } from './Icons';
 import { RemoteFilePickerModal } from './RemoteFilePickerModal';
@@ -85,7 +86,7 @@ export const HostModal: React.FC<{
   onSaved: (h: HostMeta) => void;
   onDelete?: (id: string) => void;
   onHostKeyReset?: (h: HostMeta) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }> = ({ editHost, prefill, allHosts = [], hostGroups = [], relays = [], relayStates = {}, onClose, onSaved, onDelete, onHostKeyReset, onToast }) => {
   const { t } = useI18n();
   const initConnMode: 'direct' | 'relay' | 'jump' =
@@ -802,7 +803,7 @@ export const SmartServiceWizardModal: React.FC<{
   initialGroupId?: string;
   onClose: () => void;
   onAdded: (item: WorkbenchItem) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }> = ({ hosts, groups, initialHostId, initialGroupId, onClose, onAdded, onToast }) => {
   const { t } = useI18n();
   const [hostId, setHostId] = useState(initialHostId || hosts[0]?.id || '');
@@ -931,7 +932,7 @@ export const SmartServiceWizardModal: React.FC<{
       onToast(t('modals.wizard.added', { title: saved.title }));
       onAdded(saved);
     } catch (err: any) {
-      onToast(t('modals.wizard.addFailed', { err: errorText(err) }));
+      onToast(t('modals.wizard.addFailed', { err: errorText(err) }), 'error');
     } finally {
       setSaving(false);
     }
@@ -983,7 +984,7 @@ export const SmartServiceWizardModal: React.FC<{
       );
       onAdded(saved);
     } catch (err: any) {
-      onToast(t('modals.wizard.addFailed', { err: errorText(err) }));
+      onToast(t('modals.wizard.addFailed', { err: errorText(err) }), 'error');
     }
   };
 
@@ -1380,7 +1381,7 @@ export const GitCredModal: React.FC<{
   onClose: () => void;
   onChanged: () => void;
   onRequestDelete?: (cred: GitCredMeta, doDelete: () => Promise<void>) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }> = ({ creds, onClose, onChanged, onRequestDelete, onToast }) => {
   const { t } = useI18n();
   const [label, setLabel] = useState('');
@@ -1407,7 +1408,7 @@ export const GitCredModal: React.FC<{
       onChanged();
       onToast(t('modals.gitCred.saved'));
     } catch (err: any) {
-      onToast(errorText(err));
+      onToast(errorText(err), 'error');
     } finally {
       setSaving(false);
     }
@@ -1795,7 +1796,7 @@ export const WorkbenchEditModal: React.FC<{
   groups: ServiceGroup[];
   onClose: () => void;
   onSaved: (updated: WorkbenchItem) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }> = ({ item, groups, onClose, onSaved, onToast }) => {
   const { t } = useI18n();
   const [title, setTitle] = useState(item.title);
@@ -1865,7 +1866,7 @@ export const WorkbenchEditModal: React.FC<{
       onToast(t('modals.workbench.updated', { title: updated.title }));
       onSaved(updated);
     } catch (err: any) {
-      onToast(t('modals.workbench.saveFailed', { err: errorText(err) }));
+      onToast(t('modals.workbench.saveFailed', { err: errorText(err) }), 'error');
     } finally {
       setSaving(false);
     }

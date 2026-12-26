@@ -1,5 +1,6 @@
 import type { ErrorPayload } from './i18n/errors';
 
+export type ToastLevel = 'success' | 'warn' | 'error';
 export type VaultState = 'uninitialized' | 'locked' | 'unlocked';
 
 export interface LocalNetStatus {

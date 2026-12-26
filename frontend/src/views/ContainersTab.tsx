@@ -10,6 +10,7 @@ import type {
   HostMeta,
   ServiceKind,
   TunnelInfo,
+  ToastLevel,
 } from '../types';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { isSudoRequiredError } from '../components/SudoPasswordModal';
@@ -24,7 +25,7 @@ interface Props {
   onOpenExecTerminal: (hostId: string, cwd: string, initCmd: string, badge: string) => void;
   onNeedSudo: (actionDesc: string, retry: () => void | Promise<void>) => void;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 export const ContainersTab: React.FC<Props> = ({
@@ -124,7 +125,7 @@ export const ContainersTab: React.FC<Props> = ({
       setProjects(list);
     } catch (e: any) {
       if (!handleErr(e, t('containers.sudo.listCompose'), loadCompose)) {
-        onToast(t('containers.toast.loadComposeFailed', { err: errorText(e) }));
+        onToast(t('containers.toast.loadComposeFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       setLoading(false);
@@ -139,7 +140,7 @@ export const ContainersTab: React.FC<Props> = ({
       setDf(usage);
     } catch (e: any) {
       if (!handleErr(e, t('containers.sudo.listImages'), loadImages)) {
-        onToast(t('containers.toast.loadImagesFailed', { err: errorText(e) }));
+        onToast(t('containers.toast.loadImagesFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       setLoading(false);
@@ -162,7 +163,7 @@ export const ContainersTab: React.FC<Props> = ({
         loadContainers();
       } catch (e: any) {
         if (!handleErr(e, t('containers.sudo.control', { action }), exec)) {
-          onToast(t('containers.toast.opFailed', { err: errorText(e) }));
+          onToast(t('containers.toast.opFailed', { err: errorText(e) }), 'error');
         }
       }
     };
@@ -186,7 +187,7 @@ export const ContainersTab: React.FC<Props> = ({
         onOpenStreamLog(t('containers.logs.dockerTitle', { name: c.name }), sid);
       } catch (e: any) {
         if (!handleErr(e, t('containers.sudo.logs'), exec)) {
-          onToast(t('containers.toast.openLogStreamFailed', { err: errorText(e) }));
+          onToast(t('containers.toast.openLogStreamFailed', { err: errorText(e) }), 'error');
         }
       }
     };
@@ -200,7 +201,7 @@ export const ContainersTab: React.FC<Props> = ({
         onOpenExecTerminal(host.id, '', cmd, `docker exec · ${c.name}`);
       } catch (e: any) {
         if (!handleErr(e, t('containers.sudo.shell'), exec)) {
-          onToast(t('containers.toast.shellFailed', { err: errorText(e) }));
+          onToast(t('containers.toast.shellFailed', { err: errorText(e) }), 'error');
         }
       }
     };
@@ -214,7 +215,7 @@ export const ContainersTab: React.FC<Props> = ({
       setInspectInfo(info);
     } catch (e: any) {
       if (!handleErr(e, t('containers.sudo.inspect'), () => openInspect(c))) {
-        onToast(t('containers.toast.inspectFailed', { err: errorText(e) }));
+        onToast(t('containers.toast.inspectFailed', { err: errorText(e) }), 'error');
       }
     }
   };
@@ -225,7 +226,7 @@ export const ContainersTab: React.FC<Props> = ({
     const existing = forwards.find((f) => f.remoteAddr === remoteAddr);
     if (existing) {
       navigator.clipboard?.writeText(existing.localAddr).catch(() => {});
-      onToast(t('containers.toast.forwardExists', { addr: existing.localAddr }));
+      onToast(t('containers.toast.forwardExists', { addr: existing.localAddr }), 'warn');
       return;
     }
     try {
@@ -234,7 +235,7 @@ export const ContainersTab: React.FC<Props> = ({
       onToast(t('containers.toast.forwardDone', { target: `${c.name}:${remotePort}`, addr: info.localAddr }));
       loadForwards();
     } catch (e: any) {
-      onToast(t('containers.toast.forwardFailed', { err: errorText(e) }));
+      onToast(t('containers.toast.forwardFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -244,7 +245,7 @@ export const ContainersTab: React.FC<Props> = ({
       onToast(t('containers.toast.forwardStopped', { addr: fwd.localAddr }));
       loadForwards();
     } catch (e: any) {
-      onToast(t('containers.toast.stopForwardFailed', { err: errorText(e) }));
+      onToast(t('containers.toast.stopForwardFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -259,7 +260,7 @@ export const ContainersTab: React.FC<Props> = ({
         setComposeEditor({ proj, isEnv, filePath, content });
       } catch (e: any) {
         if (!handleErr(e, t('containers.sudo.readFile', { path: filePath }), exec)) {
-          onToast(t('containers.toast.readFileFailed', { err: errorText(e) }));
+          onToast(t('containers.toast.readFileFailed', { err: errorText(e) }), 'error');
         }
       }
     };
@@ -275,7 +276,7 @@ export const ContainersTab: React.FC<Props> = ({
         loadCompose();
       } catch (e: any) {
         if (!handleErr(e, `Compose ${action}`, exec)) {
-          onToast(t('containers.toast.runFailed', { err: errorText(e) }));
+          onToast(t('containers.toast.runFailed', { err: errorText(e) }), 'error');
         }
       }
     };
@@ -556,7 +557,7 @@ export const ContainersTab: React.FC<Props> = ({
                           onOpenStreamLog(t('containers.logs.composeTitle', { name: p.name }), sid);
                         } catch (e: any) {
                           if (!handleErr(e, t('containers.sudo.composeLogs', { name: p.name }), exec)) {
-                            onToast(t('containers.toast.openLogsFailed', { err: errorText(e) }));
+                            onToast(t('containers.toast.openLogsFailed', { err: errorText(e) }), 'error');
                           }
                         }
                       };
@@ -627,7 +628,7 @@ export const ContainersTab: React.FC<Props> = ({
                     setPullRef('');
                   } catch (err: any) {
                     if (!handleErr(err, t('containers.sudo.pull'), exec)) {
-                      onToast(t('containers.toast.pullFailed', { err: errorText(err) }));
+                      onToast(t('containers.toast.pullFailed', { err: errorText(err) }), 'error');
                     }
                   }
                 };
@@ -913,7 +914,7 @@ export const ContainersTab: React.FC<Props> = ({
                         setComposeEditor((cur) => (cur ? { ...cur, validMsg: res.ok ? '✓ ' + res.output : '✗ ' + res.output } : cur));
                       } catch (e: any) {
                         if (!handleErr(e, t('containers.sudo.validate'), exec)) {
-                          onToast(t('containers.toast.validateFailed', { err: errorText(e) }));
+                          onToast(t('containers.toast.validateFailed', { err: errorText(e) }), 'error');
                         }
                       }
                     };

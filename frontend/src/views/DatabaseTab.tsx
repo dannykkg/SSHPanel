@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/backend';
-import type { DBConnMeta, DBEngine, DiscoveredDB, HostMeta, TunnelInfo } from '../types';
+import type { DBConnMeta, DBEngine, DiscoveredDB, HostMeta, TunnelInfo, ToastLevel } from '../types';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { Icon, Tile } from '../components/Icons';
 import { SQLWorkbench } from '../components/db/SQLWorkbench';
@@ -12,7 +12,7 @@ import { errorText } from '../i18n/errors';
 interface Props {
   host: HostMeta;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 const ENGINE_META: Record<DBEngine, { label: string; hue: string; defaultPort: number; defaultUser: string }> = {
@@ -82,7 +82,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       setDiscovered(found);
       if (found.length === 0) onToast(t('db.tab.noneDetected'));
     } catch (e: any) {
-      onToast(t('db.tab.discoverFailed', { err: errorText(e) }));
+      onToast(t('db.tab.discoverFailed', { err: errorText(e) }), 'error');
     } finally {
       setDiscovering(false);
     }
@@ -128,7 +128,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       await loadConns();
       setActiveId(saved.id);
     } catch (e: any) {
-      onToast(t('db.tab.saveFailed', { err: errorText(e) }));
+      onToast(t('db.tab.saveFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -167,7 +167,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       navigator.clipboard?.writeText(info.localAddr).catch(() => {});
       onToast(t('db.tab.forwardStarted', { addr: info.localAddr }));
     } catch (e: any) {
-      onToast(t('db.tab.forwardFailed', { err: errorText(e) }));
+      onToast(t('db.tab.forwardFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -178,7 +178,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
       setActiveConnIds((p) => p.filter((id) => id !== c.id));
       onToast(t('db.tab.disconnected', { name: c.name }));
     } catch (e: any) {
-      onToast(t('db.tab.disconnectFailed', { err: errorText(e) }));
+      onToast(t('db.tab.disconnectFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -512,7 +512,7 @@ export const DatabaseTab: React.FC<Props> = ({ host, onRequestConfirm, onToast }
                             setDraftPwd('');
                             onToast(t('db.tab.pwdCleared'));
                           } catch (e: any) {
-                            onToast(t('db.tab.pwdClearFailed', { err: errorText(e) }));
+                            onToast(t('db.tab.pwdClearFailed', { err: errorText(e) }), 'error');
                           }
                         }}
                       >

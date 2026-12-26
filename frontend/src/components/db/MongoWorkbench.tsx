@@ -6,6 +6,7 @@ import type {
   MongoIndexInfo,
   MongoOverview,
   MongoQueryResult,
+  ToastLevel,
 } from '../../types';
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
 import { Icon } from '../Icons';
@@ -16,7 +17,7 @@ import { errorText } from '../../i18n/errors';
 interface Props {
   conn: DBConnMeta;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast }) => {
@@ -52,7 +53,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         setSelectedDB(pref.name);
       }
     } catch (e: any) {
-      if (connEpochRef.current === epoch) onToast(t('db.mongo.connectFailed', { err: errorText(e) }));
+      if (connEpochRef.current === epoch) onToast(t('db.mongo.connectFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -86,7 +87,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         }
       })
       .catch((e: any) => {
-        if (active) onToast(t('db.mongo.loadCollsFailed', { err: errorText(e) }));
+        if (active) onToast(t('db.mongo.loadCollsFailed', { err: errorText(e) }), 'error');
       });
     return () => {
       active = false;
@@ -108,7 +109,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setIndexes(ix);
     } catch (e: any) {
       if (connEpochRef.current === epoch && queryReqRef.current === reqId) {
-        onToast(t('db.mongo.queryFailed', { err: errorText(e) }));
+        onToast(t('db.mongo.queryFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       if (connEpochRef.current === epoch && queryReqRef.current === reqId) {
@@ -131,7 +132,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       setEditorModal(null);
       queryDocs();
     } catch (e: any) {
-      onToast(t('db.mongo.saveFailed', { err: errorText(e) }));
+      onToast(t('db.mongo.saveFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -139,7 +140,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
     try {
       const parsed = JSON.parse(rawDoc);
       if (parsed._id === undefined) {
-        onToast(t('db.mongo.noId'));
+        onToast(t('db.mongo.noId'), 'warn');
         return;
       }
       const idFilter = JSON.stringify({ _id: parsed._id });
@@ -155,7 +156,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
         },
       });
     } catch {
-      onToast(t('db.mongo.badId'));
+      onToast(t('db.mongo.badId'), 'warn');
     }
   };
 
@@ -165,7 +166,7 @@ export const MongoWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToas
       const saved = await api.mongoBackupDialog(conn.id, selectedDB);
       if (saved) onToast(t('db.mongo.backupSaved', { path: saved }));
     } catch (e: any) {
-      onToast(t('db.mongo.backupFailed', { err: errorText(e) }));
+      onToast(t('db.mongo.backupFailed', { err: errorText(e) }), 'error');
     } finally {
       setBackingUp(false);
     }

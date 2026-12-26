@@ -8,6 +8,7 @@ import type {
   RelayNodeInfo,
   RelayProfile,
   RelayRuntimeState,
+  ToastLevel,
 } from '../types';
 import { Icon, Tile } from '../components/Icons';
 import { ModalShell } from '../components/Modals';
@@ -27,7 +28,7 @@ interface Props {
   onOpenLogs: (title: string, content: string) => void;
   onNeedSudo: (host: HostMeta, actionDesc: string, retry: () => void) => void;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 interface UnifiedRelayCard {
@@ -274,7 +275,7 @@ export const RelayView: React.FC<Props> = ({
       const res = await api.createRelayJoinBundle(rp.id, '', 30, 1);
       setJoinResult(res);
     } catch (err: any) {
-      onToast(t('relay.pair.genFailed', { err: errorText(err) }));
+      onToast(t('relay.pair.genFailed', { err: errorText(err) }), 'error');
     } finally {
       setJoinBusy(false);
     }
@@ -283,7 +284,7 @@ export const RelayView: React.FC<Props> = ({
   const runDeploy = async () => {
     const target = deployableHosts.find((h) => h.id === depHostId);
     if (!target) {
-      onToast(t('relay.deploy.selectHost'));
+      onToast(t('relay.deploy.selectHost'), 'warn');
       return;
     }
     setDeploying(true);
@@ -308,7 +309,7 @@ export const RelayView: React.FC<Props> = ({
           void runDeploy();
         });
       } else {
-        onToast(t('relay.deploy.failed', { err: errorText(err) }));
+        onToast(t('relay.deploy.failed', { err: errorText(err) }), 'error');
       }
     } finally {
       setDeploying(false);
@@ -393,7 +394,7 @@ export const RelayView: React.FC<Props> = ({
             void run();
           });
         } else {
-          onToast(t('relay.opFailed', { err: errorText(err) }));
+          onToast(t('relay.opFailed', { err: errorText(err) }), 'error');
         }
       } finally {
         setRemoteBusyId('');
@@ -420,7 +421,7 @@ export const RelayView: React.FC<Props> = ({
       onLocalNodeChanged(res);
       onToast(next ? t('relay.local.enabledToast') : t('relay.local.disabledToast'));
     } catch (err: any) {
-      onToast(errorText(err));
+      onToast(errorText(err), 'error');
     } finally {
       setNodeBusy(false);
     }
@@ -435,7 +436,7 @@ export const RelayView: React.FC<Props> = ({
       onToast(t('relay.local.joinedExisting', { name: rp.name }));
       await onRelaysChanged();
     } catch (err: any) {
-      onToast(t('relay.local.joinFailed', { err: errorText(err) }));
+      onToast(t('relay.local.joinFailed', { err: errorText(err) }), 'error');
     } finally {
       setNodeBusy(false);
     }
@@ -444,7 +445,7 @@ export const RelayView: React.FC<Props> = ({
   const handlePairWithBundleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pairBundle.trim()) {
-      onToast(t('relay.local.pasteBundle'));
+      onToast(t('relay.local.pasteBundle'), 'warn');
       return;
     }
     setNodeBusy(true);
@@ -457,7 +458,7 @@ export const RelayView: React.FC<Props> = ({
       onToast(t('relay.local.paired', { name: res.config.nodeName }));
       await onRelaysChanged();
     } catch (err: any) {
-      onToast(t('relay.local.pairFailed', { err: errorText(err) }));
+      onToast(t('relay.local.pairFailed', { err: errorText(err) }), 'error');
     } finally {
       setNodeBusy(false);
     }
@@ -473,7 +474,7 @@ export const RelayView: React.FC<Props> = ({
       setSshGuide(guide);
       onToast(t('relay.local.settingsSaved'));
     } catch (err: any) {
-      onToast(t('relay.saveFailed', { err: errorText(err) }));
+      onToast(t('relay.saveFailed', { err: errorText(err) }), 'error');
     } finally {
       setNodeBusy(false);
     }
@@ -677,7 +678,7 @@ export const RelayView: React.FC<Props> = ({
                               const bundle = await api.exportRelayMasterBundle(rp.id);
                               copyText(bundle, t('relay.card.masterBundleCopied'));
                             } catch (err: any) {
-                              onToast(t('relay.card.exportFailed', { err: errorText(err) }));
+                              onToast(t('relay.card.exportFailed', { err: errorText(err) }), 'error');
                             }
                           }}
                           className="btn btn-secondary btn-sm"
@@ -693,7 +694,7 @@ export const RelayView: React.FC<Props> = ({
                               await api.refreshRelayNodes(rp.id);
                               onToast(t('relay.card.refreshed', { name: rp.name }));
                             } catch (err: any) {
-                              onToast(t('relay.card.refreshFailed', { err: errorText(err) }));
+                              onToast(t('relay.card.refreshFailed', { err: errorText(err) }), 'error');
                             }
                           }}
                           className="btn btn-secondary btn-sm btn-icon"
@@ -958,7 +959,7 @@ export const RelayView: React.FC<Props> = ({
                             onClick={async () => {
                               const g = await api.getLocalSSHGuide(Number(localPort) || 22);
                               setSshGuide(g);
-                              onToast(g.ready ? t('relay.local.sshCheckOk') : t('relay.local.sshCheckFail'));
+                              onToast(g.ready ? t('relay.local.sshCheckOk') : t('relay.local.sshCheckFail'), g.ready ? 'success' : 'error');
                             }}
                             className="btn btn-ghost btn-sm"
                           >
@@ -1593,7 +1594,7 @@ export const RelayView: React.FC<Props> = ({
                     );
                     setJoinResult(res);
                   } catch (err: any) {
-                    onToast(t('relay.pair.regenFailed', { err: errorText(err) }));
+                    onToast(t('relay.pair.regenFailed', { err: errorText(err) }), 'error');
                   } finally {
                     setJoinBusy(false);
                   }

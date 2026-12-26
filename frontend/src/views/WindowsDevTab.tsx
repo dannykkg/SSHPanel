@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { api } from '../api/backend';
-import type { HostMeta, TmuxSession, WindowsService, WSLDistro } from '../types';
+import type { HostMeta, TmuxSession, WindowsService, WSLDistro, ToastLevel } from '../types';
 import { Icon } from '../components/Icons';
 import { useI18n } from '../i18n';
 import { errorText } from '../i18n/errors';
@@ -8,7 +8,7 @@ import { errorText } from '../i18n/errors';
 interface Props {
   host: HostMeta;
   onOpenExecTerminal: (hostId: string, cwd: string, initCmd: string, badge: string) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToast }) => {
@@ -44,7 +44,7 @@ export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToa
         setTmuxSessions([]);
       }
     } catch (err: any) {
-      onToast(t('sysTools.win.loadWslFailed', { err: errorText(err) }));
+      onToast(t('sysTools.win.loadWslFailed', { err: errorText(err) }), 'error');
     } finally {
       setLoadingWsl(false);
     }
@@ -69,7 +69,7 @@ export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToa
       const list = (await api.listWindowsServices(host.id)) || [];
       setServices(list);
     } catch (err: any) {
-      onToast(t('sysTools.win.loadSvcFailed', { err: errorText(err) }));
+      onToast(t('sysTools.win.loadSvcFailed', { err: errorText(err) }), 'error');
     } finally {
       setLoadingSvcs(false);
     }
@@ -87,7 +87,7 @@ export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToa
       onToast(t('sysTools.win.svcActionDone', { name, action }));
       await loadServices();
     } catch (err: any) {
-      onToast(t('sysTools.opFailed', { err: errorText(err) }));
+      onToast(t('sysTools.opFailed', { err: errorText(err) }), 'error');
     } finally {
       setBusySvc('');
     }
@@ -110,7 +110,7 @@ export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToa
       await api.openExternalRDP(host.id);
       onToast(t('sysTools.win.rdpLaunched'));
     } catch (err: any) {
-      onToast(errorText(err));
+      onToast(errorText(err), 'error');
     }
   };
 

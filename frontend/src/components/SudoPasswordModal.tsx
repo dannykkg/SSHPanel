@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/backend';
-import type { HostMeta } from '../types';
+import type { HostMeta, ToastLevel } from '../types';
 import { Icon, Tile } from './Icons';
 import { useI18n } from '../i18n';
 import { errorText, hasErrorMarker } from '../i18n/errors';
@@ -18,7 +18,7 @@ export interface SudoPromptState {
 interface Props {
   prompt: SudoPromptState | null;
   onClose: () => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast }) => {

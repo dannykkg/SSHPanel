@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../../api/backend';
-import type { DDLColumnSpec, DDLIndexSpec, DDLTableSpec, TableSchema } from '../../types';
+import type { DDLColumnSpec, DDLIndexSpec, DDLTableSpec, TableSchema, ToastLevel } from '../../types';
 import { Icon } from '../Icons';
 import { useI18n } from '../../i18n';
 import { errorText } from '../../i18n/errors';
@@ -48,7 +48,7 @@ interface Props {
   existing?: TableSchema | null;
   onClose: () => void;
   onExecuted: (tableName: string) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 export const TableSchemaDesigner: React.FC<Props> = ({
@@ -237,7 +237,7 @@ export const TableSchemaDesigner: React.FC<Props> = ({
       onToast(isAlter ? t('db.schema.altered', { table: tableName }) : t('db.schema.created', { table: tableName }));
       onExecuted(tableName.trim());
     } catch (e: any) {
-      onToast(t('db.schema.execFailed', { err: errorText(e) }));
+      onToast(t('db.schema.execFailed', { err: errorText(e) }), 'error');
     } finally {
       setRunning(false);
     }

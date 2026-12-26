@@ -166,6 +166,7 @@ export const api = {
   removeWorkbenchItem: (id: string) => appMethod<void>('RemoveWorkbenchItem', id),
   refreshAllStatus: () => appMethod<void>('RefreshAllStatus'),
   runWorkbenchAction: (itemId: string, action: string) => appMethod<string>('RunWorkbenchAction', itemId, action),
+  tailWorkbenchLog: (itemId: string, lines: number) => appMethod<string>('TailWorkbenchLog', itemId, lines),
   runWorkbenchQuickAction: (itemId: string, actionId: string) => appMethod<string>('RunWorkbenchQuickAction', itemId, actionId),
 
   // SFTP

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api/backend';
-import type { LocalMonitorSnapshot, LocalProcessInfo } from '../types';
+import type { LocalMonitorSnapshot, LocalProcessInfo, ToastLevel } from '../types';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { Icon } from '../components/Icons';
 import { t, useI18n, type TKey } from '../i18n';
@@ -9,7 +9,7 @@ import { errorText } from '../i18n/errors';
 interface Props {
   onLiveSnapshot?: (snap: LocalMonitorSnapshot) => void;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 interface HistoryPoint {
@@ -290,7 +290,7 @@ export const LocalMonitorTab: React.FC<Props> = ({
           onToast(t('localMon.kill.sent', { name: proc.name, pid: proc.pid, signal: force ? 'SIGKILL' : 'SIGTERM' }));
           window.setTimeout(() => fetchSample(false), 350);
         } catch (err: any) {
-          onToast(t('localMon.kill.failed', { err: errorText(err) }));
+          onToast(t('localMon.kill.failed', { err: errorText(err) }), 'error');
         } finally {
           setKillingPid(0);
         }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { api } from '../api/backend';
-import type { AgentLog, HostMeta } from '../types';
+import type { AgentLog, HostMeta, ToastLevel } from '../types';
 import { Icon, Tile } from '../components/Icons';
 import { useI18n } from '../i18n';
 import { errorText } from '../i18n/errors';
@@ -14,7 +14,7 @@ interface Props {
   onToggleHost: (hostId: string, v: boolean) => void;
   onRevokeApproval: (hostId: string) => void;
   onSimulate: (alias: string) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 export const AgentVaultView: React.FC<Props> = ({
@@ -66,7 +66,7 @@ export const AgentVaultView: React.FC<Props> = ({
       const dst = await api.installSpCliSymlink();
       onToast(t('agent.quick.installed', { dst }));
     } catch (err: any) {
-      onToast(t('agent.quick.installFailed', { err: errorText(err) }));
+      onToast(t('agent.quick.installFailed', { err: errorText(err) }), 'error');
     } finally {
       setInstalling(false);
     }

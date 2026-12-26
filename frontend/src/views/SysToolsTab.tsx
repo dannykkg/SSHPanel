@@ -11,6 +11,7 @@ import type {
   ServiceKind,
   SupervisorConfFile,
   SupervisorProc,
+  ToastLevel,
 } from '../types';
 import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 import { isSudoRequiredError } from '../components/SudoPasswordModal';
@@ -26,7 +27,7 @@ interface Props {
   onOpenFileEditor: (hostId: string, path: string, content: string) => void;
   onNeedSudo: (actionDesc: string, retry: () => void | Promise<void>) => void;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 const CRON_PRESETS: { labelKey: TKey; expr: string }[] = [
@@ -102,7 +103,7 @@ export const SysToolsTab: React.FC<Props> = ({
       setCronRawEdit(doc.raw);
     } catch (e: any) {
       if (!handleErr(e, t('sysTools.cron.sudo.read', { scope }), () => loadCrontab(scope))) {
-        onToast(t('sysTools.cron.loadFailed', { err: errorText(e) }));
+        onToast(t('sysTools.cron.loadFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       setLoading(false);
@@ -117,7 +118,7 @@ export const SysToolsTab: React.FC<Props> = ({
       setFwDraft((d) => ({ ...d, backend: st.backend }));
     } catch (e: any) {
       if (!handleErr(e, t('sysTools.fw.sudo.read'), loadFirewall)) {
-        onToast(t('sysTools.fw.loadFailed', { err: errorText(e) }));
+        onToast(t('sysTools.fw.loadFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       setLoading(false);
@@ -155,7 +156,7 @@ export const SysToolsTab: React.FC<Props> = ({
       setCaddyMode(doc.canStruct && doc.blocks.length > 0 ? 'blocks' : 'raw');
     } catch (e: any) {
       if (!handleErr(e, t('sysTools.caddy.sudo.read'), loadCaddy)) {
-        onToast(t('sysTools.caddy.detectFailed', { err: errorText(e) }));
+        onToast(t('sysTools.caddy.detectFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       setLoading(false);
@@ -183,7 +184,7 @@ export const SysToolsTab: React.FC<Props> = ({
         loadCrontab(cronScope);
       } catch (e: any) {
         if (!handleErr(e, t('sysTools.cron.save'), exec)) {
-          onToast(t('sysTools.saveFailed', { err: errorText(e) }));
+          onToast(t('sysTools.saveFailed', { err: errorText(e) }), 'error');
         }
       }
     };
@@ -343,7 +344,7 @@ export const SysToolsTab: React.FC<Props> = ({
                               onOpenLogText(t('sysTools.cron.outputTitle', { name: job.comment || job.schedule }), out || t('sysTools.cron.noOutput'));
                             } catch (e: any) {
                               if (!handleErr(e, t('sysTools.cron.sudo.run'), exec)) {
-                                onToast(t('sysTools.cron.runFailed', { err: errorText(e) }));
+                                onToast(t('sysTools.cron.runFailed', { err: errorText(e) }), 'error');
                               }
                             }
                           };
@@ -398,7 +399,7 @@ export const SysToolsTab: React.FC<Props> = ({
                         loadCrontab(cronScope);
                       } catch (e: any) {
                         if (!handleErr(e, t('sysTools.cron.save'), exec)) {
-                          onToast(t('sysTools.saveFailed', { err: errorText(e) }));
+                          onToast(t('sysTools.saveFailed', { err: errorText(e) }), 'error');
                         }
                       }
                     };
@@ -577,7 +578,7 @@ export const SysToolsTab: React.FC<Props> = ({
                             loadFirewall();
                           } catch (e: any) {
                             if (!handleErr(e, t('sysTools.fw.sudo.allowPort', { port: lp.port }), exec)) {
-                              onToast(t('sysTools.fw.allowFailed', { err: errorText(e) }));
+                              onToast(t('sysTools.fw.allowFailed', { err: errorText(e) }), 'error');
                             }
                           }
                         };
@@ -614,7 +615,7 @@ export const SysToolsTab: React.FC<Props> = ({
                         loadSupervisor();
                       } catch (e: any) {
                         if (!handleErr(e, t('sysTools.sup.sudo.reload'), exec)) {
-                          onToast(t('sysTools.sup.reloadFailed', { err: errorText(e) }));
+                          onToast(t('sysTools.sup.reloadFailed', { err: errorText(e) }), 'error');
                         }
                       }
                     };
@@ -664,7 +665,7 @@ export const SysToolsTab: React.FC<Props> = ({
                                     loadSupervisor();
                                   } catch (e: any) {
                                     if (!handleErr(e, t('sysTools.sup.sudo.restart', { name: p.name }), exec)) {
-                                      onToast(t('sysTools.sup.restartFailed', { err: errorText(e) }));
+                                      onToast(t('sysTools.sup.restartFailed', { err: errorText(e) }), 'error');
                                     }
                                   }
                                 };
@@ -684,7 +685,7 @@ export const SysToolsTab: React.FC<Props> = ({
                                     loadSupervisor();
                                   } catch (e: any) {
                                     if (!handleErr(e, t('sysTools.sup.sudo.stop', { name: p.name }), exec)) {
-                                      onToast(t('sysTools.sup.stopFailed', { err: errorText(e) }));
+                                      onToast(t('sysTools.sup.stopFailed', { err: errorText(e) }), 'error');
                                     }
                                   }
                                 };
@@ -706,7 +707,7 @@ export const SysToolsTab: React.FC<Props> = ({
                                   loadSupervisor();
                                 } catch (e: any) {
                                   if (!handleErr(e, t('sysTools.sup.sudo.start', { name: p.name }), exec)) {
-                                    onToast(t('sysTools.sup.startFailed', { err: errorText(e) }));
+                                    onToast(t('sysTools.sup.startFailed', { err: errorText(e) }), 'error');
                                   }
                                 }
                               };
@@ -726,7 +727,7 @@ export const SysToolsTab: React.FC<Props> = ({
                                 onOpenStreamLog(t('sysTools.sup.logTitle', { name: p.name }), sid);
                               } catch (e: any) {
                                 if (!handleErr(e, t('sysTools.sup.sudo.log', { name: p.name }), exec)) {
-                                  onToast(t('sysTools.sup.logFailed', { err: errorText(e) }));
+                                  onToast(t('sysTools.sup.logFailed', { err: errorText(e) }), 'error');
                                 }
                               }
                             };
@@ -764,7 +765,7 @@ export const SysToolsTab: React.FC<Props> = ({
                               const raw = await api.readTextFile(host.id, c.path);
                               onOpenFileEditor(host.id, c.path, raw);
                             } catch (e: any) {
-                              onToast(t('sysTools.readFailed', { err: errorText(e) }));
+                              onToast(t('sysTools.readFailed', { err: errorText(e) }), 'error');
                             }
                           }}
                         >
@@ -814,7 +815,7 @@ export const SysToolsTab: React.FC<Props> = ({
                           if (!parsed.canStruct) {
                             onToast(
                               parsed.reason ||
-                                t('sysTools.caddy.cannotStruct'),
+                                t('sysTools.caddy.cannotStruct'), 'warn'
                             );
                             return;
                           }
@@ -825,7 +826,7 @@ export const SysToolsTab: React.FC<Props> = ({
                           setCaddyTextDrafts({});
                           setCaddyMode('blocks');
                         } catch (e: any) {
-                          onToast(t('sysTools.caddy.parseFailed', { err: errorText(e) }));
+                          onToast(t('sysTools.caddy.parseFailed', { err: errorText(e) }), 'error');
                         }
                       }}
                     >
@@ -1229,7 +1230,7 @@ export const SysToolsTab: React.FC<Props> = ({
                       loadFirewall();
                     } catch (e: any) {
                       if (!handleErr(e, t('sysTools.fw.sudo.add'), exec)) {
-                        onToast(t('sysTools.fw.addFailed', { err: errorText(e) }));
+                        onToast(t('sysTools.fw.addFailed', { err: errorText(e) }), 'error');
                       }
                     }
                   };

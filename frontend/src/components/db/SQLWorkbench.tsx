@@ -7,6 +7,7 @@ import type {
   SQLOverview,
   TableSchema,
   TableSummary,
+  ToastLevel,
 } from '../../types';
 import type { ConfirmActionSpec } from '../ConfirmActionModal';
 import { Icon } from '../Icons';
@@ -17,7 +18,7 @@ import { errorText } from '../../i18n/errors';
 interface Props {
   conn: DBConnMeta;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
 }
 
 type SubTab = 'data' | 'console' | 'overview';
@@ -89,7 +90,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         setSelectedDB(preferred.name);
       }
     } catch (e: any) {
-      if (connEpochRef.current === epoch) onToast(t('db.sql.connectFailed', { err: errorText(e) }));
+      if (connEpochRef.current === epoch) onToast(t('db.sql.connectFailed', { err: errorText(e) }), 'error');
     } finally {
       if (connEpochRef.current === epoch) setLoadingOv(false);
     }
@@ -144,7 +145,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
           setRowsRes(null);
         }
       } catch (e: any) {
-        if (active) onToast(t('db.sql.loadTablesFailed', { err: errorText(e) }));
+        if (active) onToast(t('db.sql.loadTablesFailed', { err: errorText(e) }), 'error');
       }
     })();
     return () => {
@@ -179,7 +180,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       setRowsRes(qr);
     } catch (e: any) {
       if (connEpochRef.current === epoch && tableReqRef.current === reqId) {
-        onToast(t('db.sql.queryTableFailed', { err: errorText(e) }));
+        onToast(t('db.sql.queryTableFailed', { err: errorText(e) }), 'error');
       }
     } finally {
       if (connEpochRef.current === epoch && tableReqRef.current === reqId) {
@@ -212,7 +213,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     const col = rowsRes.columns[editingCell.colIdx];
     const keys = buildPKKeys(row);
     if (!keys) {
-      onToast(t('db.sql.noPKEdit'));
+      onToast(t('db.sql.noPKEdit'), 'warn');
       setEditingCell(null);
       return;
     }
@@ -231,7 +232,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       setEditingCell(null);
       loadTableData();
     } catch (e: any) {
-      onToast(t('db.sql.updateFailed', { err: errorText(e) }));
+      onToast(t('db.sql.updateFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -239,7 +240,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
     if (!rowsRes) return;
     const keys = buildPKKeys(rowsRes.rows[rowIdx]);
     if (!keys) {
-      onToast(t('db.sql.noPKDelete'));
+      onToast(t('db.sql.noPKDelete'), 'warn');
       return;
     }
     onRequestConfirm({
@@ -282,7 +283,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       setInsertIncluded({});
       loadTableData();
     } catch (e: any) {
-      onToast(t('db.sql.insertFailed', { err: errorText(e) }));
+      onToast(t('db.sql.insertFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -326,7 +327,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         : await api.mysqlExecSQL(conn.id, selectedDB, sqlText, 500);
       setConsoleRes(res);
     } catch (e: any) {
-      onToast(t('db.sql.execFailed', { err: errorText(e) }));
+      onToast(t('db.sql.execFailed', { err: errorText(e) }), 'error');
     } finally {
       setRunningSQL(false);
     }
@@ -338,7 +339,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
       const saved = await api.exportQueryResultDialog(res, fmt, base);
       if (saved) onToast(t('db.sql.exported', { path: saved }));
     } catch (e: any) {
-      onToast(t('db.sql.exportFailed', { err: errorText(e) }));
+      onToast(t('db.sql.exportFailed', { err: errorText(e) }), 'error');
     }
   };
 
@@ -350,7 +351,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
         : await api.mysqlBackupDialog(conn.id, targetDB);
       if (saved) onToast(t('db.sql.backupSaved', { path: saved }));
     } catch (e: any) {
-      onToast(t('db.sql.backupFailed', { err: errorText(e) }));
+      onToast(t('db.sql.backupFailed', { err: errorText(e) }), 'error');
     } finally {
       setBackingUp(false);
     }
@@ -988,7 +989,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                               onToast(t('db.sql.killed', { id: p.id }));
                               loadOverview();
                             } catch (e: any) {
-                              onToast(t('db.sql.killFailed', { err: errorText(e) }));
+                              onToast(t('db.sql.killFailed', { err: errorText(e) }), 'error');
                             }
                           }}
                         >

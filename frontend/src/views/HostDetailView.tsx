@@ -22,6 +22,7 @@ import type {
   SystemdUnitBlock,
   WorkbenchItem,
   WorkbenchLiveStatus,
+  ToastLevel,
 } from '../types';
 import { Icon, Tile } from '../components/Icons';
 import { NginxEditorPanel } from '../components/NginxEditorPanel';
@@ -80,7 +81,7 @@ interface Props {
   onOpenBindGit: () => void;
   onOpenNewFolder: (cwd: string, onDone: () => void) => void;
   onRequestConfirm: (spec: ConfirmActionSpec) => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
   /** Workbench services on this host, for the 服务 tab. */
   services: WorkbenchItem[];
   wbStatusMap: Record<string, WorkbenchLiveStatus>;
@@ -323,7 +324,7 @@ export const HostDetailView: React.FC<Props> = ({
       });
     } catch (err: any) {
       if (hostEpochRef.current !== epoch || filesReqRef.current !== reqId) return;
-      onToast(t('hostDetail.files.listFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.files.listFailed', { err: errorText(err) }), 'error');
     } finally {
       if (hostEpochRef.current === epoch && filesReqRef.current === reqId) {
         setLoadingFiles(false);
@@ -353,7 +354,7 @@ export const HostDetailView: React.FC<Props> = ({
       if (hostEpochRef.current !== epoch) return;
       setNginxList([]);
       setNginxDoc(null);
-      onToast(t('hostDetail.nginx.listFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.nginx.listFailed', { err: errorText(err) }), 'error');
     } finally {
       if (hostEpochRef.current === epoch) setLoadingNginx(false);
     }
@@ -369,7 +370,7 @@ export const HostDetailView: React.FC<Props> = ({
       onToast(t('hostDetail.nginx.dirSet', { dir: updated.nginxDir }));
       await loadNginxList(updated.nginxDir);
     } catch (err: any) {
-      onToast(t('hostDetail.nginx.saveDirFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.nginx.saveDirFailed', { err: errorText(err) }), 'error');
     }
   };
 
@@ -379,12 +380,12 @@ export const HostDetailView: React.FC<Props> = ({
       const dirs = await api.detectNginxDirs(host.id);
       setDetectedNginxDirs(dirs || []);
       if (!dirs || dirs.length === 0) {
-        onToast(t('hostDetail.nginx.detectNone'));
+        onToast(t('hostDetail.nginx.detectNone'), 'warn');
       } else {
         onToast(t('hostDetail.nginx.detectFound', { n: dirs.length }));
       }
     } catch (err: any) {
-      onToast(t('hostDetail.nginx.detectFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.nginx.detectFailed', { err: errorText(err) }), 'error');
     } finally {
       setDetectingNginx(false);
     }
@@ -405,7 +406,7 @@ export const HostDetailView: React.FC<Props> = ({
         onNeedSudo(t('hostDetail.nginx.sudoRead'), () => loadNginxDoc(filePath));
         return;
       }
-      onToast(t('hostDetail.nginx.parseFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.nginx.parseFailed', { err: errorText(err) }), 'error');
     }
   };
 
@@ -418,7 +419,7 @@ export const HostDetailView: React.FC<Props> = ({
       setUnits(list || []);
     } catch (err: any) {
       if (hostEpochRef.current !== epoch) return;
-      onToast(t('hostDetail.systemd.loadFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.systemd.loadFailed', { err: errorText(err) }), 'error');
     } finally {
       if (hostEpochRef.current === epoch) setLoadingSystemd(false);
     }
@@ -433,7 +434,7 @@ export const HostDetailView: React.FC<Props> = ({
       setPm2List(list || []);
     } catch (err: any) {
       if (hostEpochRef.current !== epoch) return;
-      onToast(t('hostDetail.pm2.loadFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.pm2.loadFailed', { err: errorText(err) }), 'error');
     } finally {
       if (hostEpochRef.current === epoch) setLoadingPm2(false);
     }
@@ -503,17 +504,17 @@ export const HostDetailView: React.FC<Props> = ({
         const tail = await fetchTail(120);
         onOpenLogModal(t('hostDetail.logTitle', { name: entry.name }), tail, fetchTail, fetchRange);
       } catch (err: any) {
-        onToast(errorText(err));
+        onToast(errorText(err), 'error');
       }
       return;
     }
     if (entry.size > 2 * 1024 * 1024) {
-      onToast(t('hostDetail.files.largeFileTail'));
+      onToast(t('hostDetail.files.largeFileTail'), 'warn');
       try {
         const tail = await api.tailFile(host.id, entry.path, 500);
         onOpenFileEditor(host.id, entry.path, tail, true);
       } catch (terr: any) {
-        onToast(errorText(terr));
+        onToast(errorText(terr), 'error');
       }
       return;
     }
@@ -533,7 +534,7 @@ export const HostDetailView: React.FC<Props> = ({
         onToast(t('hostDetail.files.uploadCanceled'));
         loadFiles(cwd);
       } else {
-        onToast(t('hostDetail.files.uploadFailed', { err: errorText(err) }));
+        onToast(t('hostDetail.files.uploadFailed', { err: errorText(err) }), 'error');
       }
     }
   };
@@ -580,7 +581,7 @@ export const HostDetailView: React.FC<Props> = ({
       if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
         onToast(t('hostDetail.files.downloadCanceled'));
       } else {
-        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }));
+        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }), 'error');
       }
     } finally {
       setDownloading(false);
@@ -607,7 +608,7 @@ export const HostDetailView: React.FC<Props> = ({
       if (hasErrorMarker(err, 'TRANSFER_CANCELED')) {
         onToast(t('hostDetail.files.downloadCanceled'));
       } else {
-        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }));
+        onToast(t('hostDetail.files.downloadFailed', { err: errorText(err) }), 'error');
       }
     } finally {
       setDownloading(false);
@@ -639,7 +640,7 @@ export const HostDetailView: React.FC<Props> = ({
           onToast(t('hostDetail.files.deleted', { name: entry.name }));
           loadFiles(cwd);
         } catch (err: any) {
-          onToast(t('hostDetail.files.deleteFailed', { err: errorText(err) }));
+          onToast(t('hostDetail.files.deleteFailed', { err: errorText(err) }), 'error');
         }
       },
     });
@@ -653,7 +654,7 @@ export const HostDetailView: React.FC<Props> = ({
         const preview = await api.compileNginxPreview(nginxDoc);
         setNginxRawPreview(preview);
       } catch (err: any) {
-        onToast(t('hostDetail.nginx.previewSourceFailed', { err: errorText(err) }));
+        onToast(t('hostDetail.nginx.previewSourceFailed', { err: errorText(err) }), 'error');
         return;
       }
       setNginxMode('raw');
@@ -665,14 +666,14 @@ export const HostDetailView: React.FC<Props> = ({
         if (parsed.fallbackRaw) {
           onToast(
             payloadText(parsed.fallbackReasonInfo, parsed.fallbackReason) ||
-              t('hostDetail.nginx.cannotSwitchToBlocks'),
+              t('hostDetail.nginx.cannotSwitchToBlocks'), 'warn'
           );
           return;
         }
         setNginxDoc({ ...parsed, raw: nginxDoc.raw });
         setNginxMode('blocks');
       } catch (err: any) {
-        onToast(t('hostDetail.nginx.parseSourceFailed', { err: errorText(err) }));
+        onToast(t('hostDetail.nginx.parseSourceFailed', { err: errorText(err) }), 'error');
       }
       return;
     }
@@ -686,12 +687,12 @@ export const HostDetailView: React.FC<Props> = ({
       try {
         nextText = await api.compileNginxPreview(nginxDoc);
       } catch (err: any) {
-        onToast(t('hostDetail.nginx.previewFailed', { err: errorText(err) }));
+        onToast(t('hostDetail.nginx.previewFailed', { err: errorText(err) }), 'error');
         return;
       }
     }
     if (nextText === nginxDoc.raw) {
-      onToast(t('hostDetail.nginx.noChanges'));
+      onToast(t('hostDetail.nginx.noChanges'), 'warn');
       return;
     }
     setNginxDiff({ oldText: nginxDoc.raw, newText: nextText });
@@ -731,7 +732,7 @@ export const HostDetailView: React.FC<Props> = ({
         onNeedSudo(t('hostDetail.nginx.sudoSave'), () => executeSaveNginx(doReload));
         return;
       }
-      onToast(t('hostDetail.nginx.saveFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.nginx.saveFailed', { err: errorText(err) }), 'error');
     } finally {
       setSavingNginx(false);
     }
@@ -746,7 +747,7 @@ export const HostDetailView: React.FC<Props> = ({
         onNeedSudo(t('hostDetail.nginx.sudoTest'), handleTestNginx);
         return;
       }
-      onToast(t('hostDetail.nginx.testFailed', { err: errorText(err) }));
+      onToast(t('hostDetail.nginx.testFailed', { err: errorText(err) }), 'error');
     }
   };
 
@@ -786,7 +787,7 @@ export const HostDetailView: React.FC<Props> = ({
           const nextSt = await api.inspectGitRepo(binding.id);
           setGitStatuses((prev) => ({ ...prev, [binding.id]: nextSt }));
         } catch (err: any) {
-          onToast(t('hostDetail.git.pullFailed', { err: errorText(err) }));
+          onToast(t('hostDetail.git.pullFailed', { err: errorText(err) }), 'error');
         } finally {
           setPullingRepo('');
         }
@@ -940,7 +941,7 @@ export const HostDetailView: React.FC<Props> = ({
                         await api.openExternalRDP(host.id);
                         onToast(t('hostDetail.header.rdpLaunched'));
                       } catch (err: any) {
-                        onToast(errorText(err));
+                        onToast(errorText(err), 'error');
                       }
                     }}
                     className="btn btn-secondary btn-icon"
@@ -1619,7 +1620,7 @@ export const HostDetailView: React.FC<Props> = ({
                               const blks = await api.getSystemdUnitBlocks(host.id, u.name);
                               onOpenSystemdBlocks(u.name, blks);
                             } catch (e: any) {
-                              onToast(errorText(e));
+                              onToast(errorText(e), 'error');
                             }
                           }}
                           className="btn btn-ghost btn-sm btn-icon"
@@ -1639,7 +1640,7 @@ export const HostDetailView: React.FC<Props> = ({
                                   onNeedSudo(t('hostDetail.systemd.sudoViewLog', { name: u.name }), openLog);
                                   return;
                                 }
-                                onToast(errorText(e));
+                                onToast(errorText(e), 'error');
                               }
                             };
                             await openLog();
@@ -1680,7 +1681,7 @@ export const HostDetailView: React.FC<Props> = ({
                                         onNeedSudo(t('hostDetail.systemd.sudoStop', { name: u.name }), run);
                                         return;
                                       }
-                                      onToast(t('hostDetail.svc.stopFailed', { err: errorText(e) }));
+                                      onToast(t('hostDetail.svc.stopFailed', { err: errorText(e) }), 'error');
                                     }
                                   };
                                   await run();
@@ -1716,7 +1717,7 @@ export const HostDetailView: React.FC<Props> = ({
                                       onNeedSudo(t('hostDetail.systemd.sudoRestart', { name: u.name }), run);
                                       return;
                                     }
-                                    onToast(t('hostDetail.svc.restartFailed', { err: errorText(e) }));
+                                    onToast(t('hostDetail.svc.restartFailed', { err: errorText(e) }), 'error');
                                   }
                                 };
                                 await run();
@@ -1750,7 +1751,7 @@ export const HostDetailView: React.FC<Props> = ({
                                       onNeedSudo(t('hostDetail.systemd.sudoStart', { name: u.name }), run);
                                       return;
                                     }
-                                    onToast(t('hostDetail.svc.startFailed', { err: errorText(e) }));
+                                    onToast(t('hostDetail.svc.startFailed', { err: errorText(e) }), 'error');
                                   }
                                 };
                                 await run();
@@ -1829,7 +1830,7 @@ export const HostDetailView: React.FC<Props> = ({
                           const log = await fetchLog(120);
                           onOpenLogModal(t('hostDetail.logTitle', { name: p.name }), log, fetchLog);
                         } catch (e: any) {
-                          onToast(errorText(e));
+                          onToast(errorText(e), 'error');
                         }
                       }}
                       className="btn btn-ghost btn-sm btn-icon"
@@ -1861,7 +1862,7 @@ export const HostDetailView: React.FC<Props> = ({
                                 onToast(t('hostDetail.svc.stopped', { name: p.name }));
                                 loadPm2();
                               } catch (e: any) {
-                                onToast(t('hostDetail.svc.stopFailed', { err: errorText(e) }));
+                                onToast(t('hostDetail.svc.stopFailed', { err: errorText(e) }), 'error');
                               }
                             },
                           })
@@ -1890,7 +1891,7 @@ export const HostDetailView: React.FC<Props> = ({
                               onToast(t('hostDetail.pm2.reloaded', { name: p.name }));
                               loadPm2();
                             } catch (e: any) {
-                              onToast(t('hostDetail.pm2.reloadFailed', { err: errorText(e) }));
+                              onToast(t('hostDetail.pm2.reloadFailed', { err: errorText(e) }), 'error');
                             }
                           },
                         })
@@ -1917,7 +1918,7 @@ export const HostDetailView: React.FC<Props> = ({
                               onToast(t('hostDetail.svc.started', { name: p.name }));
                               loadPm2();
                             } catch (e: any) {
-                              onToast(t('hostDetail.svc.startFailed', { err: errorText(e) }));
+                              onToast(t('hostDetail.svc.startFailed', { err: errorText(e) }), 'error');
                             }
                           },
                         })

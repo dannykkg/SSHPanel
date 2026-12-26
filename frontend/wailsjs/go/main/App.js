@@ -790,6 +790,10 @@ export function TailSystemdLog(arg1, arg2, arg3) {
   return window['go']['main']['App']['TailSystemdLog'](arg1, arg2, arg3);
 }
 
+export function TailWorkbenchLog(arg1, arg2) {
+  return window['go']['main']['App']['TailWorkbenchLog'](arg1, arg2);
+}
+
 export function TestAndFetchHostKey(arg1, arg2) {
   return window['go']['main']['App']['TestAndFetchHostKey'](arg1, arg2);
 }

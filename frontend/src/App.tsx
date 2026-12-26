@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, onEvent } from './api/backend';
 import type {
   AgentApprovalRequest,
+  ToastLevel,
   AgentLog,
   FileLogChunk,
   GitCredMeta,
@@ -175,15 +176,24 @@ export const App: React.FC = () => {
   const [modal, setModal] = useState<ModalState>(null);
   const [confirmSpec, setConfirmSpec] = useState<ConfirmActionSpec | null>(null);
   const [sudoPrompt, setSudoPrompt] = useState<SudoPromptState | null>(null);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState<{ msg: string; level: ToastLevel } | null>(null);
   const toastTimer = useRef<number | null>(null);
   const [transfers, setTransfers] = useState<TransferProgress[]>([]);
   const [cancelingTransferIds, setCancelingTransferIds] = useState<Set<string>>(() => new Set());
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
+  const showToast = useCallback((msg: string, level: ToastLevel = 'success') => {
+    setToast({ msg, level });
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(''), 2800);
+    // Errors stay longer and can be read in full; hovering pauses the timer.
+    const ms = level === 'error' ? 8000 : level === 'warn' ? 5000 : 2800;
+    toastTimer.current = window.setTimeout(() => setToast(null), ms);
+  }, []);
+  const holdToast = useCallback(() => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+  }, []);
+  const releaseToast = useCallback(() => {
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2500);
   }, []);
 
   const reloadRelays = useCallback(async () => {
@@ -457,7 +467,7 @@ export const App: React.FC = () => {
   const openContextualTerminal = (hostId?: string, cwd?: string) => {
     const targetHost = hostId || activeHostId || hosts[0]?.id;
     if (!targetHost) {
-      showToast(t('app.term.addHostFirst'));
+      showToast(t('app.term.addHostFirst'), 'warn');
       return;
     }
     setTermHostId(targetHost);
@@ -572,18 +582,7 @@ export const App: React.FC = () => {
       return;
     }
     if (action === 'log') {
-      const fetchLogs = async (lines: number) => {
-        if (item.kind === 'systemd') {
-          return api.tailSystemdLog(item.hostId, item.target, lines);
-        }
-        if (item.kind === 'pm2') {
-          return api.tailPm2Log(item.hostId, item.target, lines);
-        }
-        if (item.kind === 'custom' && item.customCmds?.logPath) {
-          return api.tailFile(item.hostId, item.customCmds.logPath, lines);
-        }
-        return api.runWorkbenchAction(item.id, 'log');
-      };
+      const fetchLogs = (lines: number) => api.tailWorkbenchLog(item.id, lines);
       const fetchRange =
         item.kind === 'custom' && item.customCmds?.logPath
           ? (startLine: number, endLine: number) =>
@@ -611,7 +610,7 @@ export const App: React.FC = () => {
               return;
             }
           }
-          showToast(t('app.svc.readLogFailed', { err: errorText(err) }));
+          showToast(t('app.svc.readLogFailed', { err: errorText(err) }), 'error');
         }
       };
       await runLogFetch();
@@ -682,12 +681,12 @@ export const App: React.FC = () => {
               setSudoPrompt({
                 host: h,
                 actionDesc: `${action} ${item.title}`,
-                onSuccess: () => execAction().catch((e: any) => showToast(t('app.opFailedErr', { err: errorText(e) }))),
+                onSuccess: () => execAction().catch((e: any) => showToast(t('app.opFailedErr', { err: errorText(e) }), 'error')),
               });
               return;
             }
           }
-          showToast(t('app.opFailedErr', { err: errorText(err) }));
+          showToast(t('app.opFailedErr', { err: errorText(err) }), 'error');
           throw err;
         }
       },
@@ -731,7 +730,7 @@ export const App: React.FC = () => {
       const g = hostGroups.find((x) => x.id === groupId);
       showToast(g ? t('app.hostGroup.moved', { host: h.name, group: g.name }) : t('app.hostGroup.removedFrom', { host: h.name }));
     } catch (err: any) {
-      showToast(errorText(err));
+      showToast(errorText(err), 'error');
     }
   };
 
@@ -798,7 +797,7 @@ export const App: React.FC = () => {
       try {
         await api.openExternalURL(url);
       } catch (err: any) {
-        showToast(errorText(err));
+        showToast(errorText(err), 'error');
       }
     },
     onRunQuickAction: (item, actionId, label) => {
@@ -1693,11 +1692,35 @@ export const App: React.FC = () => {
 
       {/* Floating Bottom Toast */}
       {toast && (
-        <div className="toast pop-in z-[60]">
-          <span className="w-5 h-5 rounded-full grid place-items-center bg-[var(--success)] text-white shrink-0">
-            <Icon name="check" className="w-3 h-3" />
+        <div
+          className={`toast toast-${toast.level} pop-in z-[60]`}
+          role={toast.level === 'error' ? 'alert' : 'status'}
+          onMouseEnter={holdToast}
+          onMouseLeave={releaseToast}
+        >
+          <span
+            className="w-5 h-5 rounded-full grid place-items-center text-white shrink-0"
+            style={{
+              background:
+                toast.level === 'error' ? 'var(--error)' : toast.level === 'warn' ? 'var(--warning)' : 'var(--success)',
+            }}
+          >
+            <Icon name={toast.level === 'error' ? 'x' : toast.level === 'warn' ? 'alert' : 'check'} className="w-3 h-3" />
           </span>
-          <span className="truncate">{toast}</span>
+          <span className={toast.level === 'success' ? 'truncate' : 'toast-msg selectable'}>{toast.msg}</span>
+          {toast.level !== 'success' && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm shrink-0"
+              title={t('common.copy')}
+              onClick={() => navigator.clipboard.writeText(toast.msg).catch(() => {})}
+            >
+              <Icon name="copy" className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button type="button" className="btn btn-ghost btn-sm shrink-0" onClick={() => setToast(null)} aria-label="close">
+            <Icon name="x" className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
     </div>

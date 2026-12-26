@@ -7,6 +7,7 @@ import type {
   ConfigNode,
   ConfigPatch,
   ConfigValueType,
+  ToastLevel,
 } from '../types';
 import { ConfigDiffConfirmModal, type StructuredChangeSummary } from './ConfigDiffConfirmModal';
 import { Icon } from './Icons';
@@ -22,7 +23,7 @@ interface Props {
   initialRawReadOnly?: string;
   onClose: () => void;
   onApplied?: () => void;
-  onToast: (msg: string) => void;
+  onToast: (msg: string, level?: ToastLevel) => void;
   onNeedSudo?: (retry: () => void) => void;
 }
 
@@ -284,7 +285,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
           );
           setRawText(preview);
         } catch (err: any) {
-          onToast(t('config.editor.previewFailed', { err: errorText(err) }));
+          onToast(t('config.editor.previewFailed', { err: errorText(err) }), 'error');
           return;
         }
       } else {
@@ -293,7 +294,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
       setMode('raw');
     } else {
       if (rawEdited) {
-        onToast(t('config.editor.rawEditedNoVisual'));
+        onToast(t('config.editor.rawEditedNoVisual'), 'warn');
         return;
       }
       setMode('visual');
@@ -336,7 +337,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
     let nextContent = rawText;
     if (mode === 'visual' && !rawEdited) {
       if (patches.length === 0) {
-        onToast(t('config.editor.noChanges'));
+        onToast(t('config.editor.noChanges'), 'warn');
         return;
       }
       try {
@@ -347,13 +348,13 @@ export const ConfigEditorModal: React.FC<Props> = ({
           patches,
         );
       } catch (err: any) {
-        onToast(t('config.editor.buildFailed', { err: errorText(err) }));
+        onToast(t('config.editor.buildFailed', { err: errorText(err) }), 'error');
         return;
       }
     }
 
     if (nextContent === inspect.doc.raw) {
-      onToast(t('config.editor.contentUnchanged'));
+      onToast(t('config.editor.contentUnchanged'), 'warn');
       return;
     }
 
@@ -397,7 +398,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
         if (res.restarted) {
           onToast(t('config.editor.savedRestarted', { name: inspect.doc.name, service: inspect.reloadCapability.serviceName }));
         } else if (res.warning) {
-          onToast(res.warning);
+          onToast(res.warning, 'warn');
         } else {
           onToast(t('config.editor.saved', { name: inspect.doc.name }));
         }
@@ -450,7 +451,7 @@ export const ConfigEditorModal: React.FC<Props> = ({
         });
         return;
       }
-      onToast(t('config.editor.rollbackFailed', { err: errorText(err) }));
+      onToast(t('config.editor.rollbackFailed', { err: errorText(err) }), 'error');
     } finally {
       setRollingBack(false);
     }

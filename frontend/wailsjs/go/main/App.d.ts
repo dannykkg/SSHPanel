@@ -8,6 +8,7 @@ import {client} from '../models';
 import {deploy} from '../models';
 import {dbclient} from '../models';
 import {agentvault} from '../models';
+import {biometric} from '../models';
 import {localmon} from '../models';
 import {netdial} from '../models';
 import {proto} from '../models';
@@ -25,6 +26,8 @@ export function BindGitRepo(arg1:store.GitRepoBinding):Promise<store.GitRepoBind
 export function CancelTransfer(arg1:string):Promise<boolean>;
 
 export function ChangeMasterPassword(arg1:string,arg2:string):Promise<void>;
+
+export function CheckForUpdate():Promise<main.UpdateCheckResult>;
 
 export function ClearDBConnPassword(arg1:string):Promise<void>;
 
@@ -80,6 +83,8 @@ export function DetectCaddy(arg1:string):Promise<services.CaddyDoc>;
 
 export function DetectNginxDirs(arg1:string):Promise<Array<string>>;
 
+export function DisableBiometricUnlock():Promise<void>;
+
 export function DiscoverHostDBs(arg1:string):Promise<Array<dbclient.DiscoveredDB>>;
 
 export function DiscoverHostServices(arg1:string):Promise<Array<services.DiscoveredItem>>;
@@ -90,13 +95,21 @@ export function DownloadFileDialog(arg1:string,arg2:string):Promise<string>;
 
 export function DownloadPathsDialog(arg1:string,arg2:Array<string>):Promise<sshpool.DownloadBatchResult>;
 
+export function EnableBiometricUnlock(arg1:string):Promise<void>;
+
 export function ExportQueryResultDialog(arg1:dbclient.QueryResult,arg2:string,arg3:string):Promise<string>;
 
 export function ExportRelayMasterBundle(arg1:string):Promise<string>;
 
+export function ExportVaultBackup():Promise<string>;
+
 export function GetAgentLogs():Promise<Array<agentvault.AgentLog>>;
 
+export function GetAppInfo():Promise<main.AppInfo>;
+
 export function GetApprovedAgentHostIDs():Promise<Array<string>>;
+
+export function GetBiometricStatus():Promise<biometric.Status>;
 
 export function GetDockerExecCmd(arg1:string,arg2:string,arg3:string):Promise<string>;
 
@@ -121,6 +134,8 @@ export function GetSystemdUnitBlocks(arg1:string,arg2:string):Promise<Array<serv
 export function GetVaultState():Promise<string>;
 
 export function GetWindowsSetupScript():Promise<string>;
+
+export function ImportVaultBackup(arg1:string,arg2:string):Promise<main.VaultRestoreResult>;
 
 export function InitVault(arg1:string):Promise<void>;
 
@@ -270,6 +285,8 @@ export function PgQueryTableRows(arg1:string,arg2:string,arg3:string,arg4:string
 
 export function PgTableSchema(arg1:string,arg2:string,arg3:string,arg4:string):Promise<dbclient.TableSchema>;
 
+export function PickVaultBackupFile():Promise<string>;
+
 export function PreviewConfigPatches(arg1:string,arg2:string,arg3:string,arg4:Array<services.ConfigPatch>):Promise<string>;
 
 export function PreviewCronNextRuns(arg1:string):Promise<Array<string>>;
@@ -315,6 +332,8 @@ export function RemoveDockerImage(arg1:string,arg2:string,arg3:boolean):Promise<
 export function RemoveWorkbenchItem(arg1:string):Promise<void>;
 
 export function ResetHostKey(arg1:string):Promise<store.HostMeta>;
+
+export function ResetVault(arg1:string):Promise<main.VaultRestoreResult>;
 
 export function ResizeTerminal(arg1:string,arg2:number,arg3:number):Promise<void>;
 
@@ -427,6 +446,8 @@ export function TouchActivity():Promise<void>;
 export function TouchRecent(arg1:string,arg2:string):Promise<Array<store.RecentItem>>;
 
 export function UnlockVault(arg1:string):Promise<void>;
+
+export function UnlockWithBiometric():Promise<void>;
 
 export function UnpairLocalNode():Promise<main.LocalNodeSetupResult>;
 

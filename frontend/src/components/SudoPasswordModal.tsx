@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useEscape } from '../utils/useEscape';
 import { api } from '../api/backend';
 import type { HostMeta, ToastLevel } from '../types';
 import { Icon, Tile } from './Icons';
@@ -26,6 +27,7 @@ export const SudoPasswordModal: React.FC<Props> = ({ prompt, onClose, onToast })
   const [pwd, setPwd] = useState('');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  useEscape(onClose, !busy);
 
   // Always clear password buffer when prompt changes, closes, or switches host.
   useEffect(() => {

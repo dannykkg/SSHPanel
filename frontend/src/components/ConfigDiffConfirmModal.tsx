@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useEscape } from '../utils/useEscape';
 import { payloadText } from '../i18n/errors';
 import type { ConfigApplyResult, ReloadCapability } from '../types';
 import { buildSplitRows, computeLineDiff, type DiffLine } from '../utils/diff';
@@ -63,6 +64,7 @@ export const ConfigDiffConfirmModal: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const [viewMode, setViewMode] = useState<'unified' | 'split'>('unified');
+  useEscape(onClose, !busy);
   const [expandAll, setExpandAll] = useState(false);
   const [showCmd, setShowCmd] = useState(false);
 

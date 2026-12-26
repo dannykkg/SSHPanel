@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useEscape } from '../utils/useEscape';
 import { IS_MAC } from '../utils/platform';
 import { api } from '../api/backend';
 import type {
@@ -34,7 +35,10 @@ export const ModalShell: React.FC<{
   onClose: () => void;
   footer?: React.ReactNode;
   children: React.ReactNode;
-}> = ({ title, sub, wide, closeOnBackdrop = true, onClose, footer, children }) => (
+}> = ({ title, sub, wide, closeOnBackdrop = true, onClose, footer, children }) => {
+  // Forms that must not lose input opt out of backdrop close; Escape follows the same rule.
+  useEscape(onClose, closeOnBackdrop);
+  return (
   <div
     className="fixed inset-0 z-40 overlay flex items-center justify-center p-4"
     onClick={(e) => {
@@ -62,7 +66,8 @@ export const ModalShell: React.FC<{
       )}
     </div>
   </div>
-);
+  );
+};
 
 // ==================== HOST MODAL ====================
 export interface HostModalPrefill {
@@ -2190,136 +2195,3 @@ export const WorkbenchEditModal: React.FC<{
 };
 
 // ==================== SETTINGS ====================
-const AUTO_LOCK_OPTIONS = [5, 10, 15, 30, 60];
-
-export const SettingsModal: React.FC<{
-  settings: Settings;
-  onClose: () => void;
-  onSave: (next: Settings) => Promise<void>;
-}> = ({ settings, onClose, onSave }) => {
-  const { t } = useI18n();
-  const initialTheme = normalizeTheme(settings.theme);
-  const initialLang: LangPref = settings.language || '';
-  const [theme, setTheme] = useState<ThemePref>(initialTheme);
-  const [language, setLanguage] = useState<LangPref>(initialLang);
-  const [autoLock, setAutoLock] = useState(
-    AUTO_LOCK_OPTIONS.includes(settings.autoLockMinutes) ? settings.autoLockMinutes : 15,
-  );
-  const [saving, setSaving] = useState(false);
-  const [err, setErr] = useState('');
-
-  // Preview theme and language immediately; cancelling restores the saved ones.
-  const pickTheme = (th: ThemePref) => {
-    setTheme(th);
-    applyTheme(th);
-  };
-  const pickLanguage = (l: LangPref) => {
-    setLanguage(l);
-    applyLanguage(l);
-  };
-  const cancel = () => {
-    applyTheme(initialTheme);
-    applyLanguage(initialLang);
-    onClose();
-  };
-
-  const save = async () => {
-    setSaving(true);
-    setErr('');
-    try {
-      await onSave({ ...settings, theme, language, autoLockMinutes: autoLock });
-    } catch (e: any) {
-      setErr(errorText(e, t('common.saveFailed')));
-      setSaving(false);
-    }
-  };
-
-  const themes: [ThemePref, string, string, string][] = [
-    ['system', 'laptop', t('modals.settings.themeSystem'), t('modals.settings.themeSystemDesc')],
-    ['light', 'sun', t('modals.settings.themeLight'), t('modals.settings.themeLightDesc')],
-    ['dark', 'moon', t('modals.settings.themeDark'), t('modals.settings.themeDarkDesc')],
-  ];
-  const languages: [LangPref, string][] = [
-    ['', t('common.langSystem')],
-    ['zh-CN', t('common.langZh')],
-    ['en', t('common.langEn')],
-  ];
-
-  return (
-    <ModalShell
-      title={t('modals.settings.title')}
-      sub={t('modals.settings.sub')}
-      onClose={cancel}
-      footer={
-        <>
-          <button type="button" onClick={cancel} className="btn btn-ghost">
-            {t('common.cancel')}
-          </button>
-          <button type="button" onClick={save} disabled={saving} className="btn btn-primary">
-            {saving ? t('common.saving') : t('common.save')}
-          </button>
-        </>
-      }
-    >
-      <div>
-        <label className="label">{t('modals.settings.appearance')}</label>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          {themes.map(([k, ic, name, desc]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => pickTheme(k)}
-              className={`opt ${theme === k ? 'on' : ''}`}
-              aria-pressed={theme === k}
-            >
-              <div className="flex items-center gap-2 text-[13.5px] font-semibold">
-                <Icon name={ic} className="w-3.5 h-3.5" />
-                {name}
-              </div>
-              <div className="mt-1 text-[12px] text-[var(--mut)] leading-snug">{desc}</div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div>
-        <label className="label" htmlFor="settings-language">
-          {t('common.language')}
-        </label>
-        <select
-          id="settings-language"
-          className="field"
-          value={language}
-          onChange={(e) => pickLanguage(e.target.value as LangPref)}
-        >
-          {languages.map(([k, name]) => (
-            <option key={k || 'system'} value={k}>
-              {name}
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div>
-        <label className="label" htmlFor="settings-autolock">
-          {t('modals.settings.autoLock')}
-        </label>
-        <select
-          id="settings-autolock"
-          className="field"
-          value={autoLock}
-          onChange={(e) => setAutoLock(Number(e.target.value))}
-        >
-          {AUTO_LOCK_OPTIONS.map((m) => (
-            <option key={m} value={m}>
-              {t('modals.settings.autoLockOption', { m })}
-            </option>
-          ))}
-        </select>
-        <div className="mt-1.5 text-[12px] text-[var(--mut)]">{t('modals.settings.autoLockHint')}</div>
-      </div>
-
-      {err && <div className="bn-err rounded-[10px] px-3 py-2 text-[12.5px]">{err}</div>}
-    </ModalShell>
-  );
-};

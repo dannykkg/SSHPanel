@@ -40,11 +40,11 @@ import {
   HostModal,
   type HostModalPrefill,
   PromptInputModal,
-  SettingsModal,
   SmartServiceWizardModal,
   SystemdBlocksModal,
   WorkbenchEditModal,
 } from './components/Modals';
+import { SettingsModal } from './components/SettingsModal';
 import { OverviewView } from './views/OverviewView';
 import { ServicesView } from './views/ServicesView';
 import { HostsView } from './views/HostsView';
@@ -143,6 +143,8 @@ export const App: React.FC = () => {
     agentGlobalEnabled: false,
     autoLockMinutes: 15,
     theme: 'system',
+    terminalFontSize: 13,
+    patrolMinutes: 5,
   });
   const [hosts, setHosts] = useState<HostMeta[]>([]);
   const [groups, setGroups] = useState<ServiceGroup[]>([]);
@@ -408,16 +410,17 @@ export const App: React.FC = () => {
     return () => offs.forEach((off) => off());
   }, [showToast]);
 
-  // Low-frequency background patrol every 5 minutes while unlocked
-  // (anomalies automatically trigger rapid multi-attempt confirmation on the backend).
+  // Low-frequency background patrol while unlocked, every settings.patrolMinutes (0 = off).
+  // Anomalies automatically trigger rapid multi-attempt confirmation on the backend.
+  const patrolMinutes = settings.patrolMinutes ?? 5;
   useEffect(() => {
-    if (vaultState !== 'unlocked') return;
+    if (vaultState !== 'unlocked' || patrolMinutes <= 0) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden') return;
       api.refreshAllStatus().catch(() => {});
-    }, 5 * 60 * 1000);
+    }, patrolMinutes * 60 * 1000);
     return () => window.clearInterval(timer);
-  }, [vaultState]);
+  }, [vaultState, patrolMinutes]);
 
   // Throttled user activity touch for 15-min auto-lock
   useEffect(() => {
@@ -1406,6 +1409,7 @@ export const App: React.FC = () => {
           initCmd={termInitCmd}
           titleBadge={termBadge}
           connectNonce={termNonce}
+          fontSize={settings.terminalFontSize || 13}
           onChangeHost={(hid) => {
             setTermHostId(hid);
             setTermCwd('/');
@@ -1426,6 +1430,7 @@ export const App: React.FC = () => {
             loadWorkspaceData();
             showToast(t('app.vault.unlocked'));
           }}
+          onReset={() => setVaultState('uninitialized')}
         />
       )}
 
@@ -1513,6 +1518,7 @@ export const App: React.FC = () => {
             setModal(null);
             showToast(t('app.settingsSaved'));
           }}
+          onToast={showToast}
         />
       )}
 

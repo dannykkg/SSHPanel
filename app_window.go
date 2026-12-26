@@ -2,10 +2,57 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"sync"
 
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"sshpanel/internal/store"
 )
+
+// windowGeometry is the last window size/position, kept in plaintext
+// window.json (it holds no secrets) so it applies before the vault is unlocked.
+type windowGeometry struct {
+	X, Y, W, H int
+}
+
+func windowGeometryPath(dataDir string) string { return filepath.Join(dataDir, "window.json") }
+
+func loadWindowGeometry(dataDir string) (windowGeometry, bool) {
+	raw, err := os.ReadFile(windowGeometryPath(dataDir))
+	if err != nil {
+		return windowGeometry{}, false
+	}
+	var g windowGeometry
+	if json.Unmarshal(raw, &g) != nil || g.W < minWindowWidth || g.H < minWindowHeight {
+		return windowGeometry{}, false
+	}
+	return g, true
+}
+
+// geometryFits reports whether a saved window still fits the screen (monitors change).
+func geometryFits(g windowGeometry, screenW, screenH int) bool {
+	return g.W <= screenW && g.H <= screenH && g.X >= -g.W/2 && g.Y >= 0 && g.X+g.W/2 <= screenW && g.Y < screenH-40
+}
+
+// saveWindowGeometry records the current size and position (on close/quit).
+func (a *App) saveWindowGeometry() {
+	if a.ctx == nil || a.store == nil {
+		return
+	}
+	if wailsRuntime.WindowIsMinimised(a.ctx) || wailsRuntime.WindowIsFullscreen(a.ctx) {
+		return
+	}
+	w, h := wailsRuntime.WindowGetSize(a.ctx)
+	x, y := wailsRuntime.WindowGetPosition(a.ctx)
+	if w < minWindowWidth || h < minWindowHeight {
+		return
+	}
+	raw, _ := json.Marshal(windowGeometry{X: x, Y: y, W: w, H: h})
+	_ = store.WriteFileAtomic(windowGeometryPath(a.store.DataDir()), raw, 0o600)
+}
 
 const (
 	defaultWindowWidth  = 1520
@@ -51,6 +98,13 @@ func (a *App) fitWindowToScreen(ctx context.Context) {
 			}
 			if s.IsPrimary {
 				target = s
+			}
+		}
+		if a.store != nil {
+			if g, ok := loadWindowGeometry(a.store.DataDir()); ok && geometryFits(g, target.Size.Width, target.Size.Height) {
+				wailsRuntime.WindowSetSize(ctx, g.W, g.H)
+				wailsRuntime.WindowSetPosition(ctx, g.X, g.Y)
+				return
 			}
 		}
 		w, h := fitWindowSize(target.Size.Width, target.Size.Height)

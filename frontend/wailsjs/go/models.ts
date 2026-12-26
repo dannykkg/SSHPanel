@@ -92,6 +92,31 @@ export namespace apperr {
 
 }
 
+export namespace biometric {
+	
+	export class Status {
+	    supported: boolean;
+	    available: boolean;
+	    kind: string;
+	    enrolled: boolean;
+	    reason?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.supported = source["supported"];
+	        this.available = source["available"];
+	        this.kind = source["kind"];
+	        this.enrolled = source["enrolled"];
+	        this.reason = source["reason"];
+	    }
+	}
+
+}
+
 export namespace client {
 	
 	export class JoinBundleResult {
@@ -1386,6 +1411,24 @@ export namespace localmon {
 
 export namespace main {
 	
+	export class AppInfo {
+	    version: string;
+	    commit?: string;
+	    dataDir: string;
+	    releases: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new AppInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.commit = source["commit"];
+	        this.dataDir = source["dataDir"];
+	        this.releases = source["releases"];
+	    }
+	}
 	export class GitCredSecretInput {
 	    privateKeyPem?: string;
 	    passphrase?: string;
@@ -1530,6 +1573,38 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.chunks = source["chunks"];
 	        this.exited = source["exited"];
+	    }
+	}
+	export class UpdateCheckResult {
+	    current: string;
+	    latest: string;
+	    hasUpdate: boolean;
+	    url: string;
+	    notes?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpdateCheckResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.current = source["current"];
+	        this.latest = source["latest"];
+	        this.hasUpdate = source["hasUpdate"];
+	        this.url = source["url"];
+	        this.notes = source["notes"];
+	    }
+	}
+	export class VaultRestoreResult {
+	    keptPath?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new VaultRestoreResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.keptPath = source["keptPath"];
 	    }
 	}
 
@@ -3543,6 +3618,9 @@ export namespace store {
 	export class Settings {
 	    agentGlobalEnabled: boolean;
 	    autoLockMinutes: number;
+	    terminalFontSize?: number;
+	    closeToTray?: boolean;
+	    patrolMinutes: number;
 	    theme: string;
 	    language?: string;
 	
@@ -3554,6 +3632,9 @@ export namespace store {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.agentGlobalEnabled = source["agentGlobalEnabled"];
 	        this.autoLockMinutes = source["autoLockMinutes"];
+	        this.terminalFontSize = source["terminalFontSize"];
+	        this.closeToTray = source["closeToTray"];
+	        this.patrolMinutes = source["patrolMinutes"];
 	        this.theme = source["theme"];
 	        this.language = source["language"];
 	    }

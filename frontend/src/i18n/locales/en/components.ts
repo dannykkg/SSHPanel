@@ -74,6 +74,23 @@ const components: Record<keyof typeof zh, string> = {
   'components.palette.select': 'Select',
   'components.palette.open': 'Open',
   'components.palette.summon': 'Open anytime',
+  'components.lock.touchId': 'Unlock with Touch ID',
+  'components.lock.guide1': 'Host passwords, SSH keys and Git credentials are encrypted with this password and stay on this computer.',
+  'components.lock.guide2': 'The master password cannot be recovered. If you forget it you can only reset the Vault and re-enter your credentials.',
+  'components.lock.guide3': 'Export an encrypted backup later under Settings → Security.',
+  'components.lock.restoreLink': 'Restore from a backup',
+  'components.lock.forgotLink': 'Forgot the master password?',
+  'components.lock.forgotTitle': 'Reset the Vault',
+  'components.lock.forgotDesc': 'The master password is the encryption key; SSHPanel cannot recover it. Try in this order:',
+  'components.lock.forgotStep1': 'Try the passwords you usually use, and check Caps Lock and the input method.',
+  'components.lock.forgotStep2': 'If you have an exported backup whose password you remember, reset, then choose Restore from a backup on the first-run screen.',
+  'components.lock.forgotStep3': 'Otherwise reset: hosts, credentials and workspace are cleared and must be added again.',
+  'components.lock.forgotWarn': 'After a reset the current data can no longer be opened. The encrypted file is renamed and kept in the data directory (not deleted), so you can restore it if you remember the password.',
+  'components.lock.forgotTypePh': 'Type RESET to confirm',
+  'components.lock.forgotConfirm': 'Reset Vault',
+  'components.lock.resetDone': 'The Vault was reset; the old file is kept at {kept}. Set a new master password.',
+  'components.lock.restoreTitle': 'Restore from a backup',
+  'components.lock.restoreDesc': 'Choose a Vault backup you exported earlier and enter the master password it was exported with. You go straight to the workspace afterwards.',
 };
 
 export default components;

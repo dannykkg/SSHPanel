@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEscape } from '../utils/useEscape';
 import { api, onEvent } from '../api/backend';
 import type { FileLogChunk, ToastLevel } from '../types';
 import { parseLogContent, type LogLevel, type ParsedLogEntry } from '../utils/logParser';
@@ -40,6 +41,7 @@ export const LogViewerModal: React.FC<Props> = ({
   onToast,
 }) => {
   const { t } = useI18n();
+  useEscape(onClose);
   const [content, setContent] = useState(initialContent);
   const [streamActive, setStreamActive] = useState(Boolean(streamId));
   const [autoScroll, setAutoScroll] = useState(true);

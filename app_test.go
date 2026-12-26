@@ -154,6 +154,13 @@ func TestShouldHideOnCloseAndForceQuit(t *testing.T) {
 		t.Fatalf("expected Linux close to exit when there is no tray to bring the window back")
 	}
 
+	if !app.shouldHideOnCloseWith("windows", true, false, "stopped", true) {
+		t.Fatalf("expected close-to-tray setting to hide when the tray is active")
+	}
+	if app.shouldHideOnCloseWith("linux", false, false, "stopped", true) {
+		t.Fatalf("close-to-tray must not hide without a tray on Linux")
+	}
+
 	// Explicit tray quit must bypass hide interception on all platforms.
 	app.forceQuit.Store(true)
 	if app.shouldHideOnClose("windows", true, true, "connected") {

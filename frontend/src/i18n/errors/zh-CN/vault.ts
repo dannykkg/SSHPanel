@@ -12,6 +12,8 @@ const vault: Record<string, string> = {
   'vault.host_secret_missing': '未找到主机 {id} 的加密凭证',
   'vault.git_secret_missing': '未找到 Git 凭据 {id}',
   'vault.relay_secret_missing': '未找到中转服务器 {id} 的访问令牌',
+  'vault.file_corrupted': '文件已损坏，或不是 SSHPanel 的 Vault 备份',
+  'vault.backup_wrong_password': '主密码与此备份不匹配',
 };
 
 export default vault;

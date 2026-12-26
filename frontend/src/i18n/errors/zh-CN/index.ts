@@ -8,6 +8,7 @@ import agentvault from './agentvault';
 import relay from './relay';
 import localmon from './localmon';
 import netdial from './netdial';
+import biometric from './biometric';
 
 const errors: Record<string, string> = {
   ...app,
@@ -20,6 +21,7 @@ const errors: Record<string, string> = {
   ...relay,
   ...localmon,
   ...netdial,
+  ...biometric,
 };
 
 export default errors;

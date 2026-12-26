@@ -208,9 +208,16 @@ type ComposeProjectMeta struct {
 }
 
 type Settings struct {
-	AgentGlobalEnabled bool   `json:"agentGlobalEnabled"`
-	AutoLockMinutes    int    `json:"autoLockMinutes"`
-	Theme              string `json:"theme"` // "system" | "dark" | "light"
+	AgentGlobalEnabled bool `json:"agentGlobalEnabled"`
+	// AutoLockMinutes is the idle time before the vault locks; 0 = never.
+	AutoLockMinutes int `json:"autoLockMinutes"`
+	// TerminalFontSize in px (10-24).
+	TerminalFontSize int `json:"terminalFontSize,omitempty"`
+	// CloseToTray keeps SSHPanel running in the tray / Dock when the window is closed.
+	CloseToTray bool `json:"closeToTray,omitempty"`
+	// PatrolMinutes is the background status check interval; 0 = off.
+	PatrolMinutes int    `json:"patrolMinutes"`
+	Theme         string `json:"theme"` // "system" | "dark" | "light"
 	// Language is the UI language preference: "" (follow system) | "zh-CN" | "en".
 	// It also lives in the plaintext prefs so the lock screen can use it.
 	Language string `json:"language,omitempty"`
@@ -239,6 +246,8 @@ type publicSettings struct {
 	AutoLockMinutes int    `json:"autoLockMinutes"`
 	Theme           string `json:"theme"`
 	Language        string `json:"language,omitempty"`
+	// CloseToTray decides what closing the window does, which can happen while locked.
+	CloseToTray bool `json:"closeToTray,omitempty"`
 }
 
 type publicPrefsFile struct {
@@ -329,11 +338,7 @@ func NewStore(dataDir string) (*Store, error) {
 			DBConns:         []DBConnMeta{},
 			ComposeProjects: []ComposeProjectMeta{},
 			Relays:          []RelayProfile{},
-			Settings: Settings{
-				AgentGlobalEnabled: false,
-				AutoLockMinutes:    15,
-				Theme:              "system",
-			},
+			Settings:        DefaultSettings(),
 		},
 	}
 	if err := s.load(); err != nil {
@@ -394,7 +399,9 @@ func (s *Store) SyncOnUnlock() error {
 	}
 
 	if len(encRaw) > 0 {
-		var loaded AppState
+		// Pre-fill defaults: fields missing from older files keep them, while
+		// explicit values (including 0 = never lock / patrol off) are kept.
+		loaded := AppState{Settings: DefaultSettings()}
 		if err := json.Unmarshal(encRaw, &loaded); err != nil {
 			return fmt.Errorf("parse encrypted appState: %w", err)
 		}
@@ -411,7 +418,7 @@ func (s *Store) SyncOnUnlock() error {
 	}
 
 	// One-time lossless migration from legacy plaintext state.json (if present)
-	var legacy AppState
+	legacy := AppState{Settings: DefaultSettings()}
 	if raw, rerr := os.ReadFile(s.path); rerr == nil && len(raw) > 0 {
 		_ = json.Unmarshal(raw, &legacy)
 	}
@@ -448,11 +455,41 @@ func normalizeAppState(st *AppState) {
 	if st.Relays == nil {
 		st.Relays = []RelayProfile{}
 	}
-	if st.Settings.AutoLockMinutes <= 0 {
-		st.Settings.AutoLockMinutes = 15
-	}
+	normalizeSettings(&st.Settings)
 	if st.Settings.Theme == "" {
 		st.Settings.Theme = "system"
+	}
+}
+
+// DefaultSettings are the settings of a fresh install.
+func DefaultSettings() Settings {
+	return Settings{AutoLockMinutes: 15, Theme: "system", TerminalFontSize: 13, PatrolMinutes: 5}
+}
+
+func normalizeSettings(c *Settings) {
+	if c.AutoLockMinutes < 0 {
+		c.AutoLockMinutes = 15
+	}
+	if c.AutoLockMinutes > 24*60 {
+		c.AutoLockMinutes = 24 * 60
+	}
+	if c.TerminalFontSize == 0 {
+		c.TerminalFontSize = 13
+	}
+	if c.TerminalFontSize < 10 {
+		c.TerminalFontSize = 10
+	}
+	if c.TerminalFontSize > 24 {
+		c.TerminalFontSize = 24
+	}
+	if c.PatrolMinutes < 0 {
+		c.PatrolMinutes = 5
+	}
+	if c.PatrolMinutes > 24*60 {
+		c.PatrolMinutes = 24 * 60
+	}
+	if c.Theme == "" {
+		c.Theme = "system"
 	}
 }
 
@@ -480,6 +517,7 @@ func (s *Store) savePublicPrefsLocked() error {
 			AutoLockMinutes: s.state.Settings.AutoLockMinutes,
 			Theme:           s.state.Settings.Theme,
 			Language:        s.state.Settings.Language,
+			CloseToTray:     s.state.Settings.CloseToTray,
 		},
 	}
 	data, err := json.MarshalIndent(prefs, "", "  ")
@@ -1399,12 +1437,7 @@ func (s *Store) GetSettings() Settings {
 func (s *Store) SaveSettings(cfg Settings) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cfg.AutoLockMinutes < 0 {
-		cfg.AutoLockMinutes = 15
-	}
-	if cfg.Theme == "" {
-		cfg.Theme = "system"
-	}
+	normalizeSettings(&cfg)
 	s.state.Settings = cfg
 	return s.saveLocked()
 }

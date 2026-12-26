@@ -36,6 +36,9 @@ const app: Record<string, string> = {
   'app.rdp_dir_create_failed': '创建 RDP 配置目录失败',
   'app.rdp_file_write_failed': '生成 .rdp 文件失败',
   'app.rdp_client_launch_failed': '已生成 {path}，但自动拉起外部 RDP 客户端失败（请确认已安装 Windows App / RDP 客户端）: {output}',
+  'app.update_check_failed': '无法连接发布服务器',
+  'app.backup_read_failed': '无法读取备份文件',
+  'app.reset_confirm_mismatch': '请输入 RESET 以确认',
 };
 
 export default app;

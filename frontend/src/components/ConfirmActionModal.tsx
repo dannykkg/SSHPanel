@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useEscape } from '../utils/useEscape';
 import { Icon, Tile } from './Icons';
 import { useI18n } from '../i18n';
 import { errorText } from '../i18n/errors';
@@ -30,12 +31,8 @@ export const ConfirmActionModal: React.FC<{
   // Focus cancel button by default so accidental Enter never triggers destructive ops
   useEffect(() => {
     cancelBtnRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [busy, onClose]);
+  }, []);
+  useEscape(onClose, !busy);
 
   const handleConfirm = async () => {
     setBusy(true);

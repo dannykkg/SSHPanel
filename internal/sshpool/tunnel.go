@@ -246,7 +246,11 @@ func (p *Pool) serveLocalForward(t *localTunnel) {
 				return
 			}
 			t.active.Add(1)
+			// An open forwarded connection (e.g. a DB client) counts as activity,
+			// so auto-lock does not cut it mid-session.
+			p.vault.BeginActiveOp()
 			defer func() {
+				p.vault.EndActiveOp()
 				t.untrackConn(lc)
 				t.active.Add(-1)
 				_ = lc.Close()

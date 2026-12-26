@@ -366,24 +366,9 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	if err != nil {
 		return fmt.Errorf("read vault.enc: %w", err)
 	}
-	var vf VaultFile
-	if err := json.Unmarshal(raw, &vf); err != nil {
-		return fmt.Errorf("corrupted vault file: %w", err)
-	}
-	if err := validateArgon2Params(vf.Argon2); err != nil {
-		return fmt.Errorf("invalid vault kdf params: %w", err)
-	}
-	salt, err := base64.StdEncoding.DecodeString(vf.Salt)
-	if err != nil || len(salt) < 8 {
-		return fmt.Errorf("invalid vault salt")
-	}
-	nonce, err := base64.StdEncoding.DecodeString(vf.Nonce)
-	if err != nil || len(nonce) != 12 {
-		return fmt.Errorf("invalid vault nonce")
-	}
-	ciphertext, err := base64.StdEncoding.DecodeString(vf.Ciphertext)
-	if err != nil || len(ciphertext) < 16 {
-		return fmt.Errorf("invalid vault ciphertext")
+	vf, salt, nonce, ciphertext, err := parseVaultFile(raw)
+	if err != nil {
+		return err
 	}
 	key := deriveKey(masterPassword, salt, vf.Argon2)
 	plain, err := decryptAESGCM(key, nonce, ciphertext)
@@ -436,6 +421,126 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	return nil
 }
 
+// parseVaultFile decodes and sanity-checks a vault.enc file without decrypting it.
+func parseVaultFile(raw []byte) (VaultFile, []byte, []byte, []byte, error) {
+	var vf VaultFile
+	if err := json.Unmarshal(raw, &vf); err != nil {
+		return vf, nil, nil, nil, apperr.Wrap(err, "vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	if vf.KDF != "" && vf.KDF != "argon2id" {
+		return vf, nil, nil, nil, apperr.New("vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	if err := validateArgon2Params(vf.Argon2); err != nil {
+		return vf, nil, nil, nil, apperr.Wrap(err, "vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	salt, err := base64.StdEncoding.DecodeString(vf.Salt)
+	if err != nil || len(salt) < 8 {
+		return vf, nil, nil, nil, apperr.New("vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	nonce, err := base64.StdEncoding.DecodeString(vf.Nonce)
+	if err != nil || len(nonce) != 12 {
+		return vf, nil, nil, nil, apperr.New("vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(vf.Ciphertext)
+	if err != nil || len(ciphertext) < 16 {
+		return vf, nil, nil, nil, apperr.New("vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	return vf, salt, nonce, ciphertext, nil
+}
+
+// ExportBackup copies the current encrypted vault.enc to dst. The copy stays
+// encrypted with the master password in effect now.
+func (v *Vault) ExportBackup(dst string) error {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	raw, err := os.ReadFile(v.path)
+	if err != nil {
+		return fmt.Errorf("read vault.enc: %w", err)
+	}
+	return store.WriteFileAtomic(dst, raw, 0o600)
+}
+
+// VerifyBackup checks that raw is a vault file that masterPassword decrypts.
+func VerifyBackup(raw, masterPassword []byte) error {
+	vf, salt, nonce, ciphertext, err := parseVaultFile(raw)
+	if err != nil {
+		return err
+	}
+	key := deriveKey(masterPassword, salt, vf.Argon2)
+	defer clear(key)
+	plain, err := decryptAESGCM(key, nonce, ciphertext)
+	if err != nil {
+		return apperr.New("vault.backup_wrong_password", "wrong master password for this backup")
+	}
+	defer clear(plain)
+	var probe VaultSecrets
+	if err := json.Unmarshal(plain, &probe); err != nil {
+		return apperr.New("vault.file_corrupted", "the vault file is damaged or not an SSHPanel vault")
+	}
+	probe.Zero()
+	return nil
+}
+
+// sideCopyName returns a sibling path for keeping the replaced vault.enc around.
+func (v *Vault) sideCopyName(tag string) string {
+	return fmt.Sprintf("%s.%s-%s", v.path, tag, time.Now().Format("20060102-150405"))
+}
+
+// ImportBackup replaces vault.enc with a verified backup. The current file is
+// kept as vault.enc.before-import-<time>. The vault is locked afterwards; unlock
+// with the backup's master password. Returns the path of the kept copy ("" if
+// there was no vault).
+func (v *Vault) ImportBackup(raw, masterPassword []byte) (string, error) {
+	if err := VerifyBackup(raw, masterPassword); err != nil {
+		return "", err
+	}
+	v.Lock("import_backup")
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	kept := ""
+	if _, err := os.Stat(v.path); err == nil {
+		kept = v.sideCopyName("before-import")
+		if err := os.Rename(v.path, kept); err != nil {
+			return "", err
+		}
+	}
+	if err := store.WriteFileAtomic(v.path, raw, 0o600); err != nil {
+		if kept != "" {
+			_ = os.Rename(kept, v.path)
+		}
+		return "", err
+	}
+	v.zeroLocked()
+	v.state = StateLocked
+	v.failedUnlocks = 0
+	v.unlockBlockedUntil = time.Time{}
+	return kept, nil
+}
+
+// Reset forgets the vault after a lost master password. The encrypted file is
+// moved aside to vault.enc.reset-<time> (never deleted, in case the password is
+// remembered later) and the vault returns to the uninitialized state.
+func (v *Vault) Reset() (string, error) {
+	v.Lock("reset")
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	kept := ""
+	if _, err := os.Stat(v.path); err == nil {
+		kept = v.sideCopyName("reset")
+		if err := os.Rename(v.path, kept); err != nil {
+			return "", err
+		}
+	}
+	v.zeroLocked()
+	v.state = StateUninitialized
+	v.failedUnlocks = 0
+	v.unlockBlockedUntil = time.Time{}
+	return kept, nil
+}
+
 func (v *Vault) Lock(reason string) {
 	v.mu.Lock()
 	if v.state != StateUnlocked {
@@ -451,6 +556,21 @@ func (v *Vault) Lock(reason string) {
 	for _, fn := range callbacks {
 		fn(reason)
 	}
+}
+
+// VerifyMasterPassword checks pwd against the unlocked vault's key.
+func (v *Vault) VerifyMasterPassword(pwd []byte) error {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.state != StateUnlocked {
+		return ErrVaultLocked
+	}
+	k := deriveKey(pwd, v.salt, v.params)
+	defer clear(k)
+	if subtle.ConstantTimeCompare(k, v.masterKey) != 1 {
+		return ErrWrongPassword
+	}
+	return nil
 }
 
 func (v *Vault) ChangeMasterPassword(oldPwd, newPwd []byte) error {

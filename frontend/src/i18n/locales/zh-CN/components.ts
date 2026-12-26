@@ -73,6 +73,23 @@ const components = {
   'components.palette.select': '选择',
   'components.palette.open': '打开',
   'components.palette.summon': '随时唤起',
+  'components.lock.touchId': '使用 Touch ID 解锁',
+  'components.lock.guide1': '主机密码、SSH 私钥和 Git 凭据都用这个主密码加密，只保存在本机。',
+  'components.lock.guide2': '主密码无法找回。忘记后只能重置 Vault，已保存的凭据需要重新录入。',
+  'components.lock.guide3': '建议之后在「设置 → 安全」导出一份加密备份。',
+  'components.lock.restoreLink': '从备份恢复',
+  'components.lock.forgotLink': '忘记主密码？',
+  'components.lock.forgotTitle': '重置 Vault',
+  'components.lock.forgotDesc': '主密码用于加密，SSHPanel 无法找回它。可以按以下顺序处理：',
+  'components.lock.forgotStep1': '再想想常用密码，注意大小写和输入法。',
+  'components.lock.forgotStep2': '如果有导出的备份并记得它的密码，重置后在首次启动页选择「从备份恢复」。',
+  'components.lock.forgotStep3': '都不行时重置：主机、凭据和工作台会清空，需要重新添加。',
+  'components.lock.forgotWarn': '重置后当前数据无法再打开。加密文件会改名保留在数据目录中（不会删除），以后想起密码还能恢复。',
+  'components.lock.forgotTypePh': '输入 RESET 确认',
+  'components.lock.forgotConfirm': '重置 Vault',
+  'components.lock.resetDone': 'Vault 已重置，原文件保留在 {kept}。请设置新的主密码。',
+  'components.lock.restoreTitle': '从备份恢复',
+  'components.lock.restoreDesc': '选择之前导出的 Vault 备份，输入导出时使用的主密码。恢复后直接进入工作台。',
 } satisfies Record<string, string>;
 
 export default components;

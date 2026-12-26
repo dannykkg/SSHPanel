@@ -18,6 +18,39 @@ export interface Settings {
   theme: 'system' | 'dark' | 'light';
   /** '' follows the system language. */
   language?: '' | 'zh-CN' | 'en';
+  /** Terminal font size in px (10-24). */
+  terminalFontSize?: number;
+  /** Keep running in the tray / Dock when the window is closed. */
+  closeToTray?: boolean;
+  /** Background status check interval in minutes; 0 = off. */
+  patrolMinutes: number;
+}
+
+export interface AppInfo {
+  version: string;
+  commit?: string;
+  dataDir: string;
+  releases: string;
+}
+
+export interface UpdateCheckResult {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  url: string;
+  notes?: string;
+}
+
+export interface VaultRestoreResult {
+  keptPath?: string;
+}
+
+export interface BiometricStatus {
+  supported: boolean;
+  available: boolean;
+  kind: string;
+  enrolled: boolean;
+  reason?: string;
 }
 
 export interface HostMeta {

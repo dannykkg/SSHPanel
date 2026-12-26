@@ -30,6 +30,10 @@ export function ChangeMasterPassword(arg1, arg2) {
   return window['go']['main']['App']['ChangeMasterPassword'](arg1, arg2);
 }
 
+export function CheckForUpdate() {
+  return window['go']['main']['App']['CheckForUpdate']();
+}
+
 export function ClearDBConnPassword(arg1) {
   return window['go']['main']['App']['ClearDBConnPassword'](arg1);
 }
@@ -138,6 +142,10 @@ export function DetectNginxDirs(arg1) {
   return window['go']['main']['App']['DetectNginxDirs'](arg1);
 }
 
+export function DisableBiometricUnlock() {
+  return window['go']['main']['App']['DisableBiometricUnlock']();
+}
+
 export function DiscoverHostDBs(arg1) {
   return window['go']['main']['App']['DiscoverHostDBs'](arg1);
 }
@@ -158,6 +166,10 @@ export function DownloadPathsDialog(arg1, arg2) {
   return window['go']['main']['App']['DownloadPathsDialog'](arg1, arg2);
 }
 
+export function EnableBiometricUnlock(arg1) {
+  return window['go']['main']['App']['EnableBiometricUnlock'](arg1);
+}
+
 export function ExportQueryResultDialog(arg1, arg2, arg3) {
   return window['go']['main']['App']['ExportQueryResultDialog'](arg1, arg2, arg3);
 }
@@ -166,12 +178,24 @@ export function ExportRelayMasterBundle(arg1) {
   return window['go']['main']['App']['ExportRelayMasterBundle'](arg1);
 }
 
+export function ExportVaultBackup() {
+  return window['go']['main']['App']['ExportVaultBackup']();
+}
+
 export function GetAgentLogs() {
   return window['go']['main']['App']['GetAgentLogs']();
 }
 
+export function GetAppInfo() {
+  return window['go']['main']['App']['GetAppInfo']();
+}
+
 export function GetApprovedAgentHostIDs() {
   return window['go']['main']['App']['GetApprovedAgentHostIDs']();
+}
+
+export function GetBiometricStatus() {
+  return window['go']['main']['App']['GetBiometricStatus']();
 }
 
 export function GetDockerExecCmd(arg1, arg2, arg3) {
@@ -220,6 +244,10 @@ export function GetVaultState() {
 
 export function GetWindowsSetupScript() {
   return window['go']['main']['App']['GetWindowsSetupScript']();
+}
+
+export function ImportVaultBackup(arg1, arg2) {
+  return window['go']['main']['App']['ImportVaultBackup'](arg1, arg2);
 }
 
 export function InitVault(arg1) {
@@ -518,6 +546,10 @@ export function PgTableSchema(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['PgTableSchema'](arg1, arg2, arg3, arg4);
 }
 
+export function PickVaultBackupFile() {
+  return window['go']['main']['App']['PickVaultBackupFile']();
+}
+
 export function PreviewConfigPatches(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['PreviewConfigPatches'](arg1, arg2, arg3, arg4);
 }
@@ -608,6 +640,10 @@ export function RemoveWorkbenchItem(arg1) {
 
 export function ResetHostKey(arg1) {
   return window['go']['main']['App']['ResetHostKey'](arg1);
+}
+
+export function ResetVault(arg1) {
+  return window['go']['main']['App']['ResetVault'](arg1);
 }
 
 export function ResizeTerminal(arg1, arg2, arg3) {
@@ -832,6 +868,10 @@ export function TouchRecent(arg1, arg2) {
 
 export function UnlockVault(arg1) {
   return window['go']['main']['App']['UnlockVault'](arg1);
+}
+
+export function UnlockWithBiometric() {
+  return window['go']['main']['App']['UnlockWithBiometric']();
 }
 
 export function UnpairLocalNode() {

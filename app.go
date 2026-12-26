@@ -18,6 +18,7 @@ import (
 
 	"sshpanel/internal/agentvault"
 	"sshpanel/internal/apperr"
+	"sshpanel/internal/biometric"
 	"sshpanel/internal/dbclient"
 	"sshpanel/internal/i18n"
 	"sshpanel/internal/localmon"
@@ -213,10 +214,18 @@ func (a *App) updateTrayStatus(st relayNode.AgentStatus) {
 }
 
 func (a *App) shouldHideOnClose(goos string, trayActive bool, nodeRunning bool, nodeState string) bool {
+	return a.shouldHideOnCloseWith(goos, trayActive, nodeRunning, nodeState, false)
+}
+
+// shouldHideOnCloseWith decides whether closing the window hides the app instead
+// of quitting: when the user enabled "close to tray", or while the local Relay
+// node runs in-process.
+func (a *App) shouldHideOnCloseWith(goos string, trayActive bool, nodeRunning bool, nodeState string, closeToTray bool) bool {
 	if a.forceQuit.Load() {
 		return false
 	}
-	if !nodeRunning || nodeState == "external" {
+	keepRunning := closeToTray || (nodeRunning && nodeState != "external")
+	if !keepRunning {
 		return false
 	}
 	// macOS hides the whole app (NSApp hide), which the Dock icon restores, and the
@@ -229,12 +238,14 @@ func (a *App) shouldHideOnClose(goos string, trayActive bool, nodeRunning bool, 
 }
 
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
-	if a.nodeAgent == nil {
-		return false
+	a.saveWindowGeometry()
+	var st relayNode.AgentStatus
+	if a.nodeAgent != nil {
+		st = a.nodeAgent.Status()
 	}
-	st := a.nodeAgent.Status()
 	trayActive := a.tray != nil && a.tray.Active()
-	if a.shouldHideOnClose(runtime.GOOS, trayActive, st.Running, st.State) {
+	closeToTray := a.store != nil && a.store.GetSettings().CloseToTray
+	if a.shouldHideOnCloseWith(runtime.GOOS, trayActive, st.Running, st.State, closeToTray) {
 		if runtime.GOOS == "darwin" {
 			// Dock "Quit" also lands here. If the app is already hidden, the user
 			// is asking for the second time: really quit.
@@ -331,7 +342,16 @@ func (a *App) ChangeMasterPassword(oldPwd, newPwd string) error {
 	ob, nb := []byte(oldPwd), []byte(newPwd)
 	defer clear(ob)
 	defer clear(nb)
-	return a.vault.ChangeMasterPassword(ob, nb)
+	if err := a.vault.ChangeMasterPassword(ob, nb); err != nil {
+		return err
+	}
+	// Keep Touch ID in sync with the new password, or drop it if that fails.
+	if biometric.GetStatus(a.store.DataDir()).Enrolled {
+		if biometric.Enroll(a.store.DataDir(), nb) != nil {
+			biometric.Remove(a.store.DataDir())
+		}
+	}
+	return nil
 }
 
 func (a *App) TouchActivity() {

@@ -15,6 +15,7 @@ interface Props {
   initCmd?: string;
   titleBadge?: string;
   connectNonce: number;
+  fontSize?: number;
   onChangeHost: (hostId: string) => void;
   onClose: () => void;
 }
@@ -41,6 +42,7 @@ export const TerminalDrawer: React.FC<Props> = ({
   initCmd,
   titleBadge,
   connectNonce,
+  fontSize = 13,
   onChangeHost,
   onClose,
 }) => {
@@ -59,7 +61,7 @@ export const TerminalDrawer: React.FC<Props> = ({
     if (!open || !containerRef.current) return;
     const term = new Terminal({
       cursorBlink: true,
-      fontSize: 12.5,
+      fontSize,
       lineHeight: 1.45,
       fontFamily: '"SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace',
       theme: {

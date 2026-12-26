@@ -45,6 +45,10 @@ export const CommandPalette: React.FC<Props> = ({
   const [query, setQuery] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  // The action list is memoized on data only; actions call through this ref so
+  // they always use the latest callbacks (and the app state they close over).
+  const cb = useRef({ onAddService, onAddHost, onOpenTerminal, onOpenAgent, onOpenSettings, onLockVault, onSelectHost, onOpenWorkbenchItem });
+  cb.current = { onAddService, onAddHost, onOpenTerminal, onOpenAgent, onOpenSettings, onLockVault, onSelectHost, onOpenWorkbenchItem };
 
   useEffect(() => {
     if (open) {
@@ -61,19 +65,19 @@ export const CommandPalette: React.FC<Props> = ({
     const gTerm = t('components.palette.groupTerminal');
     const gJump = t('components.palette.groupJump');
     const all: PaletteAction[] = [
-      { group: gAct, label: t('components.palette.addService'), icon: 'plus', run: onAddService },
-      { group: gAct, label: t('components.palette.addHost'), icon: 'server', run: onAddHost },
-      { group: gAct, label: t('components.palette.openTerminal'), hint: '⌃`', icon: 'terminal', run: () => onOpenTerminal() },
-      { group: gAct, label: t('components.palette.aiAuth'), icon: 'bot', run: onOpenAgent },
-      { group: gAct, label: t('components.palette.settings'), hint: '⌘,', icon: 'cog', run: onOpenSettings },
-      { group: gAct, label: t('components.palette.lockVault'), icon: 'lock', run: onLockVault },
+      { group: gAct, label: t('components.palette.addService'), icon: 'plus', run: () => cb.current.onAddService() },
+      { group: gAct, label: t('components.palette.addHost'), icon: 'server', run: () => cb.current.onAddHost() },
+      { group: gAct, label: t('components.palette.openTerminal'), hint: '⌃`', icon: 'terminal', run: () => cb.current.onOpenTerminal() },
+      { group: gAct, label: t('components.palette.aiAuth'), icon: 'bot', run: () => cb.current.onOpenAgent() },
+      { group: gAct, label: t('components.palette.settings'), hint: '⌘,', icon: 'cog', run: () => cb.current.onOpenSettings() },
+      { group: gAct, label: t('components.palette.lockVault'), icon: 'lock', run: () => cb.current.onLockVault() },
       ...hosts.map((h) => ({
         group: t('components.palette.groupHosts'),
         label: h.name,
         hint: h.isLocal ? t('components.palette.localDirect') : h.host,
         icon: h.isLocal ? 'laptop' : 'server',
         hue: h.hue,
-        run: () => onSelectHost(h.id, h.isLocal ? 'database' : 'files'),
+        run: () => cb.current.onSelectHost(h.id, h.isLocal ? 'database' : 'files'),
       })),
       ...workbench.map((w) => ({
         group: t('components.palette.groupWorkspace'),
@@ -81,14 +85,14 @@ export const CommandPalette: React.FC<Props> = ({
         hint: hostMap.get(w.hostId)?.name || '',
         icon: KIND_META[w.kind].icon,
         hue: KIND_META[w.kind].hue,
-        run: () => onOpenWorkbenchItem(w),
+        run: () => cb.current.onOpenWorkbenchItem(w),
       })),
       ...hosts.map((h) => ({
         group: gTerm,
         label: t('components.palette.openTerminalOn', { name: h.name }),
         hint: h.alias,
         icon: 'terminal',
-        run: () => onOpenTerminal(h.id),
+        run: () => cb.current.onOpenTerminal(h.id),
       })),
       ...hosts.flatMap((h) => [
         {
@@ -97,7 +101,7 @@ export const CommandPalette: React.FC<Props> = ({
           hint: 'MySQL / Redis / PG / Mongo',
           icon: 'db',
           hue: '#0ea5e9',
-          run: () => onSelectHost(h.id, 'database'),
+          run: () => cb.current.onSelectHost(h.id, 'database'),
         },
         {
           group: gJump,
@@ -105,7 +109,7 @@ export const CommandPalette: React.FC<Props> = ({
           hint: 'Docker / Compose',
           icon: 'box',
           hue: '#38bdf8',
-          run: () => onSelectHost(h.id, 'containers'),
+          run: () => cb.current.onSelectHost(h.id, 'containers'),
         },
         {
           group: gJump,
@@ -113,7 +117,7 @@ export const CommandPalette: React.FC<Props> = ({
           hint: t('components.palette.sysToolsHint'),
           icon: 'shield',
           hue: '#f59e0b',
-          run: () => onSelectHost(h.id, 'systools'),
+          run: () => cb.current.onSelectHost(h.id, 'systools'),
         },
       ]),
     ];

@@ -905,13 +905,22 @@ func probeWorkbenchItem(
 			status.Detail = i18n.T("services.status.caddy_stopped")
 		}
 	case "nginx":
-		ok, _ := TestNginx(itemCtx, pool, host.ID)
-		if ok {
-			status.Status = "running"
-			status.Detail = i18n.T("services.status.nginx_ok")
-		} else {
-			status.Status = "attention"
-			status.Detail = i18n.T("services.status.nginx_warn")
+		// nginx -t only checks the config; a stopped nginx with a valid config
+		// must not show as running, so check the master process first.
+		alive, _ := pool.Exec(itemCtx, host.ID, "", nginxAliveCmd)
+		switch strings.TrimSpace(lastNonEmptyLine(alive)) {
+		case "inactive":
+			status.Status = "stopped"
+			status.Detail = i18n.T("services.status.nginx_stopped")
+		default:
+			ok, _ := TestNginx(itemCtx, pool, host.ID)
+			if ok {
+				status.Status = "running"
+				status.Detail = i18n.T("services.status.nginx_ok")
+			} else {
+				status.Status = "attention"
+				status.Detail = i18n.T("services.status.nginx_warn")
+			}
 		}
 	case "git":
 		if repo, ok := st.GetGitRepo(it.Target); ok {
@@ -950,6 +959,13 @@ func probeWorkbenchItem(
 	}
 	return status
 }
+
+// nginxAliveCmd prints "active" when an nginx process runs (systemd unit or
+// process name) and "inactive" otherwise. It matches process names only, never
+// full command lines, which would match this very command.
+const nginxAliveCmd = `if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then echo active; ` +
+	`elif pgrep -x nginx >/dev/null 2>&1; then echo active; ` +
+	`elif ps -eo comm= 2>/dev/null | awk '{n=$0; sub(".*/","",n)} n=="nginx"{f=1} END{exit !f}'; then echo active; else echo inactive; fi`
 
 func lastNonEmptyLine(s string) string {
 	lines := strings.Split(s, "\n")

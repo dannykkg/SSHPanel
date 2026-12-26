@@ -17,16 +17,16 @@ import (
 )
 
 type ComposeProject struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	WorkDir     string `json:"workDir"`
-	ConfigFile  string `json:"configFile"`
-	Running     int    `json:"running"`
-	Total       int    `json:"total"`
-	Source      string `json:"source"` // "auto" | "manual"
-	SavedID     string `json:"savedId,omitempty"`
-	ComposeCmd  string `json:"composeCmd,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	WorkDir    string `json:"workDir"`
+	ConfigFile string `json:"configFile"`
+	Running    int    `json:"running"`
+	Total      int    `json:"total"`
+	Source     string `json:"source"` // "auto" | "manual"
+	SavedID    string `json:"savedId,omitempty"`
+	ComposeCmd string `json:"composeCmd,omitempty"`
 }
 
 func detectComposeCmd(ctx context.Context, pool *sshpool.Pool, hostID string) (string, bool, error) {
@@ -49,6 +49,10 @@ func detectComposeCmd(ctx context.Context, pool *sshpool.Pool, hostID string) (s
 
 func ListComposeProjects(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) ([]ComposeProject, error) {
 	composeCmd, _, err := detectComposeCmd(ctx, pool, hostID)
+	if err != nil && strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
+		// Let the UI ask for the sudo password instead of showing an empty list.
+		return nil, err
+	}
 	saved := st.ListComposeProjects(hostID)
 	byName := map[string]*ComposeProject{}
 
@@ -64,11 +68,19 @@ func ListComposeProjects(ctx context.Context, st *store.Store, pool *sshpool.Poo
 	}
 
 	// 2. Also inspect running/stopped containers with compose labels (covers compose v1 & stopped stacks)
-	if containers, cErr := ListDockerContainers(ctx, pool, hostID); cErr == nil {
-		counts := map[string][2]int{} // [running, total]
+	containers, cErr := ListDockerContainers(ctx, pool, hostID)
+	if cErr != nil && strings.Contains(cErr.Error(), "SUDO_PASSWORD_REQUIRED") {
+		return nil, cErr
+	}
+	if cErr == nil {
+		counts := map[string][2]int{}  // [running, total]
+		dirs := map[string][2]string{} // [workDir, configFile] from compose labels
 		for _, c := range containers {
 			if c.ComposeProject == "" {
 				continue
+			}
+			if d := dirs[c.ComposeProject]; d[0] == "" && d[1] == "" {
+				dirs[c.ComposeProject] = [2]string{c.ComposeWorkDir, c.ComposeConfig}
 			}
 			pair := counts[c.ComposeProject]
 			pair[1]++
@@ -78,9 +90,16 @@ func ListComposeProjects(ctx context.Context, st *store.Store, pool *sshpool.Poo
 			counts[c.ComposeProject] = pair
 		}
 		for proj, pair := range counts {
+			d := dirs[proj]
 			if existing, ok := byName[proj]; ok {
 				existing.Running = pair[0]
 				existing.Total = pair[1]
+				if existing.WorkDir == "" {
+					existing.WorkDir = d[0]
+				}
+				if existing.ConfigFile == "" {
+					existing.ConfigFile = d[1]
+				}
 			} else {
 				status := fmt.Sprintf("running(%d/%d)", pair[0], pair[1])
 				if pair[0] == 0 {
@@ -92,6 +111,8 @@ func ListComposeProjects(ctx context.Context, st *store.Store, pool *sshpool.Poo
 					Status:     status,
 					Running:    pair[0],
 					Total:      pair[1],
+					WorkDir:    d[0],
+					ConfigFile: d[1],
 					Source:     "auto",
 					ComposeCmd: composeCmd,
 				}

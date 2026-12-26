@@ -78,7 +78,7 @@ func (p *Pool) StartStream(
 		case sudoRoot:
 			finalCmd = wrapPOSIXStream(cmd)
 		case sudoNoPasswd:
-			finalCmd = "sudo -n -- sh -c " + ShellQuote(wrapPOSIXStream(cmd))
+			finalCmd = sudoPrefix + "-n -- " + sudoEnvPrefix + "sh -c " + ShellQuote(wrapPOSIXStream(cmd))
 		case sudoNeedsPasswd:
 			if len(pwd) == 0 {
 				return "", ErrSudoPasswordRequired
@@ -86,7 +86,7 @@ func (p *Pool) StartStream(
 			sudoPwd = pwd
 			defer clear(sudoPwd)
 			finalCmd = fmt.Sprintf(
-				`IFS= read -r _SP_PW; { printf '%%s\n' "$_SP_PW"; _SP_PW=""; unset _SP_PW; cat; } | sudo -S -p '' -- sh -c %s`,
+				`IFS= read -r _SP_PW; { printf '%%s\n' "$_SP_PW"; _SP_PW=""; unset _SP_PW; cat; } | `+sudoPrefix+`-S -p '' -- `+sudoEnvPrefix+`sh -c %s`,
 				ShellQuote(wrapPOSIXStream(cmd)),
 			)
 		}

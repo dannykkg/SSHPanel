@@ -760,14 +760,9 @@ export const SysToolsTab: React.FC<Props> = ({
                         <button
                           type="button"
                           className="btn btn-sm"
-                          onClick={async () => {
-                            try {
-                              const raw = await api.readTextFile(host.id, c.path);
-                              onOpenFileEditor(host.id, c.path, raw);
-                            } catch (e: any) {
-                              onToast(t('sysTools.readFailed', { err: errorText(e) }), 'error');
-                            }
-                          }}
+                          // The editor reads the file itself and falls back to sudo for
+                          // root-owned configs; a plain read here would fail first.
+                          onClick={() => onOpenFileEditor(host.id, c.path, '')}
                         >
                           {t('sysTools.sup.editConf')}
                         </button>

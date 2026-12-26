@@ -2288,6 +2288,8 @@ export namespace services {
 	    portMappings: DockerPortMapping[];
 	    composeProject?: string;
 	    composeService?: string;
+	    composeWorkDir?: string;
+	    composeConfig?: string;
 	    createdAt: string;
 	    networks: string;
 	
@@ -2306,6 +2308,8 @@ export namespace services {
 	        this.portMappings = this.convertValues(source["portMappings"], DockerPortMapping);
 	        this.composeProject = source["composeProject"];
 	        this.composeService = source["composeService"];
+	        this.composeWorkDir = source["composeWorkDir"];
+	        this.composeConfig = source["composeConfig"];
 	        this.createdAt = source["createdAt"];
 	        this.networks = source["networks"];
 	    }

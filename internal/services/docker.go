@@ -30,8 +30,11 @@ type DockerContainer struct {
 	PortMappings   []DockerPortMapping `json:"portMappings"`
 	ComposeProject string              `json:"composeProject,omitempty"`
 	ComposeService string              `json:"composeService,omitempty"`
-	CreatedAt      string              `json:"createdAt"`
-	Networks       string              `json:"networks"`
+	// Compose labels: let v1 stacks (no `compose ls`) get working dir and config file.
+	ComposeWorkDir string `json:"composeWorkDir,omitempty"`
+	ComposeConfig  string `json:"composeConfig,omitempty"`
+	CreatedAt      string `json:"createdAt"`
+	Networks       string `json:"networks"`
 }
 
 type DockerContainerStats struct {
@@ -187,6 +190,8 @@ func parseDockerPSOutput(out string) []DockerContainer {
 			PortMappings:   parseDockerPorts(r.Ports),
 			ComposeProject: labels["com.docker.compose.project"],
 			ComposeService: labels["com.docker.compose.service"],
+			ComposeWorkDir: labels["com.docker.compose.project.working_dir"],
+			ComposeConfig:  strings.TrimSpace(strings.Split(labels["com.docker.compose.project.config_files"], ",")[0]),
 			CreatedAt:      r.CreatedAt,
 			Networks:       r.Networks,
 		})

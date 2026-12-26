@@ -142,6 +142,36 @@ export const LogViewerModal: React.FC<Props> = ({
     });
   }, [parsed.entries, levelFilter, query]);
 
+  // Raw mode: the search box filters lines (like grep) and highlights matches.
+  const rawMatches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return null;
+    return content.split('\n').filter((line) => line.toLowerCase().includes(q));
+  }, [content, query]);
+
+  const highlight = (line: string, key: number) => {
+    const q = query.trim().toLowerCase();
+    const low = line.toLowerCase();
+    const parts: React.ReactNode[] = [];
+    let i = 0;
+    for (let at = low.indexOf(q); q && at >= 0; at = low.indexOf(q, i)) {
+      if (at > i) parts.push(line.slice(i, at));
+      parts.push(
+        <mark key={at} className="log-hit">
+          {line.slice(at, at + q.length)}
+        </mark>,
+      );
+      i = at + q.length;
+    }
+    parts.push(line.slice(i));
+    return (
+      <React.Fragment key={key}>
+        {parts}
+        {'\n'}
+      </React.Fragment>
+    );
+  };
+
   const counts = useMemo(() => {
     const c = { error: 0, warn: 0, info: 0, debug: 0 };
     for (const e of parsed.entries) {
@@ -618,7 +648,11 @@ export const LogViewerModal: React.FC<Props> = ({
               }}
               className="code p-4 m-0 flex-1 overflow-auto whitespace-pre-wrap selectable"
             >
-              {content || (streamActive ? t('logs.body.waiting') : t('logs.body.noOutput'))}
+              {rawMatches
+                ? rawMatches.length > 0
+                  ? rawMatches.map(highlight)
+                  : t('logs.body.noMatch')
+                : content || (streamActive ? t('logs.body.waiting') : t('logs.body.noOutput'))}
             </pre>
           ) : filteredEntries.length === 0 ? (
             <div className="code p-10 text-center text-[13px] text-[#8a94a8] flex-1">

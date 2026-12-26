@@ -40,7 +40,7 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 		in = append(in, '\n')
 		defer clear(in)
 
-		out, err := p.ExecWithStdin(ctx, hostID, "", "sudo -k -S -p '' -- true 2>&1", in)
+		out, err := p.ExecWithStdin(ctx, hostID, "", sudoPrefix + "-k -S -p '' -- true 2>&1", in)
 		if err != nil {
 			msg := strings.TrimSpace(out)
 			if msg == "" {
@@ -90,7 +90,7 @@ func (p *Pool) SetHostSudoPassword(ctx context.Context, hostID string, password 
 	in = append(in, '\n')
 	defer clear(in)
 
-	out, err := p.ExecWithStdin(ctx, hostID, "", "sudo -k -S -p '' -- true 2>&1", in)
+	out, err := p.ExecWithStdin(ctx, hostID, "", sudoPrefix + "-k -S -p '' -- true 2>&1", in)
 	if err != nil {
 		msg := strings.TrimSpace(out)
 		if msg == "" {
@@ -219,13 +219,10 @@ func (p *Pool) ExecSudoWithStdin(ctx context.Context, hostID, workdir, cmd strin
 		return p.ExecWithStdin(ctx, hostID, workdir, cmd, stdinData)
 	}
 
-	inner := cmd
-	if workdir != "" {
-		inner = "cd " + ShellQuote(workdir) + " && " + cmd
-	}
+	inner := sudoInnerCmd(workdir, cmd)
 
 	if mode == sudoNoPasswd {
-		return p.ExecWithStdin(ctx, hostID, "", "sudo -n -- sh -c "+ShellQuote(inner), stdinData)
+		return p.ExecWithStdin(ctx, hostID, "", sudoPrefix+"-n -- "+sudoEnvPrefix+"sh -c "+ShellQuote(inner), stdinData)
 	}
 
 	if len(pwd) == 0 {
@@ -239,13 +236,13 @@ func (p *Pool) ExecSudoWithStdin(ctx context.Context, hostID, workdir, cmd strin
 
 	if len(stdinData) == 0 {
 		wrapped = fmt.Sprintf(
-			`IFS= read -r _SP_PW && printf '%%s\n' "$_SP_PW" | { _SP_PW=""; unset _SP_PW; sudo -S -p '' -- sh -c %s; }`,
+			`IFS= read -r _SP_PW && printf '%%s\n' "$_SP_PW" | { _SP_PW=""; unset _SP_PW; `+sudoPrefix+`-S -p '' -- `+sudoEnvPrefix+`sh -c %s; }`,
 			ShellQuote(inner),
 		)
 	} else {
 		payload.Write(stdinData)
 		wrapped = fmt.Sprintf(
-			`IFS= read -r _SP_PW; umask 077; _SP_STG="$(mktemp /tmp/.sshpanel_stg_XXXXXX)"; chmod 600 "$_SP_STG"; trap 'rm -f "$_SP_STG"' EXIT; cat > "$_SP_STG"; printf '%%s\n' "$_SP_PW" | { _SP_PW=""; unset _SP_PW; sudo -S -p '' -- sh -c %s _ "$_SP_STG"; }`,
+			`IFS= read -r _SP_PW; umask 077; _SP_STG="$(mktemp /tmp/.sshpanel_stg_XXXXXX)"; chmod 600 "$_SP_STG"; trap 'rm -f "$_SP_STG"' EXIT; cat > "$_SP_STG"; printf '%%s\n' "$_SP_PW" | { _SP_PW=""; unset _SP_PW; `+sudoPrefix+`-S -p '' -- `+sudoEnvPrefix+`sh -c %s _ "$_SP_STG"; }`,
 			ShellQuote(`exec 0<"$1"; `+inner),
 		)
 	}
@@ -278,6 +275,26 @@ func (p *Pool) clearHostSudoPassword(hostID string) {
 		pc.sudoPwd = nil
 		pc.mu.Unlock()
 	}
+}
+
+// sudoPrefix runs sudo with the C locale so its own messages ("Sorry, try again")
+// are English on any server language; isSudoAuthFailure depends on that.
+const sudoPrefix = "LC_ALL=C sudo "
+
+// sudoEnvPrefix carries the caller's PATH (already extended by wrapLoginPathCmd)
+// into the root shell; sudo's secure_path would otherwise hide tools in
+// /usr/local/nginx/sbin, nvm, etc. It runs as root through env(1), so it does not
+// need sudo's env_keep / SETENV.
+const sudoEnvPrefix = `env PATH="$PATH" `
+
+// sudoInnerCmd is the command sudo runs. Output stays in the C locale so the
+// parsers that read it (ufw, systemctl, ss, ...) see English text.
+func sudoInnerCmd(workdir, cmd string) string {
+	inner := "export LC_ALL=C; " + cmd
+	if workdir != "" {
+		inner = "export LC_ALL=C; cd " + ShellQuote(workdir) + " && " + cmd
+	}
+	return inner
 }
 
 func isSudoAuthFailure(out string) bool {

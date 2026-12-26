@@ -419,8 +419,11 @@ const TerminalPane = forwardRef<
         api.closeTerminal(sidRef.current).catch(() => {});
         sidRef.current = '';
       }
-      term.dispose();
       termRef.current = null;
+      // xterm queues a viewport sync right after open(); disposing before it runs
+      // throws "reading 'dimensions'" (seen with StrictMode remounts and quickly
+      // closed tabs). Let pending timers run first.
+      window.setTimeout(() => term.dispose(), 50);
     };
   }, []);
 

@@ -33,20 +33,32 @@ type GPUMetric struct {
 }
 
 type HostMetrics struct {
-	HostID    string          `json:"hostId"`
-	Online    bool            `json:"online"`
-	CPU       int             `json:"cpu"`
-	MemUsed   string          `json:"memUsed"`
-	MemTotal  string          `json:"memTotal"`
-	MemPct    int             `json:"memPct"`
-	DiskPct   int             `json:"diskPct"`
-	DiskTotal string          `json:"diskTotal"`
-	LatencyMs int64           `json:"latencyMs"`
-	OSName    string          `json:"osName,omitempty"`
-	OSFamily  string          `json:"osFamily,omitempty"`
-	GPUs      []GPUMetric     `json:"gpus,omitempty"`
-	Error     string          `json:"error,omitempty"`
-	ErrorInfo *apperr.Payload `json:"errorInfo,omitempty"`
+	HostID    string      `json:"hostId"`
+	Online    bool        `json:"online"`
+	CPU       int         `json:"cpu"`
+	MemUsed   string      `json:"memUsed"`
+	MemTotal  string      `json:"memTotal"`
+	MemPct    int         `json:"memPct"`
+	DiskPct   int         `json:"diskPct"`
+	DiskTotal string      `json:"diskTotal"`
+	LatencyMs int64       `json:"latencyMs"`
+	OSName    string      `json:"osName,omitempty"`
+	OSFamily  string      `json:"osFamily,omitempty"`
+	GPUs      []GPUMetric `json:"gpus,omitempty"`
+	// Load is the 1/5/15 minute load average (Linux / macOS).
+	Load      []float64 `json:"load,omitempty"`
+	UptimeSec int64     `json:"uptimeSec,omitempty"`
+	// NetRxBps / NetTxBps are bytes per second over physical interfaces since the
+	// previous sample; NetSampled is false until two samples exist.
+	NetRxBps   int64 `json:"netRxBps"`
+	NetTxBps   int64 `json:"netTxBps"`
+	NetSampled bool  `json:"netSampled,omitempty"`
+	// Month traffic from vnstat when the server has it (no agent of our own).
+	MonthRx    uint64          `json:"monthRx,omitempty"`
+	MonthTx    uint64          `json:"monthTx,omitempty"`
+	MonthLabel string          `json:"monthLabel,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	ErrorInfo  *apperr.Payload `json:"errorInfo,omitempty"`
 }
 
 type TestConnectResult struct {
@@ -72,6 +84,8 @@ type pooledConn struct {
 	stopKeep    chan struct{}
 	latencyMs   int64
 	lastCPU     *cpuSample
+	lastNet     *netSample
+	vnstat      vnstatCache
 	sudoMode    int    // 0=unknown, 1=root, 2=nopasswd, 3=needs_password
 	sudoPwd     []byte // session-only memory, zeroed on close/lock
 }
@@ -1004,18 +1018,27 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 	if res.OSFamily == "windows" {
 		return p.collectWindowsMetrics(ctx, hostID, res)
 	}
+	if res.OSFamily == "darwin" {
+		return p.collectDarwinMetrics(ctx, pc, hostID, res)
+	}
 
 	pc.mu.Lock()
 	hasPrev := pc.lastCPU != nil
+	wantVnstat := time.Since(pc.vnstat.at) > vnstatTTL
 	pc.mu.Unlock()
 
 	gpuProbe := `; echo "===GPU==="; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null || true`
+	common := `echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'; ` +
+		`echo "===LOAD==="; cat /proc/loadavg 2>/dev/null; echo "===UP==="; cat /proc/uptime 2>/dev/null; echo "===UNAME==="; uname -s 2>/dev/null`
+	if wantVnstat {
+		common += `; echo "===VNSTAT==="; if command -v vnstat >/dev/null 2>&1; then vnstat --json m 2>/dev/null || vnstat --json 2>/dev/null; fi`
+	}
 	var script string
 	if hasPrev {
-		script = `echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'` + gpuProbe
+		script = `echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===NET1==="; cat /proc/net/dev 2>/dev/null; ` + common + gpuProbe
 	} else {
-		// First sample: 250ms dual-sample inside one command for immediate accurate CPU%
-		script = `echo "===STAT0==="; head -n1 /proc/stat 2>/dev/null; sleep 0.25; echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===MEM==="; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null; echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===OS==="; grep -m1 '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"'` + gpuProbe
+		// First sample: 250ms dual-sample inside one command for immediate accurate CPU% and speed
+		script = `echo "===STAT0==="; head -n1 /proc/stat 2>/dev/null; echo "===NET0==="; cat /proc/net/dev 2>/dev/null; sleep 0.25; echo "===STAT1==="; head -n1 /proc/stat 2>/dev/null; echo "===NET1==="; cat /proc/net/dev 2>/dev/null; ` + common + gpuProbe
 	}
 
 	out, err := p.Exec(ctx, hostID, "", script)
@@ -1026,6 +1049,16 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 
 	res.Online = true
 	sections := parseSections(out)
+
+	// A host recorded as Linux that is really macOS has no /proc: switch it to the
+	// Darwin collector instead of reporting 0% CPU and no memory.
+	if strings.TrimSpace(sections["UNAME"]) == "Darwin" && strings.TrimSpace(sections["STAT1"]) == "" {
+		_ = p.store.UpdateHostPlatform(hostID, "", "darwin", "")
+		res.OSFamily = "darwin"
+		return p.collectDarwinMetrics(ctx, pc, hostID, HostMetrics{HostID: hostID, LatencyMs: res.LatencyMs, OSFamily: "darwin"})
+	}
+
+	p.applyLoadNetVnstat(pc, &res, sections, time.Now())
 
 	var s0, s1 *cpuSample
 	if line, ok := sections["STAT0"]; ok {
@@ -1090,6 +1123,90 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 		res.GPUs = ParseNvidiaSMICSV(gpuOut)
 	}
 
+	return res
+}
+
+// applyLoadNetVnstat fills load, uptime, network speed and vnstat month traffic
+// from parsed sections (NET0/NET1 from /proc/net/dev; NET1 alone uses the
+// previous sample kept on the connection).
+func (p *Pool) applyLoadNetVnstat(pc *pooledConn, res *HostMetrics, sections map[string]string, now time.Time) {
+	if l, ok := parseLoadavg(sections["LOAD"]); ok {
+		res.Load = l[:]
+	}
+	if up := parseUptime(sections["UP"]); up > 0 {
+		res.UptimeSec = up
+	}
+	pc.mu.Lock()
+	defer pc.mu.Unlock()
+	if rx1, tx1, ok := parseProcNetDev(sections["NET1"]); ok {
+		cur := netSample{rx: rx1, tx: tx1, at: now}
+		if rx0, tx0, ok0 := parseProcNetDev(sections["NET0"]); ok0 {
+			// The in-command pair is 250ms apart.
+			res.NetRxBps, res.NetTxBps = netRate(netSample{rx: rx0, tx: tx0, at: now.Add(-250 * time.Millisecond)}, cur)
+			res.NetSampled = true
+		} else if pc.lastNet != nil {
+			res.NetRxBps, res.NetTxBps = netRate(*pc.lastNet, cur)
+			res.NetSampled = true
+		}
+		pc.lastNet = &cur
+	}
+	if raw, asked := sections["VNSTAT"]; asked {
+		rx, tx, month, ok := parseVnstatJSON(raw)
+		pc.vnstat = vnstatCache{rx: rx, tx: tx, month: month, ok: ok, at: now}
+	}
+	if pc.vnstat.ok {
+		res.MonthRx, res.MonthTx, res.MonthLabel = pc.vnstat.rx, pc.vnstat.tx, pc.vnstat.month
+	}
+}
+
+// collectDarwinMetrics samples a remote macOS host with stock tools (no /proc).
+func (p *Pool) collectDarwinMetrics(ctx context.Context, pc *pooledConn, hostID string, res HostMetrics) HostMetrics {
+	script := `export LC_ALL=C; echo "===CPU==="; ps -A -o %cpu= 2>/dev/null; echo "===NCPU==="; sysctl -n hw.ncpu 2>/dev/null; ` +
+		`echo "===MEMSIZE==="; sysctl -n hw.memsize 2>/dev/null; echo "===VMSTAT==="; vm_stat 2>/dev/null; ` +
+		`echo "===DISK==="; df -Pk / 2>/dev/null | tail -n1; echo "===LOAD==="; sysctl -n vm.loadavg 2>/dev/null; ` +
+		`echo "===BOOT==="; sysctl -n kern.boottime 2>/dev/null; echo "===NET1==="; netstat -ibn 2>/dev/null; ` +
+		`echo "===OS==="; echo "$(sw_vers -productName 2>/dev/null) $(sw_vers -productVersion 2>/dev/null)"`
+	out, err := p.Exec(ctx, hostID, "", script)
+	if err != nil && out == "" {
+		res.Error, res.ErrorInfo = err.Error(), apperr.ToPayload(err)
+		return res
+	}
+	res.Online = true
+	sec := parseSections(out)
+	now := time.Now()
+	if cpu, ok := parseDarwinCPU(sec["CPU"], sec["NCPU"]); ok {
+		res.CPU = cpu
+	}
+	if used, total, ok := parseDarwinMem(sec["MEMSIZE"], sec["VMSTAT"]); ok {
+		res.MemPct = int(used * 100 / total)
+		res.MemUsed = fmt.Sprintf("%.1fG", float64(used)/1024/1024/1024)
+		res.MemTotal = fmt.Sprintf("%.1fG", float64(total)/1024/1024/1024)
+	}
+	if f := strings.Fields(sec["DISK"]); len(f) >= 5 {
+		totalKB, _ := strconv.ParseUint(f[1], 10, 64)
+		res.DiskPct, _ = strconv.Atoi(strings.TrimSuffix(f[4], "%"))
+		if totalKB > 0 {
+			res.DiskTotal = fmt.Sprintf("%.0f GB", float64(totalKB)/1024/1024)
+		}
+	}
+	if l, ok := parseLoadavg(sec["LOAD"]); ok {
+		res.Load = l[:]
+	}
+	res.UptimeSec = parseBoottime(sec["BOOT"], now)
+	if rx, tx, ok := parseNetstatIbn(sec["NET1"]); ok {
+		cur := netSample{rx: rx, tx: tx, at: now}
+		pc.mu.Lock()
+		if pc.lastNet != nil {
+			res.NetRxBps, res.NetTxBps = netRate(*pc.lastNet, cur)
+			res.NetSampled = true
+		}
+		pc.lastNet = &cur
+		pc.mu.Unlock()
+	}
+	if osName := strings.TrimSpace(sec["OS"]); osName != "" {
+		res.OSName = osName
+		_ = p.store.UpdateHostOS(hostID, osName)
+	}
 	return res
 }
 

@@ -217,7 +217,7 @@ export const HostModal: React.FC<{
     if (!editHost) {
       if (next === 'windows' && username === 'root') {
         setUsername('Administrator');
-      } else if (next === 'linux' && username === 'Administrator') {
+      } else if (next !== 'windows' && username === 'Administrator') {
         setUsername('root');
       }
     }
@@ -384,6 +384,14 @@ export const HostModal: React.FC<{
             >
               <Icon name="laptop" className="w-3.5 h-3.5" />
               {t('modals.host.windowsOpt')}
+            </button>
+            <button
+              type="button"
+              className={osFamily === 'darwin' ? 'on' : ''}
+              onClick={() => handleSelectOSFamily('darwin')}
+            >
+              <Icon name="laptop" className="w-3.5 h-3.5" />
+              macOS
             </button>
           </div>
         </div>

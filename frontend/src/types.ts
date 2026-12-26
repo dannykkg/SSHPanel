@@ -249,6 +249,16 @@ export interface HostMetrics {
   osName?: string;
   osFamily?: string;
   gpus?: GPUMetric[];
+  /** 1 / 5 / 15 minute load average. */
+  load?: number[];
+  uptimeSec?: number;
+  netRxBps: number;
+  netTxBps: number;
+  netSampled?: boolean;
+  /** Current month traffic in bytes, from vnstat on the server when installed. */
+  monthRx?: number;
+  monthTx?: number;
+  monthLabel?: string;
   error?: string;
   errorInfo?: ErrorPayload;
 }

@@ -36,7 +36,7 @@ import { SysToolsTab } from './SysToolsTab';
 import { LocalMonitorTab } from './LocalMonitorTab';
 import { WindowsDevTab } from './WindowsDevTab';
 import { ServiceCard, ServiceGrid, type ServiceCardActions } from '../components/ServiceCard';
-import { useI18n } from '../i18n';
+import { t as ti, useI18n } from '../i18n';
 import { errorText, hasErrorCode, hasErrorMarker, payloadText } from '../i18n/errors';
 
 export type HostTab =
@@ -108,8 +108,41 @@ function fileHue(name: string): string {
   return '#94a3b8';
 }
 
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const u = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < u.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 100 ? 0 : 1)} ${u[i]}`;
+}
+
+function formatBytesRate(bps: number): string {
+  return `${formatBytes(Math.max(0, Math.round(bps || 0)))}/s`;
+}
+
+function formatUptime(sec: number): string {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return ti('hostDetail.metric.uptimeDH', { d, h });
+  if (h > 0) return ti('hostDetail.metric.uptimeHM', { h, m });
+  return ti('hostDetail.metric.uptimeM', { m });
+}
+
 const LatencySparkline: React.FC<{ points: number[] }> = ({ points }) => {
-  const arr = points.length >= 2 ? points : [18, 16, 17, 15, 16];
+  // No samples yet (or offline): draw an empty baseline instead of made-up data.
+  if (points.length < 2) {
+    return (
+      <svg viewBox="0 0 100 28" preserveAspectRatio="none" className="w-full h-8 mt-2" aria-hidden>
+        <line x1="0" y1="24" x2="100" y2="24" stroke="var(--line-2)" strokeDasharray="2 3" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+      </svg>
+    );
+  }
+  const arr = points;
   const max = Math.max(...arr, 30);
   const coords = arr
     .map((v, i) => {
@@ -1057,7 +1090,9 @@ export const HostDetailView: React.FC<Props> = ({
                   ? (localLive!.system.osName || '').toLowerCase().includes('windows') && localLive!.system.load1 === 0
                     ? t('hostDetail.metric.cores', { n: localLive!.system.logicalCores })
                     : `Load ${localLive!.system.load1.toFixed(1)}`
-                  : t('hostDetail.metric.liveDelta'),
+                  : online && metrics?.load && metrics.load.length >= 3
+                    ? `Load ${metrics.load.map((v) => v.toFixed(2)).join(' / ')}`
+                    : t('hostDetail.metric.liveDelta'),
               ],
               [
                 t('hostDetail.metric.memory'),
@@ -1143,6 +1178,42 @@ export const HostDetailView: React.FC<Props> = ({
           </section>
         );
       })()}
+
+      {/* Network / uptime / monthly traffic, read over SSH (no agent on the server) */}
+      {!host.isLocal && online && metrics && (metrics.netSampled || metrics.uptimeSec || metrics.monthLabel) && (
+        <section className="panel px-4 py-3 flex flex-wrap items-center gap-x-8 gap-y-2 text-[13px]">
+          <span className="flex items-center gap-2">
+            <span className="text-[var(--mut)]">{t('hostDetail.metric.netSpeed')}</span>
+            {metrics.netSampled ? (
+              <span className="mono num">
+                <span style={{ color: '#38bdf8' }}>↓ {formatBytesRate(metrics.netRxBps)}</span>
+                <span className="text-[var(--mut)] mx-1.5">·</span>
+                <span style={{ color: '#a78bfa' }}>↑ {formatBytesRate(metrics.netTxBps)}</span>
+              </span>
+            ) : (
+              <span className="text-[var(--mut)]">{t('hostDetail.metric.netWaiting')}</span>
+            )}
+          </span>
+          {!!metrics.uptimeSec && (
+            <span className="flex items-center gap-2">
+              <span className="text-[var(--mut)]">{t('hostDetail.metric.uptime')}</span>
+              <span className="num">{formatUptime(metrics.uptimeSec)}</span>
+            </span>
+          )}
+          {metrics.monthLabel ? (
+            <span className="flex items-center gap-2" title={t('hostDetail.metric.monthTrafficTip')}>
+              <span className="text-[var(--mut)]">{t('hostDetail.metric.monthTraffic', { month: metrics.monthLabel })}</span>
+              <span className="mono num">
+                ↓ {formatBytes(metrics.monthRx || 0)} · ↑ {formatBytes(metrics.monthTx || 0)}
+              </span>
+            </span>
+          ) : (
+            <span className="text-[12px] text-[var(--mut)]" title={t('hostDetail.metric.vnstatHintTip')}>
+              {t('hostDetail.metric.vnstatHint')}
+            </span>
+          )}
+        </section>
+      )}
 
       {/* GPU Metrics Strip (NVIDIA nvidia-smi, Linux + Windows) */}
       {online && metrics?.gpus && metrics.gpus.length > 0 && (

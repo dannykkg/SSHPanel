@@ -3249,6 +3249,14 @@ export namespace sshpool {
 	    osName?: string;
 	    osFamily?: string;
 	    gpus?: GPUMetric[];
+	    load?: number[];
+	    uptimeSec?: number;
+	    netRxBps: number;
+	    netTxBps: number;
+	    netSampled?: boolean;
+	    monthRx?: number;
+	    monthTx?: number;
+	    monthLabel?: string;
 	    error?: string;
 	    errorInfo?: apperr.Payload;
 	
@@ -3270,6 +3278,14 @@ export namespace sshpool {
 	        this.osName = source["osName"];
 	        this.osFamily = source["osFamily"];
 	        this.gpus = this.convertValues(source["gpus"], GPUMetric);
+	        this.load = source["load"];
+	        this.uptimeSec = source["uptimeSec"];
+	        this.netRxBps = source["netRxBps"];
+	        this.netTxBps = source["netTxBps"];
+	        this.netSampled = source["netSampled"];
+	        this.monthRx = source["monthRx"];
+	        this.monthTx = source["monthTx"];
+	        this.monthLabel = source["monthLabel"];
 	        this.error = source["error"];
 	        this.errorInfo = this.convertValues(source["errorInfo"], apperr.Payload);
 	    }

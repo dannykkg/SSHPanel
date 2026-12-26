@@ -269,6 +269,16 @@ const hostDetail: Record<keyof typeof zh, string> = {
   'hostDetail.transfer.preparing': 'Preparing…',
   'hostDetail.transfer.cancelTitle': 'Cancel this transfer',
   'hostDetail.transfer.canceling': 'Canceling…',
+  'hostDetail.metric.netSpeed': 'Network',
+  'hostDetail.metric.netWaiting': 'Waiting for the next sample…',
+  'hostDetail.metric.uptime': 'Uptime',
+  'hostDetail.metric.uptimeDH': '{d}d {h}h',
+  'hostDetail.metric.uptimeHM': '{h}h {m}m',
+  'hostDetail.metric.uptimeM': '{m} min',
+  'hostDetail.metric.monthTraffic': '{month} traffic',
+  'hostDetail.metric.monthTrafficTip': 'From vnstat on the server; SSHPanel installs nothing on servers',
+  'hostDetail.metric.vnstatHint': 'Install vnstat to see monthly traffic',
+  'hostDetail.metric.vnstatHintTip': 'Read automatically when the server has vnstat (e.g. apt install vnstat); SSHPanel itself installs no agent',
 };
 
 export default hostDetail;

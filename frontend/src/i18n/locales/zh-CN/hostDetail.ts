@@ -268,6 +268,16 @@ const hostDetail = {
   'hostDetail.transfer.preparing': '准备中…',
   'hostDetail.transfer.cancelTitle': '中途取消本次传输',
   'hostDetail.transfer.canceling': '取消中…',
+  'hostDetail.metric.netSpeed': '网速',
+  'hostDetail.metric.netWaiting': '等待下一次采样…',
+  'hostDetail.metric.uptime': '已运行',
+  'hostDetail.metric.uptimeDH': '{d} 天 {h} 小时',
+  'hostDetail.metric.uptimeHM': '{h} 小时 {m} 分',
+  'hostDetail.metric.uptimeM': '{m} 分钟',
+  'hostDetail.metric.monthTraffic': '{month} 流量',
+  'hostDetail.metric.monthTrafficTip': '来自服务器上的 vnstat，SSHPanel 不在服务器上安装任何程序',
+  'hostDetail.metric.vnstatHint': '装上 vnstat 可显示月流量',
+  'hostDetail.metric.vnstatHintTip': '服务器上已有 vnstat 时自动读取（如 apt install vnstat），SSHPanel 自身不装任何 Agent',
 } satisfies Record<string, string>;
 
 export default hostDetail;

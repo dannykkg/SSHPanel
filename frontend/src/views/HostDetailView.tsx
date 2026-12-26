@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { IS_MAC, IS_WINDOWS } from '../utils/platform';
 import { api, onEvent } from '../api/backend';
 import { isSudoRequiredError } from '../components/SudoPasswordModal';
 import type {
@@ -178,6 +179,8 @@ export const HostDetailView: React.FC<Props> = ({
     !host.isLocal &&
     (host.osFamily === 'windows' ||
       (!host.osFamily && (host.osName || '').toLowerCase().includes('windows')));
+  // The built-in local node running on Windows: Windows tools, no Linux nginx/firewall tabs.
+  const isLocalWindows = host.isLocal && IS_WINDOWS;
 
   // Files state (scoped to host.id so switching hosts never sends the previous host's cwd)
   const defaultDirForHost = initialDir || (isWindows ? '/C:/' : '/');
@@ -805,7 +808,16 @@ export const HostDetailView: React.FC<Props> = ({
 
   const physName = netStatus?.physIface || t('hostDetail.physIface');
   const online = metrics?.online ?? false;
-  const baseTabs: [HostTab, string, string][] = host.isLocal
+  const baseTabs: [HostTab, string, string][] = isLocalWindows
+    ? [
+        ['database', 'db', t('hostDetail.tab.database')],
+        ['monitor', 'activity', t('hostDetail.tab.monitor')],
+        ['windows', 'cpu', t('hostDetail.tab.windows')],
+        ['containers', 'box', t('hostDetail.tab.containers')],
+        ['pm2', 'zap', 'PM2'],
+        ['git', 'git', t('hostDetail.tab.git')],
+      ]
+    : host.isLocal
     ? [
         ['database', 'db', t('hostDetail.tab.database')],
         ['monitor', 'activity', t('hostDetail.tab.monitor')],
@@ -899,6 +911,7 @@ export const HostDetailView: React.FC<Props> = ({
         <div className="flex items-center gap-2">
           {!host.isLocal && (
             <>
+              {IS_MAC && (
               <label
                 className="flex items-center gap-2.5 h-8 pl-3 pr-2 rounded-[10px] bg-[var(--s2)] border hair text-[13px] cursor-pointer"
                 title={t('hostDetail.header.bypassTunTitle')}
@@ -912,6 +925,7 @@ export const HostDetailView: React.FC<Props> = ({
                   onChange={onToggleBypassTun}
                 />
               </label>
+              )}
               <button onClick={onEditHost} className="btn btn-secondary btn-icon" title={t('hostDetail.header.editHost')}>
                 <Icon name="edit" className="w-4 h-4" />
               </button>
@@ -1108,7 +1122,7 @@ export const HostDetailView: React.FC<Props> = ({
                       )}
                     </span>
                     <span className="text-[12px] text-[var(--mut)]">
-                      {host.bypassTun ? t('hostDetail.metric.viaIface', { iface: physName }) : t('hostDetail.metric.systemRoute')}
+                      {host.bypassTun && IS_MAC ? t('hostDetail.metric.viaIface', { iface: physName }) : t('hostDetail.metric.systemRoute')}
                     </span>
                   </>
                 )}
@@ -2211,11 +2225,12 @@ export const HostDetailView: React.FC<Props> = ({
       )}
 
       {/* TAB: WINDOWS WSL 2 & SERVICES */}
-      {activeTab === 'windows' && isWindows && (
+      {activeTab === 'windows' && (isWindows || isLocalWindows) && (
         <WindowsDevTab
           host={host}
           onOpenExecTerminal={onOpenExecTerminal}
           onToast={onToast}
+          onRequestConfirm={onRequestConfirm}
         />
       )}
 

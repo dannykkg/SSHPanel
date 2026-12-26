@@ -98,7 +98,7 @@ const app = {
   'app.top.activeIface': '当前活跃物理网卡 {phys} ({ip})',
   'app.top.direct': '{phys} 直连',
   'app.top.terminal': '终端  ⌃`',
-  'app.top.settings': '设置  ⌘,',
+  'app.top.settings': '设置  {mod},',
   'app.pin.detecting': '正在识别 {label} 的目录、配置与端口…',
   'app.pin.addedWithConfig': '已将「{label}」加入工作台（自动识别配置 {file}）',
   'app.pin.added': '已将「{label}」加入工作台',

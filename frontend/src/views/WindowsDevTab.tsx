@@ -4,14 +4,19 @@ import type { HostMeta, TmuxSession, WindowsService, WSLDistro, ToastLevel } fro
 import { Icon } from '../components/Icons';
 import { useI18n } from '../i18n';
 import { errorText } from '../i18n/errors';
+import type { ConfirmActionSpec } from '../components/ConfirmActionModal';
 
 interface Props {
   host: HostMeta;
   onOpenExecTerminal: (hostId: string, cwd: string, initCmd: string, badge: string) => void;
   onToast: (msg: string, level?: ToastLevel) => void;
+  onRequestConfirm: (spec: ConfirmActionSpec) => void;
 }
 
-export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToast }) => {
+// Services whose stop/restart can cut the connection SSHPanel itself runs over.
+const CRITICAL_WIN_SERVICES = new Set(['sshd', 'ssh-agent', 'termservice', 'winrm', 'lanmanserver', 'dnscache', 'dhcp', 'nlasvc', 'mpssvc']);
+
+export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToast, onRequestConfirm }) => {
   const { t } = useI18n();
   const [distros, setDistros] = useState<WSLDistro[]>([]);
   const [loadingWsl, setLoadingWsl] = useState(false);
@@ -80,7 +85,24 @@ export const WindowsDevTab: React.FC<Props> = ({ host, onOpenExecTerminal, onToa
     loadServices();
   }, [host.id]);
 
-  const handleControlService = async (name: string, action: 'start' | 'stop' | 'restart') => {
+  const handleControlService = (name: string, action: 'start' | 'stop' | 'restart') => {
+    if (action === 'start') {
+      void runControlService(name, action);
+      return;
+    }
+    const critical = CRITICAL_WIN_SERVICES.has(name.toLowerCase());
+    onRequestConfirm({
+      title: t(action === 'stop' ? 'sysTools.win.confirmStopTitle' : 'sysTools.win.confirmRestartTitle', { name }),
+      description: critical ? t('sysTools.win.confirmCriticalDesc', { name }) : t('sysTools.win.confirmDesc'),
+      risk: critical || action === 'stop' ? 'danger' : 'warning',
+      hostLabel: host.name,
+      targetLabel: name,
+      commandPreview: `${action === 'stop' ? 'Stop-Service' : 'Restart-Service'} -Name '${name}' -Force`,
+      onConfirm: () => runControlService(name, action),
+    });
+  };
+
+  const runControlService = async (name: string, action: 'start' | 'stop' | 'restart') => {
     setBusySvc(`${name}:${action}`);
     try {
       await api.controlWindowsService(host.id, name, action);

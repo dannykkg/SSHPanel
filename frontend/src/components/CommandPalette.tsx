@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { IS_MAC, MOD } from '../utils/platform';
 import type { HostMeta, WorkbenchItem } from '../types';
 import { Icon, KIND_META, Tile } from './Icons';
 import { useI18n } from '../i18n';
@@ -67,9 +68,9 @@ export const CommandPalette: React.FC<Props> = ({
     const all: PaletteAction[] = [
       { group: gAct, label: t('components.palette.addService'), icon: 'plus', run: () => cb.current.onAddService() },
       { group: gAct, label: t('components.palette.addHost'), icon: 'server', run: () => cb.current.onAddHost() },
-      { group: gAct, label: t('components.palette.openTerminal'), hint: '⌃`', icon: 'terminal', run: () => cb.current.onOpenTerminal() },
+      { group: gAct, label: t('components.palette.openTerminal'), hint: IS_MAC ? '⌃`' : 'Ctrl+`', icon: 'terminal', run: () => cb.current.onOpenTerminal() },
       { group: gAct, label: t('components.palette.aiAuth'), icon: 'bot', run: () => cb.current.onOpenAgent() },
-      { group: gAct, label: t('components.palette.settings'), hint: '⌘,', icon: 'cog', run: () => cb.current.onOpenSettings() },
+      { group: gAct, label: t('components.palette.settings'), hint: `${MOD},`, icon: 'cog', run: () => cb.current.onOpenSettings() },
       { group: gAct, label: t('components.palette.lockVault'), icon: 'lock', run: () => cb.current.onLockVault() },
       ...hosts.map((h) => ({
         group: t('components.palette.groupHosts'),
@@ -220,7 +221,7 @@ export const CommandPalette: React.FC<Props> = ({
             <span className="kbd">↵</span>{t('components.palette.open')}
           </span>
           <span className="ml-auto flex items-center gap-1.5">
-            <span className="kbd">⌘K</span>{t('components.palette.summon')}
+            <span className="kbd">{MOD}K</span>{t('components.palette.summon')}
           </span>
         </div>
       </div>

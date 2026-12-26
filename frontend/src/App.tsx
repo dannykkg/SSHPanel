@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { IS_MAC, IS_WINDOWS, MOD } from './utils/platform';
 import { api, onEvent } from './api/backend';
 import type {
   AgentApprovalRequest,
@@ -493,6 +494,9 @@ export const App: React.FC = () => {
     if (target?.isLocal && (nextTab === 'files' || nextTab === 'systemd')) {
       nextTab = 'database';
     }
+    if (target?.isLocal && IS_WINDOWS && (nextTab === 'nginx' || nextTab === 'systools')) {
+      nextTab = 'windows';
+    }
     if (!target?.isLocal && nextTab === 'monitor') {
       nextTab = 'files';
     }
@@ -922,8 +926,8 @@ export const App: React.FC = () => {
     <div className="h-screen w-screen overflow-hidden flex bg-[var(--background)] text-[var(--foreground)]">
       {/* Left macOS Sidebar */}
       <aside className="side w-[236px] shrink-0 hidden md:flex flex-col min-h-0">
-        {/* Top 52px macOS Traffic Lights safe drag space */}
-        <div className="h-[52px] px-4 shrink-0 wails-drag" />
+        {/* macOS: keep clear of the traffic-light buttons in the hidden-inset title bar */}
+        {IS_MAC ? <div className="h-[52px] px-4 shrink-0 wails-drag" /> : <div className="h-3 shrink-0" />}
 
         <div className="px-4 pb-5 flex items-center gap-2.5">
           <img
@@ -1108,7 +1112,7 @@ export const App: React.FC = () => {
             <span className="flex-1 text-left text-[13px] truncate">
               {t('app.top.searchPlaceholder')}
             </span>
-            <span className="kbd">⌘K</span>
+            <span className="kbd">{MOD}K</span>
           </button>
 
           <div className="flex items-center gap-1.5 justify-end w-[220px] wails-nodrag">
@@ -1138,7 +1142,7 @@ export const App: React.FC = () => {
             <button
               onClick={() => setModal({ type: 'settings' })}
               className="btn btn-ghost btn-icon"
-              title={t('app.top.settings')}
+              title={t('app.top.settings', { mod: MOD })}
             >
               <Icon name="cog" />
             </button>

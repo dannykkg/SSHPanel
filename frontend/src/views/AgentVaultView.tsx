@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { IS_MAC } from '../utils/platform';
 import { api } from '../api/backend';
 import type { AgentLog, HostMeta, ToastLevel } from '../types';
 import { Icon, Tile } from '../components/Icons';
@@ -43,7 +44,7 @@ export const AgentVaultView: React.FC<Props> = ({
       ? allowedHosts
           .map((h) => {
             const auth = h.authType === 'ssh_key' ? t('agent.prompt.hostAuthKey') : t('agent.prompt.hostAuthBuiltin');
-            const net = h.bypassTun ? t('agent.prompt.hostBypassTun') : t('agent.prompt.hostSysRoute');
+            const net = IS_MAC && h.bypassTun ? t('agent.prompt.hostBypassTun') : t('agent.prompt.hostSysRoute');
             const fp = h.hostKeyPub ? '' : t('agent.prompt.hostFpPending');
             return t('agent.prompt.hostLine', { alias: h.alias, name: h.name, auth, net, fp });
           })
@@ -138,7 +139,7 @@ export const AgentVaultView: React.FC<Props> = ({
                         <span className="mono">sp ssh {h.alias}</span>
                         <span className="opacity-40">·</span>
                         <span>{h.authType === 'ssh_key' ? t('agent.hosts.authKey') : t('agent.hosts.authBuiltin')}</span>
-                        {h.bypassTun && (
+                        {IS_MAC && h.bypassTun && (
                           <>
                             <span className="opacity-40">·</span>
                             <span>{t('agent.hosts.bypassTun')}</span>

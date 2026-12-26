@@ -99,7 +99,7 @@ const app: Record<keyof typeof zh, string> = {
   'app.top.activeIface': 'Active physical NIC: {phys} ({ip})',
   'app.top.direct': 'Direct via {phys}',
   'app.top.terminal': 'Terminal  ⌃`',
-  'app.top.settings': 'Settings  ⌘,',
+  'app.top.settings': 'Settings  {mod},',
   'app.pin.detecting': 'Detecting folder, config and ports for {label}…',
   'app.pin.addedWithConfig': 'Added "{label}" to the workspace (detected config {file})',
   'app.pin.added': 'Added "{label}" to the workspace',

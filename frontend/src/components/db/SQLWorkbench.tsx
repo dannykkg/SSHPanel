@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { MOD } from '../../utils/platform';
 import { api } from '../../api/backend';
 import type {
   DBConnMeta,
@@ -846,7 +847,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                   runSQL();
                 }
               }}
-              placeholder={t('db.sql.consolePh')}
+              placeholder={t('db.sql.consolePh', { mod: MOD })}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
@@ -880,7 +881,7 @@ export const SQLWorkbench: React.FC<Props> = ({ conn, onRequestConfirm, onToast 
                 )}
                 <button type="button" className="btn btn-primary btn-sm" disabled={runningSQL} onClick={runSQL}>
                   <Icon name="play" className="w-3.5 h-3.5" />
-                  {runningSQL ? t('db.sql.running') : t('db.sql.run')}
+                  {runningSQL ? t('db.sql.running') : t('db.sql.run', { mod: MOD })}
                 </button>
               </div>
             </div>

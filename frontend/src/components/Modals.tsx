@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { IS_MAC } from '../utils/platform';
 import { api } from '../api/backend';
 import type {
   CandidateDir,
@@ -636,6 +637,7 @@ export const HostModal: React.FC<{
         </div>
 
         <div className="rounded-[14px] border hair divide">
+          {IS_MAC && (
           <label className="flex items-center gap-4 px-4 py-3 cursor-pointer">
             <div className="flex-1">
               <div className="text-[13px] font-medium">{t('modals.host.bypassTun')}</div>
@@ -650,6 +652,7 @@ export const HostModal: React.FC<{
               onChange={(e) => setBypassTun(e.target.checked)}
             />
           </label>
+          )}
           <label className="flex items-center gap-4 px-4 py-3 cursor-pointer">
             <div className="flex-1">
               <div className="text-[13px] font-medium">{t('modals.host.allowAgent')}</div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { IS_MAC } from '../utils/platform';
 import { api } from '../api/backend';
 import type {
   HostMeta,
@@ -1000,6 +1001,7 @@ export const RelayView: React.FC<Props> = ({
                             />
                             <span>{t('relay.local.autoStart')}</span>
                           </label>
+                          {IS_MAC && (
                           <label className="flex items-center gap-2 cursor-pointer">
                             <input
                               type="checkbox"
@@ -1008,6 +1010,7 @@ export const RelayView: React.FC<Props> = ({
                             />
                             <span>{t('relay.local.bypassTun')}</span>
                           </label>
+                          )}
                         </div>
                         <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
                           <button
@@ -1427,6 +1430,7 @@ export const RelayView: React.FC<Props> = ({
                 />
                 <span>{t('relay.edit.enabled')}</span>
               </label>
+              {IS_MAC && (
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1435,6 +1439,7 @@ export const RelayView: React.FC<Props> = ({
                 />
                 <span>{t('relay.edit.bypassTun')}</span>
               </label>
+              )}
             </div>
             {rpBanner && (
               <div
@@ -1508,6 +1513,7 @@ export const RelayView: React.FC<Props> = ({
                 />
               </div>
             </div>
+            {IS_MAC && (
             <label className="flex items-center gap-2 text-[13px] cursor-pointer">
               <input
                 type="checkbox"
@@ -1516,6 +1522,7 @@ export const RelayView: React.FC<Props> = ({
               />
               <span>{t('relay.local.bypassTun')}</span>
             </label>
+            )}
           </ModalShell>
         </form>
       )}

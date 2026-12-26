@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { IS_MAC } from '../utils/platform';
 import type { AgentApprovalRequest } from '../types';
 import { Icon, Tile } from './Icons';
 import { useI18n } from '../i18n';
@@ -63,7 +64,7 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
                 <span className="mono">{request.alias}</span>
                 <span className="opacity-40">·</span>
                 <span>{request.authType === 'ssh_key' ? t('modals.agentApproval.keySign') : t('modals.agentApproval.builtinChannel')}</span>
-                {request.bypassTun && (
+                {IS_MAC && request.bypassTun && (
                   <>
                     <span className="opacity-40">·</span>
                     <span>{t('modals.agentApproval.bypassTun')}</span>

@@ -68,6 +68,7 @@ const sshpool: Record<string, string> = {
   'sshpool.dir_too_deep': '目录嵌套层级超过 {max} 层: {path}',
   'sshpool.copy_same_path': '源路径与目标路径相同: {path}',
   'sshpool.copy_into_self': '不能将目录 {path} 复制到其自身子目录中',
+  'sshpool.keepalive_timeout': 'SSH 连接 {sec} 秒内无响应，已断开',
 };
 
 export default sshpool;

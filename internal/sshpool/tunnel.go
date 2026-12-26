@@ -184,8 +184,7 @@ func isSSHTransportClosed(pc *pooledConn) bool {
 	if pc == nil || pc.client == nil {
 		return true
 	}
-	_, _, err := pc.client.SendRequest("keepalive@openssh.com", true, nil)
-	return err != nil
+	return sendKeepalive(context.Background(), pc.client, 5*time.Second) != nil
 }
 
 // StartLocalForward binds 127.0.0.1:<localPort> (0 for random free port) and forwards connections

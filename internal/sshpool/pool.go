@@ -663,8 +663,7 @@ func (p *Pool) keepaliveLoop(pc *pooledConn) {
 			return
 		case <-ticker.C:
 			t0 := time.Now()
-			_, _, err := pc.client.SendRequest("keepalive@openssh.com", true, nil)
-			if err != nil {
+			if err := sendKeepalive(context.Background(), pc.client, keepaliveTimeout); err != nil {
 				p.CloseHost(pc.hostID)
 				return
 			}
@@ -987,14 +986,16 @@ func (p *Pool) CollectMetrics(ctx context.Context, hostID string) HostMetrics {
 
 	// Measure live RTT on existing connection
 	t0 := time.Now()
-	if _, _, kerr := pc.client.SendRequest("keepalive@openssh.com", true, nil); kerr == nil {
+	if kerr := sendKeepalive(ctx, pc.client, keepaliveTimeout); kerr == nil {
 		lat := time.Since(t0).Milliseconds()
 		pc.mu.Lock()
 		pc.latencyMs = lat
 		pc.mu.Unlock()
 		res.LatencyMs = lat
 	} else {
-		p.CloseHost(hostID)
+		if ctx.Err() == nil {
+			p.CloseHost(hostID)
+		}
 		res.Error, res.ErrorInfo = kerr.Error(), apperr.ToPayload(kerr)
 		return res
 	}

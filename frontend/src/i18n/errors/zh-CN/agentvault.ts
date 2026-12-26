@@ -9,6 +9,7 @@ const agentvault: Record<string, string> = {
   'agentvault.approval_canceled_locked': 'Vault 已锁定，授权请求已取消',
   'agentvault.sp_binary_missing': '未找到已编译的 sp 二进制文件（请先构建 bin/sp）',
   'agentvault.symlink_failed': '创建软链失败',
+  'agentvault.path_update_failed': 'sp.exe 已复制到 {dir}，但未能加入 PATH，请手动添加',
 };
 
 export default agentvault;

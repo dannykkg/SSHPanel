@@ -2491,6 +2491,7 @@ export namespace services {
 	    action: string;
 	    from: string;
 	    comment?: string;
+	    iface?: string;
 	    v6?: boolean;
 	    protected?: boolean;
 	
@@ -2506,6 +2507,7 @@ export namespace services {
 	        this.action = source["action"];
 	        this.from = source["from"];
 	        this.comment = source["comment"];
+	        this.iface = source["iface"];
 	        this.v6 = source["v6"];
 	        this.protected = source["protected"];
 	    }

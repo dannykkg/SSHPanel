@@ -1031,6 +1031,7 @@ export interface FirewallRule {
   action: string;
   from: string;
   comment?: string;
+  iface?: string;
   v6?: boolean;
   protected?: boolean;
 }

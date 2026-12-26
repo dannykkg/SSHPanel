@@ -15,14 +15,15 @@ import (
 )
 
 type FirewallRule struct {
-	ID       string `json:"id"` // UFW rule number or firewalld port/service spec
-	Port     string `json:"port"`
-	Proto    string `json:"proto"`  // tcp | udp | any
-	Action   string `json:"action"` // ALLOW | DENY | REJECT
-	From     string `json:"from"`   // Anywhere | CIDR
-	Comment  string `json:"comment,omitempty"`
-	V6       bool   `json:"v6,omitempty"`
-	Protected bool  `json:"protected,omitempty"`
+	ID        string `json:"id"` // UFW rule number or firewalld port/service spec
+	Port      string `json:"port"`
+	Proto     string `json:"proto"`  // tcp | udp | any
+	Action    string `json:"action"` // ALLOW | DENY | REJECT
+	From      string `json:"from"`   // Anywhere | CIDR
+	Comment   string `json:"comment,omitempty"`
+	Iface     string `json:"iface,omitempty"` // UFW "on eth0"
+	V6        bool   `json:"v6,omitempty"`
+	Protected bool   `json:"protected,omitempty"`
 }
 
 type ListeningPort struct {
@@ -115,9 +116,20 @@ func GetFirewallStatus(ctx context.Context, st *store.Store, pool *sshpool.Pool,
 
 	// Cross-compare with listening ports via ss -tulpn (Linux) or lsof (macOS)
 	portCmd := `if command -v ss >/dev/null 2>&1; then ss -tulpn 2>/dev/null; elif command -v lsof >/dev/null 2>&1; then echo "===LSOF==="; lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null; else netstat -tulpn 2>/dev/null || true; fi`
-	ssOut, _ := pool.Exec(ctx, hostID, "", portCmd)
-	stRes.ListeningPorts = parseListeningPorts(ssOut, stRes.Rules)
+	stRes.ListeningPorts = parseListeningPorts(execPreferSudo(ctx, pool, hostID, backend != "none", portCmd), stRes.Rules)
 	return stRes, nil
+}
+
+// execPreferSudo runs cmd with sudo when useSudo is set (process names in ss -p and
+// sshd -T need root), and falls back to the plain user when sudo is unavailable.
+func execPreferSudo(ctx context.Context, pool *sshpool.Pool, hostID string, useSudo bool, cmd string) string {
+	if useSudo {
+		if out, err := pool.ExecSudo(ctx, hostID, "", cmd); err == nil && strings.TrimSpace(out) != "" {
+			return out
+		}
+	}
+	out, _ := pool.Exec(ctx, hostID, "", cmd)
+	return out
 }
 
 func detectProtectedSSHPorts(ctx context.Context, st *store.Store, pool *sshpool.Pool, hostID string) []int {
@@ -128,7 +140,9 @@ func detectProtectedSSHPorts(ctx context.Context, st *store.Store, pool *sshpool
 	if meta, ok := st.GetHost(hostID); ok && meta.Port > 0 {
 		ports[meta.Port] = true
 	}
-	out, _ := pool.Exec(ctx, hostID, "", `echo "$SSH_CONNECTION" | awk '{print $4}'; ss -tlnp 2>/dev/null | grep sshd | awk '{print $4}'`)
+	// $SSH_CONNECTION gives the port of this very session; sshd -T and ss -p (both
+	// need root) add every other port sshd listens on.
+	out := execPreferSudo(ctx, pool, hostID, true, `echo "$SSH_CONNECTION" | awk '{print $4}'; sshd -T 2>/dev/null | awk '$1=="port"{print $2}'; ss -tlnp 2>/dev/null | grep '"sshd"' | awk '{print $4}'`)
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -172,6 +186,13 @@ func parseUFWNumbered(out string, protected map[int]bool) []FirewallRule {
 		v6 := strings.Contains(toSpec, "(v6)") || strings.Contains(fromRaw, "(v6)")
 		toSpec = strings.TrimSpace(strings.ReplaceAll(toSpec, "(v6)", ""))
 		fromRaw = strings.TrimSpace(strings.ReplaceAll(fromRaw, "(v6)", ""))
+		fromRaw = strings.TrimSpace(strings.TrimSuffix(fromRaw, "(out)"))
+		// Interface-bound rules: "22/tcp on eth0" (in) or "Anywhere on eth0" (out side).
+		var iface string
+		toSpec, iface = cutUFWIface(toSpec)
+		if iface == "" {
+			fromRaw, iface = cutUFWIface(fromRaw)
+		}
 
 		port := toSpec
 		proto := "any"
@@ -193,11 +214,20 @@ func parseUFWNumbered(out string, protected map[int]bool) []FirewallRule {
 			Action:    action,
 			From:      fromRaw,
 			Comment:   comment,
+			Iface:     iface,
 			V6:        v6,
 			Protected: isProt,
 		})
 	}
 	return rules
+}
+
+// cutUFWIface splits "22/tcp on eth0" into ("22/tcp", "eth0").
+func cutUFWIface(spec string) (string, string) {
+	if i := strings.Index(spec, " on "); i >= 0 {
+		return strings.TrimSpace(spec[:i]), strings.TrimSpace(spec[i+4:])
+	}
+	return spec, ""
 }
 
 func parseFirewalldListAll(out string, protected map[int]bool) (string, []FirewallRule) {
@@ -488,65 +518,9 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 		fromFamily = fam
 	}
 
-	var cmd string
-	switch in.Backend {
-	case "ufw":
-		var parts []string
-		parts = append(parts, "ufw", action)
-		if hasFrom {
-			parts = append(parts, "from", sshpool.ShellQuote(from), "to", "any", "port", sshpool.ShellQuote(port))
-			if proto == "tcp" || proto == "udp" {
-				parts = append(parts, "proto", sshpool.ShellQuote(proto))
-			}
-		} else {
-			spec := port
-			if (proto == "tcp" || proto == "udp") && !strings.Contains(port, "/") {
-				spec = port + "/" + proto
-			}
-			parts = append(parts, sshpool.ShellQuote(spec))
-		}
-		if c := strings.TrimSpace(in.Comment); c != "" {
-			parts = append(parts, "comment", sshpool.ShellQuote(c))
-		}
-		cmd = strings.Join(parts, " ") + " 2>&1"
-	case "firewalld":
-		p := strings.ReplaceAll(port, ":", "-")
-		protos := []string{proto}
-		if proto == "any" {
-			protos = []string{"tcp", "udp"}
-		}
-		var cmds []string
-		if hasFrom {
-			rAct := "accept"
-			if action == "deny" {
-				rAct = "drop"
-			} else if action == "reject" {
-				rAct = "reject"
-			}
-			for _, pr := range protos {
-				rich := fmt.Sprintf(`rule family="%s" source address="%s" port port="%s" protocol="%s" %s`, fromFamily, from, p, pr, rAct)
-				cmds = append(cmds, "firewall-cmd --permanent --add-rich-rule="+sshpool.ShellQuote(rich))
-			}
-		} else if action == "deny" || action == "reject" {
-			rAct := "drop"
-			if action == "reject" {
-				rAct = "reject"
-			}
-			for _, fam := range []string{"ipv4", "ipv6"} {
-				for _, pr := range protos {
-					rich := fmt.Sprintf(`rule family="%s" port port="%s" protocol="%s" %s`, fam, p, pr, rAct)
-					cmds = append(cmds, "firewall-cmd --permanent --add-rich-rule="+sshpool.ShellQuote(rich))
-				}
-			}
-		} else {
-			for _, pr := range protos {
-				cmds = append(cmds, "firewall-cmd --permanent --add-port="+sshpool.ShellQuote(p+"/"+pr))
-			}
-		}
-		cmds = append(cmds, "firewall-cmd --reload 2>&1")
-		cmd = strings.Join(cmds, " && ")
-	default:
-		return "", apperr.New("services.firewall_not_detected", "no supported firewall detected (ufw / firewalld)")
+	cmd, err := buildAddFirewallRuleCmd(in.Backend, port, proto, action, from, fromFamily, hasFrom, strings.TrimSpace(in.Comment))
+	if err != nil {
+		return "", err
 	}
 
 	out, err := pool.ExecSudo(ctx, hostID, "", cmd)
@@ -554,6 +528,97 @@ func AddFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID string, in 
 		return strings.TrimSpace(out), err
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// isFirewallServiceName reports whether port is a named service ("http") rather
+// than a number or range.
+func isFirewallServiceName(port string) bool {
+	_, err := strconv.Atoi(port)
+	return err != nil && !strings.ContainsAny(port, ":-")
+}
+
+func buildAddFirewallRuleCmd(backend, port, proto, action, from, fromFamily string, hasFrom bool, comment string) (string, error) {
+	isService := isFirewallServiceName(port)
+	isRange := !isService && strings.ContainsAny(port, ":-")
+	protos := []string{proto}
+	if proto == "any" {
+		protos = []string{"tcp", "udp"}
+	}
+	switch backend {
+	case "ufw":
+		// UFW writes ranges as 8000:8010 and refuses a range without tcp/udp,
+		// so "any" becomes one rule per protocol.
+		uPort := strings.ReplaceAll(port, "-", ":")
+		ruleProtos := []string{""}
+		if proto == "tcp" || proto == "udp" {
+			ruleProtos = []string{proto}
+		} else if isRange {
+			ruleProtos = protos
+		}
+		var cmds []string
+		for _, pr := range ruleProtos {
+			parts := []string{"ufw", action}
+			if hasFrom {
+				parts = append(parts, "from", sshpool.ShellQuote(from), "to", "any", "port", sshpool.ShellQuote(uPort))
+				if pr != "" {
+					parts = append(parts, "proto", sshpool.ShellQuote(pr))
+				}
+			} else {
+				spec := uPort
+				if pr != "" {
+					spec = uPort + "/" + pr
+				}
+				parts = append(parts, sshpool.ShellQuote(spec))
+			}
+			if comment != "" {
+				parts = append(parts, "comment", sshpool.ShellQuote(comment))
+			}
+			cmds = append(cmds, strings.Join(parts, " ")+" 2>&1")
+		}
+		return strings.Join(cmds, " && "), nil
+	case "firewalld":
+		p := strings.ReplaceAll(port, ":", "-")
+		rAct := "accept"
+		if action == "deny" {
+			rAct = "drop"
+		} else if action == "reject" {
+			rAct = "reject"
+		}
+		// Rich-rule target: a named service or a port per protocol.
+		targets := []string{}
+		if isService {
+			targets = append(targets, fmt.Sprintf(`service name="%s"`, p))
+		} else {
+			for _, pr := range protos {
+				targets = append(targets, fmt.Sprintf(`port port="%s" protocol="%s"`, p, pr))
+			}
+		}
+		var cmds []string
+		switch {
+		case hasFrom:
+			for _, tg := range targets {
+				rich := fmt.Sprintf(`rule family="%s" source address="%s" %s %s`, fromFamily, from, tg, rAct)
+				cmds = append(cmds, "firewall-cmd --permanent --add-rich-rule="+sshpool.ShellQuote(rich))
+			}
+		case action == "deny" || action == "reject":
+			for _, fam := range []string{"ipv4", "ipv6"} {
+				for _, tg := range targets {
+					rich := fmt.Sprintf(`rule family="%s" %s %s`, fam, tg, rAct)
+					cmds = append(cmds, "firewall-cmd --permanent --add-rich-rule="+sshpool.ShellQuote(rich))
+				}
+			}
+		case isService:
+			cmds = append(cmds, "firewall-cmd --permanent --add-service="+sshpool.ShellQuote(p))
+		default:
+			for _, pr := range protos {
+				cmds = append(cmds, "firewall-cmd --permanent --add-port="+sshpool.ShellQuote(p+"/"+pr))
+			}
+		}
+		cmds = append(cmds, "firewall-cmd --reload 2>&1")
+		return strings.Join(cmds, " && "), nil
+	default:
+		return "", apperr.New("services.firewall_not_detected", "no supported firewall detected (ufw / firewalld)")
+	}
 }
 
 func DeleteFirewallRule(ctx context.Context, pool *sshpool.Pool, hostID, backend, ruleID string) (string, error) {
@@ -606,7 +671,7 @@ func ToggleFirewall(ctx context.Context, st *store.Store, pool *sshpool.Pool, ho
 		}
 	case "firewalld":
 		if enable {
-			cmd = "systemctl enable --now firewalld 2>&1"
+			cmd = buildFirewalldEnableCmd(detectProtectedSSHPorts(ctx, st, pool, hostID))
 		} else {
 			cmd = "systemctl stop firewalld 2>&1"
 		}
@@ -615,4 +680,24 @@ func ToggleFirewall(ctx context.Context, st *store.Store, pool *sshpool.Pool, ho
 	}
 	out, err := pool.ExecSudo(ctx, hostID, "", cmd)
 	return strings.TrimSpace(out), err
+}
+
+// buildFirewalldEnableCmd starts firewalld without locking out SSH: the SSH ports
+// are written to the permanent config while the daemon is still stopped
+// (firewall-offline-cmd), then added to the runtime and permanent config again
+// once it runs. Any failure after start stops the chain with a non-zero exit.
+func buildFirewalldEnableCmd(ports []int) string {
+	var offline, online []string
+	for _, p := range ports {
+		spec := fmt.Sprintf("%d/tcp", p)
+		offline = append(offline, "firewall-offline-cmd --add-port="+spec+" >/dev/null 2>&1 || true")
+		online = append(online, "firewall-cmd --add-port="+spec, "firewall-cmd --permanent --add-port="+spec)
+	}
+	parts := []string{}
+	if len(offline) > 0 {
+		parts = append(parts, "if ! systemctl is-active --quiet firewalld && command -v firewall-offline-cmd >/dev/null 2>&1; then "+strings.Join(offline, "; ")+"; fi")
+	}
+	chain := append([]string{"systemctl enable --now firewalld"}, online...)
+	parts = append(parts, strings.Join(chain, " && ")+" 2>&1")
+	return strings.Join(parts, "; ")
 }

@@ -502,6 +502,7 @@ export const SysToolsTab: React.FC<Props> = ({
                       {r.port}/{r.proto}
                     </span>
                     {r.v6 && <span className="pill">IPv6</span>}
+                    {r.iface && <span className="pill mono">{r.iface}</span>}
                     {r.protected && <span className="pill pill-warn">{t('sysTools.fw.sshProtected')}</span>}
                     <span className="mono text-[12px] text-[var(--mut)]">{t('sysTools.fw.from', { from: r.from })}</span>
                     {r.comment && <span className="text-[12px] text-[var(--mut)]">· {r.comment}</span>}

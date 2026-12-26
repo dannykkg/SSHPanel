@@ -6,6 +6,10 @@ export function AddFirewallRule(arg1, arg2) {
   return window['go']['main']['App']['AddFirewallRule'](arg1, arg2);
 }
 
+export function AddSSHKey(arg1, arg2, arg3) {
+  return window['go']['main']['App']['AddSSHKey'](arg1, arg2, arg3);
+}
+
 export function ApplyConfigUpdate(arg1) {
   return window['go']['main']['App']['ApplyConfigUpdate'](arg1);
 }
@@ -142,6 +146,10 @@ export function DeleteRelayProfile(arg1) {
   return window['go']['main']['App']['DeleteRelayProfile'](arg1);
 }
 
+export function DeleteSSHKey(arg1) {
+  return window['go']['main']['App']['DeleteSSHKey'](arg1);
+}
+
 export function DeploySelfHostedRelay(arg1) {
   return window['go']['main']['App']['DeploySelfHostedRelay'](arg1);
 }
@@ -218,6 +226,10 @@ export function GetFirewallStatus(arg1) {
   return window['go']['main']['App']['GetFirewallStatus'](arg1);
 }
 
+export function GetHostSSHKeyRef(arg1) {
+  return window['go']['main']['App']['GetHostSSHKeyRef'](arg1);
+}
+
 export function GetInitialDir(arg1) {
   return window['go']['main']['App']['GetInitialDir'](arg1);
 }
@@ -256,6 +268,10 @@ export function GetVaultState() {
 
 export function GetWindowsSetupScript() {
   return window['go']['main']['App']['GetWindowsSetupScript']();
+}
+
+export function ImportSSHHosts(arg1) {
+  return window['go']['main']['App']['ImportSSHHosts'](arg1);
 }
 
 export function ImportVaultBackup(arg1, arg2) {
@@ -368,6 +384,10 @@ export function ListRelayRuntimeStates() {
 
 export function ListRelays() {
   return window['go']['main']['App']['ListRelays']();
+}
+
+export function ListSSHKeys() {
+  return window['go']['main']['App']['ListSSHKeys']();
 }
 
 export function ListSupervisorConfs(arg1) {
@@ -658,6 +678,10 @@ export function RenamePath(arg1, arg2, arg3) {
   return window['go']['main']['App']['RenamePath'](arg1, arg2, arg3);
 }
 
+export function RenameSSHKey(arg1, arg2) {
+  return window['go']['main']['App']['RenameSSHKey'](arg1, arg2);
+}
+
 export function ResetHostKey(arg1) {
   return window['go']['main']['App']['ResetHostKey'](arg1);
 }
@@ -684,6 +708,10 @@ export function RevokeRelayNode(arg1, arg2) {
 
 export function RollbackConfigBackup(arg1, arg2, arg3) {
   return window['go']['main']['App']['RollbackConfigBackup'](arg1, arg2, arg3);
+}
+
+export function RotateSSHKey(arg1, arg2, arg3) {
+  return window['go']['main']['App']['RotateSSHKey'](arg1, arg2, arg3);
 }
 
 export function RunComposeAction(arg1, arg2, arg3, arg4) {
@@ -762,6 +790,10 @@ export function ScanDirScripts(arg1, arg2) {
   return window['go']['main']['App']['ScanDirScripts'](arg1, arg2);
 }
 
+export function ScanSSHConfig() {
+  return window['go']['main']['App']['ScanSSHConfig']();
+}
+
 export function SetAgentGlobal(arg1) {
   return window['go']['main']['App']['SetAgentGlobal'](arg1);
 }
@@ -772,6 +804,10 @@ export function SetHostAllowAgent(arg1, arg2) {
 
 export function SetHostGroup(arg1, arg2) {
   return window['go']['main']['App']['SetHostGroup'](arg1, arg2);
+}
+
+export function SetHostSSHKey(arg1, arg2) {
+  return window['go']['main']['App']['SetHostSSHKey'](arg1, arg2);
 }
 
 export function SetHostSudoPassword(arg1, arg2, arg3) {

@@ -1449,6 +1449,7 @@ export namespace main {
 	    password?: string;
 	    privateKeyPem?: string;
 	    passphrase?: string;
+	    keyRef?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new HostSecretInput(source);
@@ -1459,6 +1460,7 @@ export namespace main {
 	        this.password = source["password"];
 	        this.privateKeyPem = source["privateKeyPem"];
 	        this.passphrase = source["passphrase"];
+	        this.keyRef = source["keyRef"];
 	    }
 	}
 	export class LocalNodeSetupResult {
@@ -1544,6 +1546,146 @@ export namespace main {
 	        this.enabled = source["enabled"];
 	        this.masterToken = source["masterToken"];
 	    }
+	}
+	export class SSHImportCandidate {
+	    alias: string;
+	    importAlias: string;
+	    hostName: string;
+	    user: string;
+	    port: number;
+	    keyPath?: string;
+	    keyStatus: string;
+	    keyFingerprint?: string;
+	    proxyJump?: string;
+	    jumpAlias?: string;
+	    exists: boolean;
+	    source: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHImportCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.alias = source["alias"];
+	        this.importAlias = source["importAlias"];
+	        this.hostName = source["hostName"];
+	        this.user = source["user"];
+	        this.port = source["port"];
+	        this.keyPath = source["keyPath"];
+	        this.keyStatus = source["keyStatus"];
+	        this.keyFingerprint = source["keyFingerprint"];
+	        this.proxyJump = source["proxyJump"];
+	        this.jumpAlias = source["jumpAlias"];
+	        this.exists = source["exists"];
+	        this.source = source["source"];
+	    }
+	}
+	export class SSHImportItem {
+	    alias: string;
+	    importAlias: string;
+	    name?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHImportItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.alias = source["alias"];
+	        this.importAlias = source["importAlias"];
+	        this.name = source["name"];
+	    }
+	}
+	export class SSHImportRequest {
+	    items: SSHImportItem[];
+	    passphrases: Record<string, string>;
+	    groupId?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHImportRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.items = this.convertValues(source["items"], SSHImportItem);
+	        this.passphrases = source["passphrases"];
+	        this.groupId = source["groupId"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SSHImportResult {
+	    imported: number;
+	    keysAdded: number;
+	    keysReused: number;
+	    needSecret: string[];
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHImportResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.imported = source["imported"];
+	        this.keysAdded = source["keysAdded"];
+	        this.keysReused = source["keysReused"];
+	        this.needSecret = source["needSecret"];
+	        this.warnings = source["warnings"];
+	    }
+	}
+	export class SSHImportScan {
+	    configPath: string;
+	    found: boolean;
+	    candidates: SSHImportCandidate[];
+	    warnings: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHImportScan(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.configPath = source["configPath"];
+	        this.found = source["found"];
+	        this.candidates = this.convertValues(source["candidates"], SSHImportCandidate);
+	        this.warnings = source["warnings"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class StreamBufferSnapshot {
 	    lines: string[];
@@ -3710,6 +3852,35 @@ export namespace store {
 		    }
 		    return a;
 		}
+	}
+
+}
+
+export namespace vault {
+	
+	export class SSHKeyMeta {
+	    id: string;
+	    name: string;
+	    publicKey: string;
+	    fingerprint: string;
+	    encrypted: boolean;
+	    createdAt: number;
+	    hostIds: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new SSHKeyMeta(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.publicKey = source["publicKey"];
+	        this.fingerprint = source["fingerprint"];
+	        this.encrypted = source["encrypted"];
+	        this.createdAt = source["createdAt"];
+	        this.hostIds = source["hostIds"];
+	    }
 	}
 
 }

@@ -55,6 +55,8 @@ export const HostsView: React.FC<{
   onFilterChange: (f: HostFilter) => void;
   onSelectHost: (hostId: string, tab?: 'files') => void;
   onOpenTerminal?: (hostId: string) => void;
+  onImportSSH?: () => void;
+  onOpenKeys?: () => void;
   onAddHost: () => void;
   onNewGroup: () => void;
   onRenameGroup: (g: HostGroup) => void;
@@ -71,6 +73,8 @@ export const HostsView: React.FC<{
   onFilterChange,
   onSelectHost,
   onOpenTerminal,
+  onImportSSH,
+  onOpenKeys,
   onAddHost,
   onNewGroup,
   onRenameGroup,
@@ -260,6 +264,18 @@ export const HostsView: React.FC<{
           <span className="text-[13px] font-normal text-[var(--mut)] num">{t('views.hosts.count', { n: hosts.length })}</span>
         </h1>
         <div className="flex items-center gap-1">
+          {onOpenKeys && (
+            <button onClick={onOpenKeys} className="btn btn-ghost btn-sm">
+              <Icon name="key" className="w-3.5 h-3.5" />
+              <span>{t('keys.manage')}</span>
+            </button>
+          )}
+          {onImportSSH && (
+            <button onClick={onImportSSH} className="btn btn-ghost btn-sm">
+              <Icon name="download" className="w-3.5 h-3.5" />
+              <span>{t('keys.import.open')}</span>
+            </button>
+          )}
           <button onClick={onNewGroup} className="btn btn-ghost btn-sm">
             <Icon name="folderPlus" className="w-3.5 h-3.5" />
             <span>{t('views.common.newGroup')}</span>
@@ -280,11 +296,17 @@ export const HostsView: React.FC<{
             </div>
             <div className="mt-4 text-[15px] font-semibold">{t('views.hosts.emptyTitle')}</div>
             <div className="mt-1 text-[13px] text-[var(--mut)]">{t('views.hosts.emptyDesc')}</div>
-            <div className="mt-5">
+            <div className="mt-5 flex justify-center gap-2">
               <button onClick={onAddHost} className="btn btn-primary">
                 <Icon name="plus" className="w-4 h-4" />
                 <span>{t('views.hosts.addFirst')}</span>
               </button>
+              {onImportSSH && (
+                <button onClick={onImportSSH} className="btn btn-secondary">
+                  <Icon name="download" className="w-4 h-4" />
+                  <span>{t('keys.import.open')}</span>
+                </button>
+              )}
             </div>
           </div>
         </>

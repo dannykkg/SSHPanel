@@ -14,6 +14,12 @@ const vault: Record<string, string> = {
   'vault.relay_secret_missing': '未找到中转服务器 {id} 的访问令牌',
   'vault.file_corrupted': '文件已损坏，或不是 SSHPanel 的 Vault 备份',
   'vault.backup_wrong_password': '主密码与此备份不匹配',
+  'vault.ssh_key_missing': '这台主机使用的 SSH 密钥已从密钥库删除',
+  'vault.key_passphrase_required': '私钥已加密，请输入口令',
+  'vault.key_invalid': '无法读取私钥（格式错误或口令不正确）',
+  'vault.ssh_key_not_found': '找不到这把 SSH 密钥',
+  'vault.ssh_key_duplicate': '这把私钥已在密钥库中（{name}）',
+  'vault.ssh_key_in_use': '仍有 {n} 台主机在使用这把密钥',
 };
 
 export default vault;

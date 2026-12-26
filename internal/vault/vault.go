@@ -54,6 +54,40 @@ type HostSecret struct {
 	Password      []byte `json:"password,omitempty"`
 	PrivateKeyPEM []byte `json:"privateKeyPem,omitempty"`
 	Passphrase    []byte `json:"passphrase,omitempty"`
+	// KeyRef points at a shared key in VaultSecrets.SSHKeys. When set, the
+	// key material comes from there (rotating the key updates every host).
+	KeyRef string `json:"keyRef,omitempty"`
+}
+
+// SSHKeySecret is a private key stored once and referenced by many hosts.
+type SSHKeySecret struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	PrivateKeyPEM []byte `json:"privateKeyPem"`
+	Passphrase    []byte `json:"passphrase,omitempty"`
+	PublicKey     string `json:"publicKey"`   // authorized_keys line
+	Fingerprint   string `json:"fingerprint"` // SHA256:...
+	CreatedAt     int64  `json:"createdAt"`
+}
+
+func (k *SSHKeySecret) Zero() {
+	if k == nil {
+		return
+	}
+	clear(k.PrivateKeyPEM)
+	clear(k.Passphrase)
+	k.PrivateKeyPEM, k.Passphrase = nil, nil
+}
+
+// SSHKeyMeta is the non-secret view of a shared key.
+type SSHKeyMeta struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	PublicKey   string   `json:"publicKey"`
+	Fingerprint string   `json:"fingerprint"`
+	Encrypted   bool     `json:"encrypted"` // has a passphrase stored
+	CreatedAt   int64    `json:"createdAt"`
+	HostIDs     []string `json:"hostIds"`
 }
 
 func (h *HostSecret) Zero() {
@@ -76,6 +110,7 @@ func (h *HostSecret) Clone() *HostSecret {
 		Password:      cloneBytes(h.Password),
 		PrivateKeyPEM: cloneBytes(h.PrivateKeyPEM),
 		Passphrase:    cloneBytes(h.Passphrase),
+		KeyRef:        h.KeyRef,
 	}
 }
 
@@ -161,11 +196,12 @@ func (g *GitSecret) Clone() *GitSecret {
 }
 
 type VaultSecrets struct {
-	HostCreds  map[string]*HostSecret  `json:"hostCreds"`
-	GitCreds   map[string]*GitSecret   `json:"gitCreds"`
-	DBCreds    map[string]*DBSecret    `json:"dbCreds,omitempty"`
-	RelayCreds map[string]*RelaySecret `json:"relayCreds,omitempty"`
-	AppState   json.RawMessage         `json:"appState,omitempty"`
+	HostCreds  map[string]*HostSecret   `json:"hostCreds"`
+	GitCreds   map[string]*GitSecret    `json:"gitCreds"`
+	DBCreds    map[string]*DBSecret     `json:"dbCreds,omitempty"`
+	RelayCreds map[string]*RelaySecret  `json:"relayCreds,omitempty"`
+	SSHKeys    map[string]*SSHKeySecret `json:"sshKeys,omitempty"`
+	AppState   json.RawMessage          `json:"appState,omitempty"`
 }
 
 func newEmptySecrets() *VaultSecrets {
@@ -174,6 +210,7 @@ func newEmptySecrets() *VaultSecrets {
 		GitCreds:   make(map[string]*GitSecret),
 		DBCreds:    make(map[string]*DBSecret),
 		RelayCreds: make(map[string]*RelaySecret),
+		SSHKeys:    make(map[string]*SSHKeySecret),
 	}
 }
 
@@ -196,6 +233,10 @@ func (vs *VaultSecrets) Zero() {
 	for k, r := range vs.RelayCreds {
 		r.Zero()
 		delete(vs.RelayCreds, k)
+	}
+	for k, sk := range vs.SSHKeys {
+		sk.Zero()
+		delete(vs.SSHKeys, k)
 	}
 	clear(vs.AppState)
 	vs.AppState = nil
@@ -408,6 +449,9 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	}
 	if sec.RelayCreds == nil {
 		sec.RelayCreds = make(map[string]*RelaySecret)
+	}
+	if sec.SSHKeys == nil {
+		sec.SSHKeys = make(map[string]*SSHKeySecret)
 	}
 
 	v.zeroLocked()
@@ -633,7 +677,19 @@ func (v *Vault) GetHostSecretCopy(hostID string) (*HostSecret, error) {
 	if !ok {
 		return nil, apperr.New("vault.host_secret_missing", "no encrypted credentials found for host {id}", "id", hostID)
 	}
-	return sec.Clone(), nil
+	out := sec.Clone()
+	if sec.KeyRef != "" {
+		k, ok := v.secrets.SSHKeys[sec.KeyRef]
+		if !ok {
+			out.Zero()
+			return nil, apperr.New("vault.ssh_key_missing", "the SSH key used by this host was deleted from the key library")
+		}
+		clear(out.PrivateKeyPEM)
+		clear(out.Passphrase)
+		out.PrivateKeyPEM = cloneBytes(k.PrivateKeyPEM)
+		out.Passphrase = cloneBytes(k.Passphrase)
+	}
+	return out, nil
 }
 
 func (v *Vault) HasHostSecret(hostID string) bool {

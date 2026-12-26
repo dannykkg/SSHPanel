@@ -45,6 +45,7 @@ import {
   WorkbenchEditModal,
 } from './components/Modals';
 import { SettingsModal } from './components/SettingsModal';
+import { ImportSSHConfigModal, SSHKeysModal } from './components/SSHKeysModals';
 import { OverviewView } from './views/OverviewView';
 import { ServicesView } from './views/ServicesView';
 import { HostsView } from './views/HostsView';
@@ -93,6 +94,8 @@ type ModalState =
     }
   | { type: 'systemd_blocks'; unit: string; blocks: SystemdUnitBlock[] }
   | { type: 'git_creds' }
+  | { type: 'ssh_keys' }
+  | { type: 'import_ssh' }
   | { type: 'bind_git'; hostId: string };
 
 const RECENT_OPEN_KEY = 'sshpanel.sidebar.recentOpen';
@@ -1213,6 +1216,8 @@ export const App: React.FC = () => {
               onFilterChange={setHostFilter}
               onSelectHost={(hid, tab) => selectHost(hid, tab)}
               onOpenTerminal={(hid) => openContextualTerminal(hid)}
+              onImportSSH={() => setModal({ type: 'import_ssh' })}
+              onOpenKeys={() => setModal({ type: 'ssh_keys' })}
               onAddHost={() => setModal({ type: 'host', host: null })}
               onNewGroup={() => setModal({ type: 'host_group', group: null })}
               onRenameGroup={(g) => setModal({ type: 'host_group', group: g })}
@@ -1506,6 +1511,20 @@ export const App: React.FC = () => {
             applyLanguage(next.language);
             setModal(null);
             showToast(t('app.settingsSaved'));
+          }}
+          onToast={showToast}
+        />
+      )}
+
+      {modal?.type === 'ssh_keys' && <SSHKeysModal hosts={hosts} onClose={() => setModal(null)} onToast={showToast} />}
+
+      {modal?.type === 'import_ssh' && (
+        <ImportSSHConfigModal
+          hostGroups={hostGroups}
+          onClose={() => setModal(null)}
+          onImported={async () => {
+            setHosts(await api.listHosts());
+            api.refreshAllStatus().catch(() => {});
           }}
           onToast={showToast}
         />

@@ -217,6 +217,8 @@ export interface HostSecretInput {
   password?: string;
   privateKeyPem?: string;
   passphrase?: string;
+  /** Use a key from the shared key library. */
+  keyRef?: string;
 }
 
 export interface TestConnectResult {
@@ -1289,4 +1291,44 @@ export interface LocalMonitorSnapshot {
   battery: LocalBatterySnapshot;
   thermal: LocalThermalSnapshot;
   processes: LocalProcessInfo[];
+}
+
+export interface SSHKeyMeta {
+  id: string;
+  name: string;
+  publicKey: string;
+  fingerprint: string;
+  encrypted: boolean;
+  createdAt: number;
+  hostIds: string[];
+}
+
+export interface SSHImportCandidate {
+  alias: string;
+  importAlias: string;
+  hostName: string;
+  user: string;
+  port: number;
+  keyPath?: string;
+  keyStatus: 'ok' | 'encrypted' | 'missing' | 'none' | 'inlibrary';
+  keyFingerprint?: string;
+  proxyJump?: string;
+  jumpAlias?: string;
+  exists: boolean;
+  source: string;
+}
+
+export interface SSHImportScan {
+  configPath: string;
+  found: boolean;
+  candidates: SSHImportCandidate[];
+  warnings: string[];
+}
+
+export interface SSHImportResult {
+  imported: number;
+  keysAdded: number;
+  keysReused: number;
+  needSecret: string[];
+  warnings: string[];
 }

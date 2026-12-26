@@ -35,6 +35,8 @@ type HostSecretInput struct {
 	Password      string `json:"password,omitempty"`
 	PrivateKeyPEM string `json:"privateKeyPem,omitempty"`
 	Passphrase    string `json:"passphrase,omitempty"`
+	// KeyRef selects a key from the shared key library instead of PrivateKeyPEM.
+	KeyRef string `json:"keyRef,omitempty"`
 }
 
 type GitCredSecretInput struct {
@@ -461,7 +463,13 @@ func (a *App) TestAndFetchHostKey(meta store.HostMeta, secInput HostSecretInput)
 		}, nil
 	}
 	var sec *vault.HostSecret
-	if secInput.Password == "" && secInput.PrivateKeyPEM == "" && meta.ID != "" {
+	if secInput.KeyRef != "" && meta.AuthType != "password" {
+		k, err := a.vault.GetSSHKeyCopy(secInput.KeyRef)
+		if err != nil {
+			return sshpool.TestConnectResult{}, err
+		}
+		sec = &vault.HostSecret{PrivateKeyPEM: k.PrivateKeyPEM, Passphrase: k.Passphrase}
+	} else if secInput.Password == "" && secInput.PrivateKeyPEM == "" && meta.ID != "" {
 		var err error
 		sec, err = a.vault.GetHostSecretCopy(meta.ID)
 		if err != nil {
@@ -492,20 +500,53 @@ func (a *App) SaveHost(meta store.HostMeta, secInput HostSecretInput) (store.Hos
 	if err != nil {
 		return store.HostMeta{}, err
 	}
-	if secInput.Password != "" || secInput.PrivateKeyPEM != "" {
-		hs := &vault.HostSecret{
-			Password:      []byte(secInput.Password),
-			PrivateKeyPEM: []byte(secInput.PrivateKeyPEM),
-			Passphrase:    []byte(secInput.Passphrase),
-		}
-		defer hs.Zero()
-		if err := a.vault.SetHostSecret(saved.ID, hs); err != nil {
-			return store.HostMeta{}, err
-		}
+	if err := a.storeHostSecret(saved, secInput); err != nil {
+		return store.HostMeta{}, err
 	}
 	// Reset existing pooled connection so updated host config/TUN/auth takes effect immediately
 	a.pool.CloseHost(saved.ID)
 	return saved, nil
+}
+
+// storeHostSecret saves the credentials from the host form. Key auth always goes
+// through the shared key library: a pasted key is added (deduplicated by
+// fingerprint) and the host references it, so one key can serve many hosts.
+func (a *App) storeHostSecret(h store.HostMeta, in HostSecretInput) error {
+	if h.AuthType == "password" {
+		if in.Password == "" {
+			return nil
+		}
+		pw := []byte(in.Password)
+		defer clear(pw)
+		return a.vault.SetHostSecret(h.ID, &vault.HostSecret{Password: pw})
+	}
+	keyID := in.KeyRef
+	if in.PrivateKeyPEM != "" {
+		pem, pass := []byte(in.PrivateKeyPEM), []byte(in.Passphrase)
+		defer clear(pem)
+		defer clear(pass)
+		id, _, err := a.vault.AddSSHKey(h.Alias, pem, pass)
+		if err != nil {
+			return err
+		}
+		keyID = id
+	}
+	if keyID == "" {
+		return nil
+	}
+	if err := a.vault.SetHostKeyRef(h.ID, keyID); err != nil {
+		return err
+	}
+	if in.Password != "" { // optional login/sudo password next to the key
+		sec, err := a.vault.GetHostSecretCopy(h.ID)
+		if err == nil {
+			defer sec.Zero()
+			stored := &vault.HostSecret{Password: []byte(in.Password), KeyRef: keyID}
+			defer stored.Zero()
+			return a.vault.SetHostSecret(h.ID, stored)
+		}
+	}
+	return nil
 }
 
 // validateHostSecretInput makes sure a remote host has the credential its auth type
@@ -520,6 +561,12 @@ func (a *App) validateHostSecretInput(meta store.HostMeta, in HostSecretInput) e
 		}
 	}
 	needKey := meta.AuthType != "password"
+	if needKey && in.KeyRef != "" {
+		if _, err := a.vault.GetSSHKeyCopy(in.KeyRef); err != nil {
+			return err
+		}
+		return nil
+	}
 	if needKey && in.PrivateKeyPEM != "" || !needKey && in.Password != "" {
 		return nil
 	}

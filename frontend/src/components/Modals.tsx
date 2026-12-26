@@ -10,6 +10,7 @@ import type {
   GitRepoBinding,
   HostGroup,
   HostMeta,
+  SSHKeyMeta,
   QuickAction,
   RelayProfile,
   RelayRuntimeState,
@@ -119,6 +120,13 @@ export const HostModal: React.FC<{
   const [authType, setAuthType] = useState<'ssh_key' | 'password'>(editHost?.authType === 'password' ? 'password' : 'ssh_key');
   const [password, setPassword] = useState('');
   const [privateKeyPem, setPrivateKeyPem] = useState('');
+  const [libKeys, setLibKeys] = useState<SSHKeyMeta[]>([]);
+  // '' = paste a new key; otherwise a key id from the library.
+  const [keyRef, setKeyRef] = useState('');
+  useEffect(() => {
+    api.listSSHKeys().then((ks) => setLibKeys(ks || [])).catch(() => {});
+    if (editHost?.id) api.getHostSSHKeyRef(editHost.id).then((r) => r && setKeyRef(r)).catch(() => {});
+  }, []);
   const [passphrase, setPassphrase] = useState('');
   const [bypassTun, setBypassTun] = useState(editHost ? editHost.bypassTun : true);
   const [allowAgent, setAllowAgent] = useState(editHost ? editHost.allowAgent : false);
@@ -237,8 +245,9 @@ export const HostModal: React.FC<{
       if (retrust) meta.hostKeyPub = '';
       const res = await api.testAndFetchHostKey(meta, {
         password,
-        privateKeyPem,
-        passphrase,
+        privateKeyPem: keyRef ? '' : privateKeyPem,
+        passphrase: keyRef ? '' : passphrase,
+        keyRef: keyRef || undefined,
       });
       setHostKeyPub(res.hostKeyPub);
       setOsName(res.osName);
@@ -281,7 +290,12 @@ export const HostModal: React.FC<{
     e.preventDefault();
     setSaving(true);
     try {
-      const saved = await api.saveHost(buildMeta(), { password, privateKeyPem, passphrase });
+      const saved = await api.saveHost(buildMeta(), {
+        password,
+        privateKeyPem: keyRef ? '' : privateKeyPem,
+        passphrase: keyRef ? '' : passphrase,
+        keyRef: keyRef || undefined,
+      });
       onToast(t('modals.host.saved', { name: saved.name }));
       onSaved(saved);
     } catch (err: any) {
@@ -611,6 +625,18 @@ export const HostModal: React.FC<{
 
           {authType === 'ssh_key' ? (
             <div className="mt-3 space-y-2.5">
+              {libKeys.length > 0 && (
+                <select className="field" value={keyRef} onChange={(e) => setKeyRef(e.target.value)}>
+                  <option value="">{t('keys.pasteNew')}</option>
+                  {libKeys.map((k) => (
+                    <option key={k.id} value={k.id}>
+                      {t('keys.fromLibrary')}: {k.name} · {k.fingerprint.slice(-10)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!keyRef && (
+              <>
               <textarea
                 className="code"
                 rows={4}
@@ -630,6 +656,8 @@ export const HostModal: React.FC<{
                 onChange={(e) => setPassphrase(e.target.value)}
                 placeholder={t('modals.host.passphrasePh')}
               />
+              </>
+              )}
             </div>
           ) : (
             <div className="mt-3">

@@ -41,6 +41,7 @@ const app: Record<string, string> = {
   'app.reset_confirm_mismatch': '请输入 RESET 以确认',
   'app.invalid_conflict_policy': '无效的冲突处理方式',
   'app.invalid_local_path': '本地路径无效',
+  'app.ssh_config_read_failed': '无法读取 {path}',
 };
 
 export default app;

@@ -16,6 +16,7 @@ import components from './components';
 import settings from './settings';
 import files from './files';
 import term from './term';
+import keys from './keys';
 
 const dict = {
   ...common,
@@ -35,6 +36,7 @@ const dict = {
   ...settings,
   ...files,
   ...term,
+  ...keys,
 };
 
 export default dict;

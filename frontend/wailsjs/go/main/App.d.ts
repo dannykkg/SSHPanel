@@ -11,9 +11,12 @@ import {agentvault} from '../models';
 import {biometric} from '../models';
 import {localmon} from '../models';
 import {netdial} from '../models';
+import {vault} from '../models';
 import {proto} from '../models';
 
 export function AddFirewallRule(arg1:string,arg2:services.FirewallRuleInput):Promise<string>;
+
+export function AddSSHKey(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function ApplyConfigUpdate(arg1:services.ConfigApplyRequest):Promise<services.ConfigApplyResult>;
 
@@ -83,6 +86,8 @@ export function DeletePath(arg1:string,arg2:string):Promise<void>;
 
 export function DeleteRelayProfile(arg1:string):Promise<void>;
 
+export function DeleteSSHKey(arg1:string):Promise<void>;
+
 export function DeploySelfHostedRelay(arg1:deploy.DeployRequest):Promise<store.RelayProfile>;
 
 export function DetectCaddy(arg1:string):Promise<services.CaddyDoc>;
@@ -121,6 +126,8 @@ export function GetDockerExecCmd(arg1:string,arg2:string,arg3:string):Promise<st
 
 export function GetFirewallStatus(arg1:string):Promise<services.FirewallStatus>;
 
+export function GetHostSSHKeyRef(arg1:string):Promise<string>;
+
 export function GetInitialDir(arg1:string):Promise<string>;
 
 export function GetLocalMonitorSnapshot(arg1:boolean):Promise<localmon.Snapshot>;
@@ -140,6 +147,8 @@ export function GetSystemdUnitBlocks(arg1:string,arg2:string):Promise<Array<serv
 export function GetVaultState():Promise<string>;
 
 export function GetWindowsSetupScript():Promise<string>;
+
+export function ImportSSHHosts(arg1:main.SSHImportRequest):Promise<main.SSHImportResult>;
 
 export function ImportVaultBackup(arg1:string,arg2:string):Promise<main.VaultRestoreResult>;
 
@@ -196,6 +205,8 @@ export function ListRecent():Promise<Array<store.RecentItem>>;
 export function ListRelayRuntimeStates():Promise<Array<client.RelayRuntimeState>>;
 
 export function ListRelays():Promise<Array<store.RelayProfile>>;
+
+export function ListSSHKeys():Promise<Array<vault.SSHKeyMeta>>;
 
 export function ListSupervisorConfs(arg1:string):Promise<Array<services.SupervisorConfFile>>;
 
@@ -341,6 +352,8 @@ export function RemoveWorkbenchItem(arg1:string):Promise<void>;
 
 export function RenamePath(arg1:string,arg2:string,arg3:string):Promise<void>;
 
+export function RenameSSHKey(arg1:string,arg2:string):Promise<void>;
+
 export function ResetHostKey(arg1:string):Promise<store.HostMeta>;
 
 export function ResetVault(arg1:string):Promise<main.VaultRestoreResult>;
@@ -354,6 +367,8 @@ export function RevokeAgentHostApproval(arg1:string):Promise<void>;
 export function RevokeRelayNode(arg1:string,arg2:string):Promise<void>;
 
 export function RollbackConfigBackup(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function RotateSSHKey(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function RunComposeAction(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
 
@@ -393,11 +408,15 @@ export function SaveWorkbenchItem(arg1:store.WorkbenchItem):Promise<store.Workbe
 
 export function ScanDirScripts(arg1:string,arg2:string):Promise<services.DirScanResult>;
 
+export function ScanSSHConfig():Promise<main.SSHImportScan>;
+
 export function SetAgentGlobal(arg1:boolean):Promise<void>;
 
 export function SetHostAllowAgent(arg1:string,arg2:boolean):Promise<store.HostMeta>;
 
 export function SetHostGroup(arg1:string,arg2:string):Promise<store.HostMeta>;
+
+export function SetHostSSHKey(arg1:string,arg2:string):Promise<void>;
 
 export function SetHostSudoPassword(arg1:string,arg2:string,arg3:boolean):Promise<void>;
 

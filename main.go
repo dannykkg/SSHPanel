@@ -39,6 +39,7 @@ func main() {
 			setDockIcon(appIcon)
 			app.startup(ctx)
 		},
+		Menu:          appMenu(app),
 		OnDomReady:    app.fitWindowToScreen,
 		OnBeforeClose: app.beforeClose,
 		OnShutdown:    app.shutdown,

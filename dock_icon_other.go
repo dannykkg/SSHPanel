@@ -7,3 +7,5 @@ func initMacPlatform() {}
 func sanitizeMacWindowAppearance() {}
 
 func setDockIcon(_ []byte) {}
+
+func macAppIsHidden() bool { return false }

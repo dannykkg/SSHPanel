@@ -190,6 +190,9 @@ func (a *App) showMainWindow() {
 	if a.ctx == nil {
 		return
 	}
+	if runtime.GOOS == "darwin" {
+		wailsRuntime.Show(a.ctx) // undo NSApp hide from beforeClose
+	}
 	wailsRuntime.WindowUnminimise(a.ctx)
 	wailsRuntime.WindowShow(a.ctx)
 }
@@ -216,11 +219,13 @@ func (a *App) shouldHideOnClose(goos string, trayActive bool, nodeRunning bool, 
 	if !nodeRunning || nodeState == "external" {
 		return false
 	}
-	// On Windows, never hide into an unreachable background process if the system tray failed to initialize.
-	if goos == "windows" && !trayActive {
-		return false
+	// macOS hides the whole app (NSApp hide), which the Dock icon restores, and the
+	// app menu's Quit (Cmd+Q) sets forceQuit. Elsewhere the only way back to a hidden
+	// window is the tray, so without a working tray we must not leave a ghost process.
+	if goos == "darwin" {
+		return true
 	}
-	return true
+	return trayActive
 }
 
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
@@ -230,6 +235,15 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	st := a.nodeAgent.Status()
 	trayActive := a.tray != nil && a.tray.Active()
 	if a.shouldHideOnClose(runtime.GOOS, trayActive, st.Running, st.State) {
+		if runtime.GOOS == "darwin" {
+			// Dock "Quit" also lands here. If the app is already hidden, the user
+			// is asking for the second time: really quit.
+			if macAppIsHidden() {
+				return false
+			}
+			wailsRuntime.Hide(ctx)
+			return true
+		}
 		wailsRuntime.WindowHide(ctx)
 		if a.tray != nil && a.trayNotified.CompareAndSwap(false, true) {
 			a.tray.Notify(

@@ -53,6 +53,17 @@ static void sanitizeMacWindowAppearance(void) {
 		}
 	});
 }
+static int macAppIsHiddenC(void) {
+	__block BOOL hidden = NO;
+	if ([NSThread isMainThread]) {
+		hidden = [NSApp isHidden];
+	} else {
+		dispatch_sync(dispatch_get_main_queue(), ^{
+			hidden = [NSApp isHidden];
+		});
+	}
+	return hidden ? 1 : 0;
+}
 */
 import "C"
 import "unsafe"
@@ -70,4 +81,8 @@ func setDockIcon(iconPNG []byte) {
 		return
 	}
 	C.setMacDockIcon(unsafe.Pointer(&iconPNG[0]), C.int(len(iconPNG)))
+}
+
+func macAppIsHidden() bool {
+	return C.macAppIsHiddenC() == 1
 }

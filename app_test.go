@@ -150,6 +150,9 @@ func TestShouldHideOnCloseAndForceQuit(t *testing.T) {
 	if !app.shouldHideOnClose("darwin", false, true, "connected") {
 		t.Fatalf("expected macOS close to hide when Relay node is running")
 	}
+	if app.shouldHideOnClose("linux", false, true, "connected") {
+		t.Fatalf("expected Linux close to exit when there is no tray to bring the window back")
+	}
 
 	// Explicit tray quit must bypass hide interception on all platforms.
 	app.forceQuit.Store(true)

@@ -3,6 +3,8 @@ package sshpool
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -60,8 +62,8 @@ type FileEntry struct {
 }
 
 type DriveInfo struct {
-	Name    string  `json:"name"`    // e.g. "C:"
-	Path    string  `json:"path"`    // e.g. "/C:/"
+	Name    string  `json:"name"` // e.g. "C:"
+	Path    string  `json:"path"` // e.g. "/C:/"
 	TotalGB float64 `json:"totalGb"`
 	FreeGB  float64 `json:"freeGb"`
 	UsedPct int     `json:"usedPct"`
@@ -939,4 +941,45 @@ func humanBytes(b int64) string {
 	default:
 		return fmt.Sprintf("%d B", b)
 	}
+}
+
+// ReplaceTextFile writes content to a temp file next to remotePath and renames it
+// over the target, so a failed write never leaves a truncated file. It works
+// without a POSIX shell (Windows hosts, local node). When the server cannot
+// rename over an existing file it falls back to a direct overwrite.
+func (p *Pool) ReplaceTextFile(ctx context.Context, hostID, remotePath, content string) error {
+	p.vault.TouchActivity()
+	if p.IsLocalHost(hostID) {
+		if err := p.vault.RequireUnlocked(); err != nil {
+			return err
+		}
+		return replaceLocalTextFile(remotePath, content)
+	}
+	remotePath = NormalizeSFTPPath(p.HostOSFamily(hostID), remotePath)
+	sc, err := p.GetSFTP(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	rnd := make([]byte, 4)
+	_, _ = rand.Read(rnd)
+	tmp := path.Join(path.Dir(remotePath), ".sshpanel_tmp_"+hex.EncodeToString(rnd))
+	f, err := sc.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
+	if err != nil {
+		// No permission to create files in the directory: overwrite in place.
+		return p.WriteTextFile(ctx, hostID, remotePath, content)
+	}
+	_, werr := io.WriteString(f, content)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = sc.Remove(tmp)
+		return apperr.Wrap(errors.Join(werr, cerr), "sshpool.write_file_failed", "failed to write file {path}", "path", remotePath)
+	}
+	if fi, err := sc.Stat(remotePath); err == nil {
+		_ = sc.Chmod(tmp, fi.Mode().Perm())
+	}
+	if err := sc.PosixRename(tmp, remotePath); err == nil {
+		return nil
+	}
+	_ = sc.Remove(tmp)
+	return p.WriteTextFile(ctx, hostID, remotePath, content)
 }

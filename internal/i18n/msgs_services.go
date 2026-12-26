@@ -92,6 +92,7 @@ func init() {
 		"services.config.warn_no_linked":      "该文件未关联支持重启的服务，本次仅修改配置文件，无法确定是否生效。",
 		"services.config.warn_not_restarted":  "配置已保存，但尚未重启服务，新配置可能尚未生效。",
 		"services.config.write_preview_note":  "新配置经 SSH stdin 安全写入",
+		"services.config.write_preview_sftp":  "通过 SFTP 写入临时文件后替换 {path}（原内容在本次会话内保留用于回滚）",
 
 		// Gitea 快捷动作
 		"services.gitea.qa_doctor":  "健康体检",
@@ -208,6 +209,7 @@ func init() {
 		"services.config.warn_no_linked":      "This file is not linked to a restartable service. Only the config file will change, so it is unknown whether the change takes effect.",
 		"services.config.warn_not_restarted":  "Config saved, but the service was not restarted, so the new config may not be in effect yet.",
 		"services.config.write_preview_note":  "new config is written safely over SSH stdin",
+		"services.config.write_preview_sftp":  "writes a temp file over SFTP, then replaces {path} (the old content is kept in this session for rollback)",
 
 		"services.gitea.qa_doctor":  "Health check",
 		"services.gitea.qa_version": "Show version",

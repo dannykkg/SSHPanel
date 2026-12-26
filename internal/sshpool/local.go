@@ -3,6 +3,7 @@ package sshpool
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -469,4 +470,33 @@ func copyLocalFileWithProgress(ctx context.Context, srcPath, dstPath, taskID, di
 	}
 	defer dst.Close()
 	return copyWithProgress(ctx, dst, src, st.Size(), taskID, filepath.Base(srcPath), direction, onProgress)
+}
+
+// replaceLocalTextFile writes via a temp file + rename (os.Rename replaces the
+// target on Windows too), keeping the original file mode.
+func replaceLocalTextFile(targetPath, content string) error {
+	if real, err := filepath.EvalSymlinks(targetPath); err == nil {
+		targetPath = real
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(targetPath); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	f, err := os.CreateTemp(filepath.Dir(targetPath), ".sshpanel_tmp_*")
+	if err != nil {
+		return writeLocalTextFile(targetPath, content)
+	}
+	tmp := f.Name()
+	_, werr := io.WriteString(f, content)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp)
+		return apperr.Wrap(errors.Join(werr, cerr), "sshpool.write_file_failed", "failed to write file {path}", "path", targetPath)
+	}
+	_ = os.Chmod(tmp, mode)
+	if err := os.Rename(tmp, targetPath); err != nil {
+		_ = os.Remove(tmp)
+		return apperr.Wrap(err, "sshpool.write_file_failed", "failed to write file {path}", "path", targetPath)
+	}
+	return nil
 }

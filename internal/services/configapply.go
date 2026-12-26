@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"sshpanel/internal/apperr"
@@ -222,7 +223,7 @@ func readConfigFileWithSudoFallback(ctx context.Context, pool *sshpool.Pool, hos
 	if err == nil {
 		return raw, nil
 	}
-	if isConfigPermErr("", err) {
+	if isConfigPermErr("", err) && !pool.IsWindowsHost(hostID) {
 		return pool.ExecSudo(ctx, hostID, "", "cat -- "+sshpool.ShellQuote(filePath))
 	}
 	return "", err
@@ -238,8 +239,69 @@ func InspectConfigFile(ctx context.Context, st *store.Store, pool *sshpool.Pool,
 	return ConfigInspectResult{
 		Doc:              doc,
 		ReloadCapability: cap,
-		WriteCmdPreview:  BuildAtomicWritePreview(filePath),
+		WriteCmdPreview:  writePreviewFor(pool, hostID, filePath),
 	}, nil
+}
+
+// Windows hosts (remote or the local node on Windows) have no POSIX shell, so the
+// cp/cat/mv script cannot run there. They are written through SFTP / local file
+// I/O instead, and the rollback copy is kept in memory under a memBackupPrefix
+// path, since there is no shared /tmp to put it in.
+const memBackupPrefix = "sshpanel-mem:"
+
+type memBackup struct {
+	hostID, path, content string
+	created               time.Time
+}
+
+var (
+	memBackupsMu sync.Mutex
+	memBackups   = map[string]memBackup{}
+)
+
+const memBackupTTL = 2 * time.Hour
+
+func saveMemBackup(hostID, filePath, content string) string {
+	rnd := make([]byte, 8)
+	_, _ = rand.Read(rnd)
+	id := memBackupPrefix + hex.EncodeToString(rnd)
+	memBackupsMu.Lock()
+	defer memBackupsMu.Unlock()
+	for k, b := range memBackups {
+		if time.Since(b.created) > memBackupTTL {
+			delete(memBackups, k)
+		}
+	}
+	memBackups[id] = memBackup{hostID: hostID, path: filePath, content: content, created: time.Now()}
+	return id
+}
+
+func takeMemBackup(id, hostID, filePath string) (string, bool) {
+	memBackupsMu.Lock()
+	defer memBackupsMu.Unlock()
+	b, ok := memBackups[id]
+	if !ok || b.hostID != hostID || b.path != filePath {
+		return "", false
+	}
+	delete(memBackups, id)
+	return b.content, true
+}
+
+func dropMemBackup(id string) {
+	memBackupsMu.Lock()
+	delete(memBackups, id)
+	memBackupsMu.Unlock()
+}
+
+func usesShellFreeWrite(pool *sshpool.Pool, hostID string) bool {
+	return pool.IsWindowsHost(hostID)
+}
+
+func writePreviewFor(pool *sshpool.Pool, hostID, filePath string) string {
+	if usesShellFreeWrite(pool, hostID) {
+		return i18n.T("services.config.write_preview_sftp", "path", filePath)
+	}
+	return BuildAtomicWritePreview(filePath)
 }
 
 // ApplyConfigWithCommand verifies optimistic lock hash, atomically writes the updated config
@@ -250,7 +312,8 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 	}
 
 	cap, matched := ResolveReloadCapability(st, req.HostID, req.FilePath, req.ItemID)
-	previewCmd := BuildAtomicWritePreview(req.FilePath)
+	previewCmd := writePreviewFor(pool, req.HostID, req.FilePath)
+	shellFree := usesShellFreeWrite(pool, req.HostID)
 
 	// Optimistic lock check against concurrent remote edits
 	if !req.Force && req.ExpectedHash != "" {
@@ -270,18 +333,29 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 		}
 	}
 
-	rnd := make([]byte, 6)
-	_, _ = rand.Read(rnd)
-	randHex := hex.EncodeToString(rnd)
-	sum := sha1.Sum([]byte(req.FilePath))
-	bakPath := fmt.Sprintf("/tmp/.sshpanel_cfg_%s_%s_%d.bak", hex.EncodeToString(sum[:6]), randHex, time.Now().Unix())
-
-	writeCmd := BuildAtomicWriteCommand(req.FilePath, bakPath, randHex)
-	usedSudo := false
-	out, err := pool.ExecWithStdin(ctx, req.HostID, "", writeCmd+" 2>&1", []byte(req.NewContent))
-	if err != nil && isConfigPermErr(out, err) {
-		usedSudo = true
-		out, err = pool.ExecSudoWithStdin(ctx, req.HostID, "", writeCmd+" 2>&1", []byte(req.NewContent))
+	var (
+		bakPath  string
+		out      string
+		err      error
+		usedSudo bool
+	)
+	if shellFree {
+		// Back up the current content (if the file exists) before replacing it.
+		if cur, rerr := pool.ReadTextFile(ctx, req.HostID, req.FilePath); rerr == nil {
+			bakPath = saveMemBackup(req.HostID, req.FilePath, cur)
+		}
+		err = pool.ReplaceTextFile(ctx, req.HostID, req.FilePath, req.NewContent)
+		if err != nil && bakPath != "" {
+			dropMemBackup(bakPath)
+			bakPath = ""
+		}
+	} else {
+		rnd := make([]byte, 6)
+		_, _ = rand.Read(rnd)
+		randHex := hex.EncodeToString(rnd)
+		sum := sha1.Sum([]byte(req.FilePath))
+		bakPath = fmt.Sprintf("/tmp/.sshpanel_cfg_%s_%s_%d.bak", hex.EncodeToString(sum[:6]), randHex, time.Now().Unix())
+		out, usedSudo, err = writeConfigPOSIX(ctx, pool, req, bakPath, randHex)
 		if err != nil && strings.Contains(err.Error(), "SUDO_PASSWORD_REQUIRED") {
 			return ConfigApplyResult{}, err
 		}
@@ -361,7 +435,9 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 
 	res.Restarted = true
 	// Cleanup backup after clean write + restart
-	if usedSudo {
+	if shellFree {
+		dropMemBackup(bakPath)
+	} else if usedSudo {
 		_, _ = pool.ExecSudo(ctx, req.HostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
 	} else {
 		_, _ = pool.Exec(ctx, req.HostID, "", "rm -f "+sshpool.ShellQuote(bakPath))
@@ -370,8 +446,34 @@ func ApplyConfigWithCommand(ctx context.Context, st *store.Store, pool *sshpool.
 	return res, nil
 }
 
+// writeConfigPOSIX runs the atomic backup + write script, retrying with sudo on a
+// permission error.
+func writeConfigPOSIX(ctx context.Context, pool *sshpool.Pool, req ConfigApplyRequest, bakPath, randHex string) (string, bool, error) {
+	writeCmd := BuildAtomicWriteCommand(req.FilePath, bakPath, randHex)
+	out, err := pool.ExecWithStdin(ctx, req.HostID, "", writeCmd+" 2>&1", []byte(req.NewContent))
+	if err != nil && isConfigPermErr(out, err) {
+		out, err = pool.ExecSudoWithStdin(ctx, req.HostID, "", writeCmd+" 2>&1", []byte(req.NewContent))
+		return out, true, err
+	}
+	return out, false, err
+}
+
 // RollbackConfigBackup restores a remote config file from its temporary backup path.
 func RollbackConfigBackup(ctx context.Context, pool *sshpool.Pool, hostID, remotePath, bakPath string) error {
+	if strings.HasPrefix(bakPath, memBackupPrefix) {
+		content, ok := takeMemBackup(bakPath, hostID, remotePath)
+		if !ok {
+			return apperr.New("services.invalid_backup_path", "invalid backup file path")
+		}
+		if err := pool.ReplaceTextFile(ctx, hostID, remotePath, content); err != nil {
+			// Keep the backup so the user can retry.
+			memBackupsMu.Lock()
+			memBackups[bakPath] = memBackup{hostID: hostID, path: remotePath, content: content, created: time.Now()}
+			memBackupsMu.Unlock()
+			return err
+		}
+		return nil
+	}
 	if !strings.HasPrefix(bakPath, "/tmp/.sshpanel_cfg_") || strings.Contains(bakPath, "..") {
 		return apperr.New("services.invalid_backup_path", "invalid backup file path")
 	}

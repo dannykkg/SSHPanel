@@ -11,11 +11,13 @@ interface Props {
   onUnlocked: () => void;
   /** The vault was reset (forgot password) and needs a new master password. */
   onReset: () => void;
+  /** An AI agent tried to use this host while the vault was locked. */
+  agentWaitingAlias?: string;
 }
 
 type Mode = 'main' | 'forgot' | 'restore';
 
-export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked, onReset }) => {
+export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked, onReset, agentWaitingAlias }) => {
   const [pwd, setPwd] = useState('');
   const [confirm, setConfirm] = useState('');
   const [err, setErr] = useState('');
@@ -139,6 +141,12 @@ export const VaultLockScreen: React.FC<Props> = ({ vaultState, onUnlocked, onRes
               {isInit ? t('components.lock.initDesc') : t('components.lock.lockedDesc')}
             </p>
             {notice && <div className="mt-3 px-3 py-2 rounded-xl bn-warn text-[12px] text-left">{notice}</div>}
+            {!isInit && agentWaitingAlias && (
+              <div className="mt-3 px-3 py-2 rounded-xl bn-warn text-[12px] text-left flex gap-2">
+                <Icon name="bot" className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                <span>{t('components.lock.agentWaiting', { alias: agentWaitingAlias })}</span>
+              </div>
+            )}
             {isInit && (
               <ul className="mt-4 text-left text-[12.5px] text-[var(--mut)] space-y-1.5 list-none p-0">
                 <li className="flex gap-2"><Icon name="lock" className="w-3.5 h-3.5 mt-0.5 shrink-0" />{t('components.lock.guide1')}</li>

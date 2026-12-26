@@ -162,6 +162,8 @@ export const App: React.FC = () => {
   const [agentLogs, setAgentLogs] = useState<AgentLog[]>([]);
   const [approvedAgentHostIds, setApprovedAgentHostIds] = useState<string[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<AgentApprovalRequest[]>([]);
+  // Alias of the last AI request refused because the vault was locked (shown on the lock screen).
+  const [lockedAgentAlias, setLockedAgentAlias] = useState('');
   const [relays, setRelays] = useState<RelayProfile[]>([]);
   const [relayStates, setRelayStates] = useState<Record<string, RelayRuntimeState>>({});
   const [localNode, setLocalNode] = useState<LocalNodeSetupResult | null>(null);
@@ -368,6 +370,9 @@ export const App: React.FC = () => {
       }),
       onEvent<AgentLog>('agent:log', (entry) => {
         setAgentLogs((prev) => [entry, ...prev].slice(0, 50));
+      }),
+      onEvent<string>('agent:locked_request', (alias) => {
+        setLockedAgentAlias(alias);
       }),
       onEvent<AgentApprovalRequest>('agent:approval:request', (req) => {
         setPendingApprovals((prev) => (prev.some((p) => p.id === req.id) ? prev : [...prev, req]));
@@ -1421,10 +1426,12 @@ export const App: React.FC = () => {
           vaultState={vaultState}
           onUnlocked={() => {
             setVaultState('unlocked');
+            setLockedAgentAlias('');
             loadWorkspaceData();
             showToast(t('app.vault.unlocked'));
           }}
           onReset={() => setVaultState('uninitialized')}
+          agentWaitingAlias={lockedAgentAlias}
         />
       )}
 
@@ -1667,6 +1674,10 @@ export const App: React.FC = () => {
           queuedCount={pendingApprovals.length}
           onResolve={async (id, approved) => {
             await api.resolveAgentApproval(id, approved);
+            setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
+          }}
+          onAllowOnce={async (id) => {
+            await api.resolveAgentApprovalOnce(id);
             setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
           }}
         />

@@ -218,6 +218,9 @@ const modals = {
   'modals.agentApproval.revokeHint': '锁定 Vault 或关闭 AI 开关将立即撤销授权',
   'modals.agentApproval.deny': '拒绝',
   'modals.agentApproval.allow': '允许本次解锁期间访问',
+  'modals.agentApproval.scopeNote': '这是触发本次连接的第一条命令。授权按主机生效：允许后，AI 在本次解锁期间对这台主机的后续命令不再逐条确认；私钥和密码始终不会交给 AI。',
+  'modals.agentApproval.once': '仅放行这一次',
+  'modals.agentApproval.onceTip': '只放行这条请求，下次访问这台主机还会询问',
 } satisfies Record<string, string>;
 
 export default modals;

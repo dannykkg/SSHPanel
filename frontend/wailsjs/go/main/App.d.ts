@@ -142,6 +142,8 @@ export function GetPendingAgentApprovals():Promise<Array<agentvault.ApprovalRequ
 
 export function GetSettings():Promise<store.Settings>;
 
+export function GetSpStatus():Promise<agentvault.SpStatus>;
+
 export function GetSystemdUnitBlocks(arg1:string,arg2:string):Promise<Array<services.SystemdUnitBlock>>;
 
 export function GetVaultState():Promise<string>;
@@ -361,6 +363,8 @@ export function ResetVault(arg1:string):Promise<main.VaultRestoreResult>;
 export function ResizeTerminal(arg1:string,arg2:number,arg3:number):Promise<void>;
 
 export function ResolveAgentApproval(arg1:string,arg2:boolean):Promise<boolean>;
+
+export function ResolveAgentApprovalOnce(arg1:string):Promise<boolean>;
 
 export function RevokeAgentHostApproval(arg1:string):Promise<void>;
 

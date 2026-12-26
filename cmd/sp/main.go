@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	"sshpanel/internal/agentvault"
 	"sshpanel/internal/sshpool"
+	"sshpanel/internal/version"
 )
 
 // OpenSSH single-letter flags that take an argument (for accurate parsing of `sp ssh` and `rsync -e "sp ssh"`).
@@ -54,9 +56,27 @@ func rpcCall(req agentvault.RPCRequest) (agentvault.RPCResponse, error) {
 		return agentvault.RPCResponse{}, err
 	}
 	if !resp.OK {
-		return resp, errors.New(resp.Error)
+		return resp, errors.New(friendlyError(resp.Error))
 	}
 	return resp, nil
+}
+
+// friendlyError adds what to do next to the gateway's common refusals.
+func friendlyError(msg string) string {
+	low := strings.ToLower(msg)
+	switch {
+	case strings.Contains(low, "vault is locked"):
+		return msg + "\n提示：SSHPanel 的 Vault 已锁定。请让用户在 SSHPanel 中输入主密码解锁后重试（锁定期间不会放行任何 AI 请求）。"
+	case strings.Contains(low, "not initialized"):
+		return msg + "\n提示：SSHPanel 尚未创建主密码。"
+	case strings.Contains(low, "master switch is off"):
+		return msg + "\n提示：请让用户在 SSHPanel「AI 鉴权」页开启总开关。"
+	case strings.Contains(low, "denied"):
+		return msg + "\n提示：用户在 SSHPanel 中拒绝了这次请求，请不要自动重试。"
+	case strings.Contains(low, "timed out waiting for approval"):
+		return msg + "\n提示：用户没有在 SSHPanel 中及时确认。"
+	}
+	return msg
 }
 
 func main() {
@@ -75,6 +95,11 @@ func main() {
 			os.Exit(1)
 		}
 		os.Exit(runDial(os.Args[2]))
+	case "--version", "-V", "version":
+		fmt.Printf("sp %s (%s/%s)\n", version.Version, runtime.GOOS, runtime.GOARCH)
+		os.Exit(0)
+	case "status":
+		os.Exit(runStatus())
 	case "help", "-h", "--help":
 		printHelp(os.Stdout)
 		os.Exit(0)
@@ -109,6 +134,8 @@ func printHelp(w io.Writer) {
   sp list [--json]                          查看已授权给 AI / CLI 的主机别名列表
   sp ssh [ssh参数...] <主机别名> [命令...]   免密执行远程命令或登录（兼容 rsync -e "sp ssh"）
   sp scp [scp参数...] <源路径> <目标路径>    使用 <主机别名>:<远端路径> 上传或下载文件
+  sp status                                 检查 SSHPanel 是否在运行、Vault 是否已解锁、AI 总开关
+  sp --version                              显示版本
   sp --help                                 显示本帮助信息
 
 典型示例:
@@ -599,9 +626,10 @@ func runSSH(args []string) int {
 		return 2
 	}
 	resp, err := rpcCall(agentvault.RPCRequest{
-		Action:  "prepare",
-		Alias:   alias,
-		Command: "sp ssh " + strings.Join(args, " "),
+		Action:   "prepare",
+		ClientOS: runtime.GOOS,
+		Alias:    alias,
+		Command:  "sp ssh " + strings.Join(args, " "),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sp ssh:", err)
@@ -763,9 +791,10 @@ func runSCP(args []string) int {
 	}
 
 	resp, err := rpcCall(agentvault.RPCRequest{
-		Action:  "prepare",
-		Alias:   alias,
-		Command: "sp scp " + strings.Join(args, " "),
+		Action:   "prepare",
+		ClientOS: runtime.GOOS,
+		Alias:    alias,
+		Command:  "sp scp " + strings.Join(args, " "),
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sp scp:", err)
@@ -868,4 +897,44 @@ func setEnv(env []string, key, val string) []string {
 		}
 	}
 	return append(env, prefix+val)
+}
+
+// runStatus prints whether SSHPanel can serve requests and why not. Exit code
+// 0 = ready, 1 = SSHPanel not reachable, 3 = reachable but not ready.
+func runStatus() int {
+	conn, err := net.Dial("unix", socketPath())
+	if err != nil {
+		fmt.Println("SSHPanel: 未运行或无法连接（" + socketPath() + "）")
+		fmt.Println("请打开 SSHPanel 桌面应用。")
+		return 1
+	}
+	_ = conn.Close()
+	resp, err := rpcCall(agentvault.RPCRequest{Action: "status"})
+	if err != nil || resp.Status == nil {
+		// Older SSHPanel without the status action.
+		fmt.Println("SSHPanel: 运行中（版本较旧，无法读取详细状态）")
+		return 0
+	}
+	st := resp.Status
+	fmt.Println("SSHPanel: 运行中")
+	switch st.Vault {
+	case "unlocked":
+		fmt.Println("Vault:    已解锁")
+	case "locked":
+		fmt.Println("Vault:    已锁定 —— 请在 SSHPanel 中输入主密码解锁，AI 请求会在锁定期间被拒绝")
+	default:
+		fmt.Println("Vault:    尚未初始化 —— 请先在 SSHPanel 中创建主密码")
+	}
+	if st.MasterSwitch {
+		fmt.Println("AI 总开关: 已开启")
+	} else {
+		fmt.Println("AI 总开关: 已关闭 —— 在 SSHPanel「AI 鉴权」页开启")
+	}
+	if st.Vault == "unlocked" {
+		fmt.Printf("可用主机:  %d 台已允许 AI 访问，%d 台本次解锁期间已放行\n", st.AllowedHosts, st.ApprovedHosts)
+	}
+	if st.Vault == "unlocked" && st.MasterSwitch && st.AllowedHosts > 0 {
+		return 0
+	}
+	return 3
 }

@@ -48,6 +48,26 @@ export namespace agentvault {
 	        this.expiresAt = source["expiresAt"];
 	    }
 	}
+	export class SpStatus {
+	    bundled?: string;
+	    onPath?: string;
+	    installed: boolean;
+	    socketPath: string;
+	    pathPending?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SpStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.bundled = source["bundled"];
+	        this.onPath = source["onPath"];
+	        this.installed = source["installed"];
+	        this.socketPath = source["socketPath"];
+	        this.pathPending = source["pathPending"];
+	    }
+	}
 
 }
 

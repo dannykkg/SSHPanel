@@ -72,6 +72,13 @@ const agent = {
   'agent.sec.pwdDesc': '密码主机由 SSHPanel 内置通道直连执行，绝不向外返回明文密码',
   'agent.sec.cfgTitle': '配置密文防篡改',
   'agent.sec.cfgDesc': '主机清单与 AI 权限策略整体加密存入 vault.enc，防直读防偷改',
+  'agent.sp.ok': 'sp 已安装：{path}',
+  'agent.sp.pathPending': 'sp.exe 已安装到 {path}，并已加入用户 PATH。请重新打开终端（或重启 AI 工具）后使用。',
+  'agent.sp.other': 'PATH 中的 sp 不是本应用附带的版本：{path}。点安装可替换为当前版本。',
+  'agent.sp.notInstalled': 'sp 尚未安装到命令行 PATH。',
+  'agent.sp.noBinary': '没有找到本应用附带的 sp 程序（开发构建请先编译 bin/sp）。',
+  'agent.sp.check': '可在终端运行 sp status 自检：会显示 SSHPanel 是否运行、Vault 是否解锁、AI 总开关。',
+  'agent.sp.installedWin': '已安装到 {dst} 并加入用户 PATH，新开的终端即可使用 sp',
 } satisfies Record<string, string>;
 
 export default agent;

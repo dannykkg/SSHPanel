@@ -1332,3 +1332,11 @@ export interface SSHImportResult {
   needSecret: string[];
   warnings: string[];
 }
+
+export interface SpStatus {
+  bundled?: string;
+  onPath?: string;
+  installed: boolean;
+  socketPath: string;
+  pathPending?: boolean;
+}

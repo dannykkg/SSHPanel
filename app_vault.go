@@ -18,10 +18,11 @@ import (
 	"sshpanel/internal/apperr"
 	"sshpanel/internal/biometric"
 	"sshpanel/internal/i18n"
+	"sshpanel/internal/version"
 )
 
-// appVersion is set at release time with -ldflags "-X main.appVersion=x.y.z".
-var appVersion = "0.10.0"
+// appVersion is the release version (see internal/version).
+var appVersion = version.Version
 
 const releasesAPI = "https://api.github.com/repos/dannykkg/SSHPanel/releases/latest"
 const releasesPage = "https://github.com/dannykkg/SSHPanel/releases"

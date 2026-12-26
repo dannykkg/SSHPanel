@@ -11,7 +11,9 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,7 +40,7 @@ type AgentLog struct {
 }
 
 type RPCRequest struct {
-	Action    string `json:"action"` // "prepare" | "known_hosts" | "dial" | "list_allowed" | "exec" | "sftp_pipe"
+	Action    string `json:"action"` // "prepare" | "known_hosts" | "dial" | "list_allowed" | "status" | "exec" | "sftp_pipe"
 	Alias     string `json:"alias,omitempty"`
 	Command   string `json:"command,omitempty"`
 	Ticket    string `json:"ticket,omitempty"`
@@ -46,6 +48,9 @@ type RPCRequest struct {
 	TTY       bool   `json:"tty,omitempty"`
 	Cols      int    `json:"cols,omitempty"`
 	Rows      int    `json:"rows,omitempty"`
+	// ClientOS is runtime.GOOS of sp. Windows OpenSSH cannot use a Unix-socket
+	// IdentityAgent, so Windows clients always get the built-in channel.
+	ClientOS string `json:"clientOs,omitempty"`
 }
 
 type RPCResponse struct {
@@ -61,6 +66,16 @@ type RPCResponse struct {
 	AgentSock     string        `json:"agentSock,omitempty"`
 	KnownHostLine string        `json:"knownHostLine,omitempty"`
 	AllowedHosts  []AllowedHost `json:"allowedHosts,omitempty"`
+	Status        *ServerStatus `json:"status,omitempty"`
+}
+
+// ServerStatus answers "sp status": enough for a user or an AI agent to know
+// why requests would fail, without revealing hosts while the vault is locked.
+type ServerStatus struct {
+	Vault         string `json:"vault"` // "unlocked" | "locked" | "uninitialized"
+	MasterSwitch  bool   `json:"masterSwitch"`
+	AllowedHosts  int    `json:"allowedHosts"`
+	ApprovedHosts int    `json:"approvedHosts"`
 }
 
 type AllowedHost struct {
@@ -147,6 +162,7 @@ type Server struct {
 	onApprovalRequest  func(ApprovalRequest)
 	onApprovalResolved func(id string)
 	onApprovalsChanged func(hostIDs []string)
+	onLockedRequest    func(alias string)
 
 	logsMu sync.RWMutex
 	logs   []AgentLog
@@ -216,6 +232,14 @@ func (s *Server) SetApprovalHandlers(
 	s.onApprovalsChanged = onChanged
 }
 
+// SetOnLockedRequest is called when an AI request arrives while the vault is
+// locked, so the lock screen can tell the user why the agent is waiting.
+func (s *Server) SetOnLockedRequest(fn func(alias string)) {
+	s.mu.Lock()
+	s.onLockedRequest = fn
+	s.mu.Unlock()
+}
+
 func (s *Server) SetApprovalTimeout(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -252,7 +276,17 @@ func (s *Server) ResolveApproval(id string, approved bool) bool {
 	return s.resolveApprovalInternal(id, approved, nil)
 }
 
+// ResolveApprovalOnce lets this one request through without remembering the
+// host, so the next AI request to it asks again.
+func (s *Server) ResolveApprovalOnce(id string) bool {
+	return s.resolveApproval(id, true, false, nil)
+}
+
 func (s *Server) resolveApprovalInternal(id string, approved bool, reason error) bool {
+	return s.resolveApproval(id, approved, true, reason)
+}
+
+func (s *Server) resolveApproval(id string, approved, remember bool, reason error) bool {
 	s.mu.Lock()
 	p, ok := s.pendingByID[id]
 	if !ok {
@@ -266,14 +300,14 @@ func (s *Server) resolveApprovalInternal(id string, approved bool, reason error)
 			reason = errApprovalDenied
 		}
 		p.reason = reason
-	} else {
+	} else if remember {
 		s.approvedHosts[p.req.HostID] = true
 	}
 	close(p.done)
 	resolvedCb := s.onApprovalResolved
 	changedCb := s.onApprovalsChanged
 	var approvedIDs []string
-	if approved {
+	if approved && remember {
 		approvedIDs = s.approvedHostIDsLocked()
 	}
 	s.mu.Unlock()
@@ -281,7 +315,7 @@ func (s *Server) resolveApprovalInternal(id string, approved bool, reason error)
 	if resolvedCb != nil {
 		resolvedCb(id)
 	}
-	if approved && changedCb != nil {
+	if approved && remember && changedCb != nil {
 		changedCb(approvedIDs)
 	}
 	return true
@@ -534,6 +568,8 @@ func (s *Server) handleConn(conn net.Conn) {
 	switch req.Action {
 	case "list_allowed":
 		writeResp(conn, s.handleListAllowed())
+	case "status":
+		writeResp(conn, s.handleStatus())
 	case "prepare":
 		writeResp(conn, s.handlePrepare(req))
 	case "known_hosts":
@@ -547,6 +583,19 @@ func (s *Server) handleConn(conn net.Conn) {
 	default:
 		writeResp(conn, RPCResponse{OK: false, Error: "unknown action"})
 	}
+}
+
+func (s *Server) handleStatus() RPCResponse {
+	st := &ServerStatus{Vault: s.vault.State(), MasterSwitch: s.store.GetSettings().AgentGlobalEnabled}
+	if st.Vault == vault.StateUnlocked {
+		for _, h := range s.store.ListHosts() {
+			if !h.IsLocal && h.AllowAgent {
+				st.AllowedHosts++
+			}
+		}
+		st.ApprovedHosts = len(s.GetApprovedHostIDs())
+	}
+	return RPCResponse{OK: true, Status: st}
 }
 
 func writeResp(w io.Writer, resp RPCResponse) {
@@ -587,6 +636,12 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 	}
 	if err := s.vault.RequireUnlocked(); err != nil {
 		s.recordLog(cmdLog, req.Alias, i18n.T("agentvault.log.vault_locked"), false)
+		s.mu.Lock()
+		cb := s.onLockedRequest
+		s.mu.Unlock()
+		if cb != nil {
+			go cb(req.Alias)
+		}
 		return RPCResponse{OK: false, Error: err.Error()}
 	}
 	if !s.store.GetSettings().AgentGlobalEnabled {
@@ -654,8 +709,8 @@ func (s *Server) handlePrepare(req RPCRequest) RPCResponse {
 	}
 
 	mech := ""
-	if meta.AuthType == "password" {
-		if len(sec.Password) == 0 {
+	if meta.AuthType == "password" || req.ClientOS == "windows" {
+		if meta.AuthType == "password" && len(sec.Password) == 0 {
 			return RPCResponse{OK: false, Error: "this host has no saved login password"}
 		}
 		// Never export plaintext password, IP, port, or username for password hosts;
@@ -1135,36 +1190,54 @@ func (s *Server) SimulateAgentCheck(alias string) AgentLog {
 }
 
 // InstallSpSymlink links the bundled sp binary into /usr/local/bin/sp or ~/.local/bin/sp.
-func InstallSpSymlink() (string, error) {
+// spBinaryName is "sp" or "sp.exe".
+func spBinaryName() string {
+	if runtime.GOOS == "windows" {
+		return "sp.exe"
+	}
+	return "sp"
+}
+
+// findSpBinary locates the sp binary shipped next to SSHPanel (or a dev build).
+func findSpBinary() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
 	exeDir := filepath.Dir(exe)
+	name := spBinaryName()
 	candidates := []string{
-		filepath.Join(exeDir, "sp"),
-		filepath.Join(exeDir, "..", "..", "..", "bin", "sp"),
+		filepath.Join(exeDir, name),
+		filepath.Join(exeDir, "..", "Resources", name), // macOS .app bundle
+		filepath.Join(exeDir, "..", "..", "..", "bin", name),
 	}
 	if wd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(wd, "bin", "sp"))
+		candidates = append(candidates, filepath.Join(wd, "bin", name))
 	}
-
-	var spSrc string
 	for _, c := range candidates {
 		if info, err := os.Stat(c); err == nil && !info.IsDir() {
-			spSrc, _ = filepath.Abs(c)
-			break
+			abs, _ := filepath.Abs(c)
+			return abs, nil
 		}
 	}
-	if spSrc == "" {
-		return "", apperr.New("agentvault.sp_binary_missing", "compiled sp binary not found (build bin/sp first)")
-	}
+	return "", apperr.New("agentvault.sp_binary_missing", "compiled sp binary not found (build bin/sp first)")
+}
 
+// InstallSpSymlink makes sp callable from a terminal. macOS/Linux: a symlink in
+// /usr/local/bin or ~/.local/bin. Windows: a copy in %LOCALAPPDATA%\SSHPanel\bin,
+// which is added to the user PATH (new terminals pick it up).
+func InstallSpSymlink() (string, error) {
+	spSrc, err := findSpBinary()
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		return installSpWindows(spSrc)
+	}
 	targets := []string{"/usr/local/bin/sp"}
 	if home, err := os.UserHomeDir(); err == nil {
 		targets = append(targets, filepath.Join(home, ".local", "bin", "sp"))
 	}
-
 	var lastErr error
 	for _, dst := range targets {
 		_ = os.MkdirAll(filepath.Dir(dst), 0o755)
@@ -1176,6 +1249,52 @@ func InstallSpSymlink() (string, error) {
 		}
 	}
 	return "", apperr.Wrap(lastErr, "agentvault.symlink_failed", "failed to create symlink")
+}
+
+// SpStatus reports whether sp can be found from a shell.
+type SpStatus struct {
+	Bundled     string `json:"bundled,omitempty"`     // sp shipped with SSHPanel
+	OnPath      string `json:"onPath,omitempty"`      // what "sp" resolves to
+	Installed   bool   `json:"installed"`             // OnPath points at our binary
+	SocketPath  string `json:"socketPath"`            // where sp connects
+	PathPending bool   `json:"pathPending,omitempty"` // Windows: added to PATH, new terminals needed
+}
+
+func GetSpStatus(sockPath string) SpStatus {
+	st := SpStatus{SocketPath: sockPath}
+	st.Bundled, _ = findSpBinary()
+	if p, err := exec.LookPath("sp"); err == nil {
+		st.OnPath = p
+		if real, err := filepath.EvalSymlinks(p); err == nil && st.Bundled != "" {
+			b, _ := filepath.EvalSymlinks(st.Bundled)
+			st.Installed = real == b || sameFileContent(real, b)
+		}
+	}
+	if !st.Installed && runtime.GOOS == "windows" {
+		if dir := windowsSpDir(); dir != "" {
+			if _, err := os.Stat(filepath.Join(dir, "sp.exe")); err == nil {
+				st.Installed, st.PathPending = true, st.OnPath == ""
+				if st.OnPath == "" {
+					st.OnPath = filepath.Join(dir, "sp.exe")
+				}
+			}
+		}
+	}
+	return st
+}
+
+func sameFileContent(a, b string) bool {
+	fa, errA := os.Stat(a)
+	fb, errB := os.Stat(b)
+	return errA == nil && errB == nil && fa.Size() == fb.Size() && fa.ModTime().Equal(fb.ModTime())
+}
+
+func windowsSpDir() string {
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, "SSHPanel", "bin")
 }
 
 func randomToken() string {

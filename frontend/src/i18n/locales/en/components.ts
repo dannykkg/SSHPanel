@@ -93,6 +93,7 @@ const components: Record<keyof typeof zh, string> = {
   'components.lock.restoreDesc': 'Choose a Vault backup you exported earlier and enter the master password it was exported with. You go straight to the workspace afterwards.',
   'components.hostCard.openFiles': 'Files',
   'components.hostCard.openTerminal': 'Open terminal',
+  'components.lock.agentWaiting': 'An AI agent asked to use {alias}. Every request is refused while the Vault is locked; unlock, then let it retry.',
 };
 
 export default components;

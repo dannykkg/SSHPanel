@@ -8,9 +8,11 @@ interface Props {
   request: AgentApprovalRequest;
   queuedCount: number;
   onResolve: (id: string, approved: boolean) => void;
+  /** Allow just this request; the host is asked again next time. */
+  onAllowOnce: (id: string) => void;
 }
 
-export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onResolve }) => {
+export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onResolve, onAllowOnce }) => {
   const { t } = useI18n();
   const [remainSec, setRemainSec] = useState(() =>
     Math.max(0, Math.ceil((request.expiresAt - Date.now()) / 1000)),
@@ -26,11 +28,12 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
     return () => window.clearInterval(timer);
   }, [request.id, request.expiresAt]);
 
-  const handle = async (approved: boolean) => {
+  const handle = async (approved: boolean | 'once') => {
     if (submitting) return;
     setSubmitting(true);
     try {
-      await onResolve(request.id, approved);
+      if (approved === 'once') await onAllowOnce(request.id);
+      else await onResolve(request.id, approved);
     } finally {
       setSubmitting(false);
     }
@@ -80,6 +83,7 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
             <pre className="code p-3 m-0 whitespace-pre-wrap break-all selectable max-h-[140px] overflow-auto">
               {request.command}
             </pre>
+            <div className="mt-2 text-[12px] text-[var(--mut)] leading-relaxed">{t('modals.agentApproval.scopeNote')}</div>
           </div>
         </div>
 
@@ -95,6 +99,15 @@ export const AgentApprovalModal: React.FC<Props> = ({ request, queuedCount, onRe
               className="btn btn-secondary"
             >
               {t('modals.agentApproval.deny')}
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handle('once')}
+              className="btn btn-secondary"
+              title={t('modals.agentApproval.onceTip')}
+            >
+              {t('modals.agentApproval.once')}
             </button>
             <button
               type="button"

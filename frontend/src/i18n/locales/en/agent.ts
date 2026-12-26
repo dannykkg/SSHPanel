@@ -73,6 +73,13 @@ const agent: Record<keyof typeof zh, string> = {
   'agent.sec.pwdDesc': 'Password hosts are reached through the SSHPanel built-in channel. The plaintext password is never returned.',
   'agent.sec.cfgTitle': 'Encrypted, tamper-proof config',
   'agent.sec.cfgDesc': 'The host list and AI access policy are encrypted together in vault.enc, so they cannot be read or altered directly.',
+  'agent.sp.ok': 'sp is installed: {path}',
+  'agent.sp.pathPending': 'sp.exe is installed at {path} and added to your user PATH. Open a new terminal (or restart the AI tool) to use it.',
+  'agent.sp.other': 'The sp on PATH is not the one shipped with this app: {path}. Install to replace it.',
+  'agent.sp.notInstalled': 'sp is not on your command-line PATH yet.',
+  'agent.sp.noBinary': 'The sp binary shipped with this app was not found (dev builds: build bin/sp first).',
+  'agent.sp.check': 'Run sp status in a terminal to check SSHPanel, the Vault lock state and the AI master switch.',
+  'agent.sp.installedWin': 'Installed to {dst} and added to your user PATH; new terminals can run sp',
 };
 
 export default agent;

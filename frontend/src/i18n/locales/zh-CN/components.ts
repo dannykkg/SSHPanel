@@ -92,6 +92,7 @@ const components = {
   'components.lock.restoreDesc': '选择之前导出的 Vault 备份，输入导出时使用的主密码。恢复后直接进入工作台。',
   'components.hostCard.openFiles': '文件管理',
   'components.hostCard.openTerminal': '打开终端',
+  'components.lock.agentWaiting': '有 AI Agent 正在请求访问 {alias}。Vault 锁定期间所有请求都会被拒绝，解锁后让它重试即可。',
 } satisfies Record<string, string>;
 
 export default components;

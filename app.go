@@ -161,6 +161,11 @@ func (a *App) startup(ctx context.Context) {
 				wailsRuntime.EventsEmit(a.ctx, "agent:log", entry)
 			}
 		})
+		srv.SetOnLockedRequest(func(alias string) {
+			if a.ctx != nil {
+				wailsRuntime.EventsEmit(a.ctx, "agent:locked_request", alias)
+			}
+		})
 		srv.SetApprovalHandlers(
 			func(req agentvault.ApprovalRequest) {
 				if a.ctx != nil {
@@ -1625,6 +1630,23 @@ func (a *App) SimulateAgentCheck(alias string) agentvault.AgentLog {
 
 func (a *App) InstallSpCliSymlink() (string, error) {
 	return agentvault.InstallSpSymlink()
+}
+
+func (a *App) GetSpStatus() agentvault.SpStatus {
+	sock := ""
+	if a.agentSrv != nil {
+		sock = a.agentSrv.SocketPath()
+	}
+	return agentvault.GetSpStatus(sock)
+}
+
+// ResolveAgentApprovalOnce allows only the pending request; the host is not
+// remembered, so the next AI request to it asks again.
+func (a *App) ResolveAgentApprovalOnce(id string) bool {
+	if a.agentSrv == nil {
+		return false
+	}
+	return a.agentSrv.ResolveApprovalOnce(id)
 }
 
 // --- Sudo / Local Port Forwarding / Streaming ---

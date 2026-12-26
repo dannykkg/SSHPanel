@@ -1,6 +1,7 @@
 import type {
   AgentApprovalRequest,
   AppInfo,
+  SpStatus,
   SSHImportResult,
   SSHImportScan,
   SSHKeyMeta,
@@ -459,6 +460,8 @@ export const api = {
   getApprovedAgentHostIDs: () => appMethod<string[]>('GetApprovedAgentHostIDs'),
   getPendingAgentApprovals: () => appMethod<AgentApprovalRequest[]>('GetPendingAgentApprovals'),
   resolveAgentApproval: (id: string, approved: boolean) => appMethod<boolean>('ResolveAgentApproval', id, approved),
+  resolveAgentApprovalOnce: (id: string) => appMethod<boolean>('ResolveAgentApprovalOnce', id),
+  getSpStatus: () => appMethod<SpStatus>('GetSpStatus'),
   revokeAgentHostApproval: (hostId: string) => appMethod<void>('RevokeAgentHostApproval', hostId),
 
   // Relay Network & Local Controlled Node

@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { IS_MAC } from '../utils/platform';
+import React, { useEffect, useState } from 'react';
+import { IS_MAC, IS_WINDOWS } from '../utils/platform';
 import { api } from '../api/backend';
-import type { AgentLog, HostMeta, ToastLevel } from '../types';
+import type { AgentLog, HostMeta, SpStatus, ToastLevel } from '../types';
 import { Icon, Tile } from '../components/Icons';
 import { useI18n } from '../i18n';
 import { errorText } from '../i18n/errors';
@@ -61,11 +61,18 @@ export const AgentVaultView: React.FC<Props> = ({
     onToast(mode === 'full' ? t('agent.copiedFull') : t('agent.copiedBrief'));
   };
 
+  const [spStatus, setSpStatus] = useState<SpStatus | null>(null);
+  const refreshSp = () => api.getSpStatus().then(setSpStatus).catch(() => {});
+  useEffect(() => {
+    refreshSp();
+  }, []);
+
   const installSp = async () => {
     setInstalling(true);
     try {
       const dst = await api.installSpCliSymlink();
-      onToast(t('agent.quick.installed', { dst }));
+      onToast(IS_WINDOWS ? t('agent.sp.installedWin', { dst }) : t('agent.quick.installed', { dst }));
+      refreshSp();
     } catch (err: any) {
       onToast(t('agent.quick.installFailed', { err: errorText(err) }), 'error');
     } finally {
@@ -218,6 +225,20 @@ export const AgentVaultView: React.FC<Props> = ({
                   <span className="c-str">&quot;pm2 status&quot;</span>
                 </span>
               </div>
+              {spStatus && (
+                <div className={`rounded-xl px-3 py-2 text-[12px] ${spStatus.installed ? 'bn-ok' : 'bn-warn'}`}>
+                  {spStatus.installed
+                    ? spStatus.pathPending
+                      ? t('agent.sp.pathPending', { path: spStatus.onPath || '' })
+                      : t('agent.sp.ok', { path: spStatus.onPath || '' })
+                    : spStatus.onPath
+                      ? t('agent.sp.other', { path: spStatus.onPath })
+                      : spStatus.bundled
+                        ? t('agent.sp.notInstalled')
+                        : t('agent.sp.noBinary')}
+                  <div className="mt-1 opacity-80">{t('agent.sp.check')}</div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-1.5">
                 <button onClick={installSp} disabled={installing} className="btn btn-secondary btn-sm">
                   <Icon name="terminal" className="w-3.5 h-3.5" />

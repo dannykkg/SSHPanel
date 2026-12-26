@@ -219,6 +219,9 @@ const modals: Record<keyof typeof zh, string> = {
   'modals.agentApproval.revokeHint': 'Locking the Vault or turning off AI revokes access immediately',
   'modals.agentApproval.deny': 'Deny',
   'modals.agentApproval.allow': 'Allow until the Vault locks',
+  'modals.agentApproval.scopeNote': 'This is the command that opened the connection. Approval is per host: once allowed, later AI commands to this host are not confirmed one by one until the Vault locks. Keys and passwords are never handed to the AI.',
+  'modals.agentApproval.once': 'Allow once',
+  'modals.agentApproval.onceTip': 'Allow only this request; the next request to this host asks again',
 };
 
 export default modals;

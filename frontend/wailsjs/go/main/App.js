@@ -258,6 +258,10 @@ export function GetSettings() {
   return window['go']['main']['App']['GetSettings']();
 }
 
+export function GetSpStatus() {
+  return window['go']['main']['App']['GetSpStatus']();
+}
+
 export function GetSystemdUnitBlocks(arg1, arg2) {
   return window['go']['main']['App']['GetSystemdUnitBlocks'](arg1, arg2);
 }
@@ -696,6 +700,10 @@ export function ResizeTerminal(arg1, arg2, arg3) {
 
 export function ResolveAgentApproval(arg1, arg2) {
   return window['go']['main']['App']['ResolveAgentApproval'](arg1, arg2);
+}
+
+export function ResolveAgentApprovalOnce(arg1) {
+  return window['go']['main']['App']['ResolveAgentApprovalOnce'](arg1);
 }
 
 export function RevokeAgentHostApproval(arg1) {

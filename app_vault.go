@@ -18,6 +18,7 @@ import (
 	"sshpanel/internal/apperr"
 	"sshpanel/internal/biometric"
 	"sshpanel/internal/i18n"
+	"sshpanel/internal/vault"
 	"sshpanel/internal/version"
 )
 
@@ -143,6 +144,12 @@ func (a *App) PickVaultBackupFile() (string, error) {
 		Title:            i18n.T("app.dialog.import_vault"),
 		DefaultDirectory: defaultDownloadDir(),
 	})
+}
+
+// ListVaultAutoBackups returns metadata for bounded automatic snapshots stored
+// under <dataDir>/backups/, newest first.
+func (a *App) ListVaultAutoBackups() ([]vault.AutoBackupEntry, error) {
+	return a.vault.ListAutoBackups()
 }
 
 type VaultRestoreResult struct {

@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { api } from '../api/backend';
-import type { AppInfo, BiometricStatus, Settings, ToastLevel, UpdateCheckResult } from '../types';
+import type { AppInfo, BiometricStatus, Settings, ToastLevel, UpdateCheckResult, VaultAutoBackup } from '../types';
 import { Icon } from './Icons';
 import { ModalShell } from './Modals';
 import { applyTheme, normalizeTheme, type ThemePref } from '../utils/theme';
-import { useI18n, type LangPref } from '../i18n';
+import { localeTag, useI18n, type LangPref } from '../i18n';
 import { applyLanguage } from '../i18n/apply';
 import { errorText } from '../i18n/errors';
 import { IS_MAC } from '../utils/platform';
@@ -264,9 +264,11 @@ const SecuritySection: React.FC<{
   const [restoreFile, setRestoreFile] = useState('');
   const [restorePwd, setRestorePwd] = useState('');
   const [restoreBusy, setRestoreBusy] = useState(false);
+  const [autoBackups, setAutoBackups] = useState<VaultAutoBackup[]>([]);
 
   useEffect(() => {
     api.getBiometricStatus().then(setBio).catch(() => setBio(null));
+    api.listVaultAutoBackups().then((list) => setAutoBackups(list || [])).catch(() => setAutoBackups([]));
   }, []);
 
   const changePassword = async () => {
@@ -426,6 +428,53 @@ const SecuritySection: React.FC<{
             <Icon name="download" className="w-3.5 h-3.5" />
             <span>{t('settings.sec.exportBtn')}</span>
           </button>
+        </div>
+        <div className="border-t hair pt-2.5">
+          <div className="text-[13px] font-medium">{t('settings.sec.autoBackups')}</div>
+          <div className="text-[12px] text-[var(--mut)] mt-0.5">{t('settings.sec.autoBackupsDesc')}</div>
+          {autoBackups.length === 0 ? (
+            <div className="mt-2 text-[12px] text-[var(--mut)]">{t('settings.sec.autoBackupsEmpty')}</div>
+          ) : (
+            <div className="mt-2 max-h-36 overflow-y-auto scroll rounded-[10px] border hair divide">
+              {autoBackups.map((b) => {
+                const selected = restoreFile === b.path;
+                const kindLabel =
+                  b.kind === 'guard'
+                    ? t('settings.sec.autoBackupKindGuard')
+                    : b.kind === 'daily'
+                      ? t('settings.sec.autoBackupKindDaily')
+                      : b.kind === 'weekly'
+                        ? t('settings.sec.autoBackupKindWeekly')
+                        : t('settings.sec.autoBackupKindPrev');
+                const sizeKB = b.size >= 1024 ? `${(b.size / 1024).toFixed(1)} KB` : `${b.size} B`;
+                const ts = new Date(b.modTime * 1000).toLocaleString(localeTag());
+                return (
+                  <div key={b.path} className="flex items-center gap-2 px-3 py-1.5 text-[12px]">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10.5px] font-medium shrink-0 ${
+                        b.kind === 'guard'
+                          ? 'bg-[var(--warn)]/15 text-[var(--warn)]'
+                          : 'bg-[var(--s2)] text-[var(--mut)]'
+                      }`}
+                    >
+                      {kindLabel}
+                    </span>
+                    <span className="mono text-[11.5px] text-[var(--foreground)] truncate flex-1" title={b.name}>
+                      {ts}
+                    </span>
+                    <span className="num text-[11px] text-[var(--mut)] shrink-0">{sizeKB}</span>
+                    <button
+                      type="button"
+                      className={`btn btn-sm shrink-0 ${selected ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setRestoreFile(b.path)}
+                    >
+                      {selected ? t('settings.sec.autoBackupSelected') : t('settings.sec.autoBackupSelect')}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
         <div className="border-t hair pt-2.5">
           <div className="text-[13px] font-medium">{t('settings.sec.restore')}</div>

@@ -261,6 +261,9 @@ type Vault struct {
 	// lastPlain is the decrypted JSON as last read or written. It may hold fields from newer
 	// builds that VaultSecrets does not know; persistLocked carries them over. Zeroed on lock.
 	lastPlain []byte
+
+	// nowFn overrides time.Now in tests; defaults to time.Now when nil.
+	nowFn func() time.Time
 }
 
 func NewVault(dataDir string, autoLockMinutes int) *Vault {
@@ -462,6 +465,7 @@ func (v *Vault) Unlock(masterPassword []byte) error {
 	v.lastPlain = cloneBytes(plain)
 	v.state = StateUnlocked
 	v.lastActivity = time.Now()
+	v.snapshotOnUnlockLocked(raw)
 	return nil
 }
 
@@ -916,6 +920,7 @@ func (v *Vault) persistLocked() error {
 	if err != nil {
 		return err
 	}
+	v.snapshotBeforePersistLocked(raw)
 	if err := store.WriteFileAtomic(v.path, raw, 0o600); err != nil {
 		return err
 	}

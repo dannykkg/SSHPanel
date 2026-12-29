@@ -406,6 +406,10 @@ export function ListSystemd(arg1) {
   return window['go']['main']['App']['ListSystemd'](arg1);
 }
 
+export function ListVaultAutoBackups() {
+  return window['go']['main']['App']['ListVaultAutoBackups']();
+}
+
 export function ListWSLDistros(arg1) {
   return window['go']['main']['App']['ListWSLDistros'](arg1);
 }

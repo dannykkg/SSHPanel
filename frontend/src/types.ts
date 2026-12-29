@@ -47,6 +47,14 @@ export interface VaultRestoreResult {
   keptPath?: string;
 }
 
+export interface VaultAutoBackup {
+  name: string;
+  path: string;
+  kind: 'prev' | 'guard' | 'daily' | 'weekly' | string;
+  size: number;
+  modTime: number;
+}
+
 export interface BiometricStatus {
   supported: boolean;
   available: boolean;

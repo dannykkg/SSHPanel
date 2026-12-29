@@ -3878,6 +3878,26 @@ export namespace store {
 
 export namespace vault {
 	
+	export class AutoBackupEntry {
+	    name: string;
+	    path: string;
+	    kind: string;
+	    size: number;
+	    modTime: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new AutoBackupEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.path = source["path"];
+	        this.kind = source["kind"];
+	        this.size = source["size"];
+	        this.modTime = source["modTime"];
+	    }
+	}
 	export class SSHKeyMeta {
 	    id: string;
 	    name: string;

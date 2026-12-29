@@ -216,6 +216,8 @@ export function ListSupervisorProcs(arg1:string):Promise<Array<services.Supervis
 
 export function ListSystemd(arg1:string):Promise<Array<services.SystemdUnit>>;
 
+export function ListVaultAutoBackups():Promise<Array<vault.AutoBackupEntry>>;
+
 export function ListWSLDistros(arg1:string):Promise<Array<services.WSLDistro>>;
 
 export function ListWSLTmuxSessions(arg1:string,arg2:string):Promise<Array<services.TmuxSession>>;

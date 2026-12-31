@@ -6,11 +6,11 @@
 
 **Your servers, organized by what they run.**
 
-A native, local-first visual server workbench, encrypted SSH Vault, and zero-leak AI Agent gateway for **macOS** and **Windows**.
+A native, local-first visual server workbench, encrypted SSH Vault, and zero-leak AI Agent gateway for **macOS** *(with experimental **Windows** builds)*.
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/dannykkg/SSHPanel?include_prereleases)](https://github.com/dannykkg/SSHPanel/releases)
-[![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey)](#download--installation)
+[![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20(Preview)-lightgrey)](#download--installation)
 [![Website](https://img.shields.io/badge/Website-SSHPanel-6c5cf6)](https://dannykkg.github.io/SSHPanel/en/)
 
 **English** · [简体中文](README.zh-CN.md) · [Website](https://dannykkg.github.io/SSHPanel/en/) · [Releases](https://github.com/dannykkg/SSHPanel/releases/latest)
@@ -67,7 +67,11 @@ Download the latest prebuilt binaries from **[GitHub Releases](https://github.co
    ```
 4. *(Optional)* Inside SSHPanel → **AI Agent**, click **Install `sp` CLI** (or symlink `/Applications/SSHPanel.app/Contents/MacOS/sp` into your `PATH`).
 
-### Windows (x64 & ARM64)
+### Windows (x64 & ARM64) — Preview
+
+> **Experimental Status**: macOS is the primary development and daily-driver platform. Windows builds are compiled via GitHub Actions and have not been deeply tested on real Windows hardware yet. Bug reports and test feedback are very welcome!
+>
+> **Current platform differences**: Local terminal PTY, Touch ID unlock, and local TUN bypass are currently macOS-only.
 
 1. Download `SSHPanel-Windows-x64.zip` (or `SSHPanel-Windows-arm64.zip`).
 2. Extract the archive (keep `SSHPanel.exe`, `sp.exe`, and the `relay/` folder together) and run `SSHPanel.exe`.
@@ -124,3 +128,5 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/DEV_SPEC.md](docs/DEV
 ## License
 
 SSHPanel is licensed under the **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)**.
+
+> Free for personal and commercial daily use. AGPL-3.0 only requires sharing your source modifications if you redistribute modified versions or offer a modified version as a network service.

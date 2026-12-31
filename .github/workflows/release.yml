@@ -166,12 +166,12 @@ jobs:
 
             - **macOS (Apple Silicon / M1–M4)**: `SSHPanel-macOS-arm64.dmg`
             - **macOS (Intel)**: `SSHPanel-macOS-amd64.dmg`
-            - **Windows (x64)**: `SSHPanel-Windows-x64.zip`
-            - **Windows (ARM64)**: `SSHPanel-Windows-arm64.zip`
+            - **Windows (x64, Preview)**: `SSHPanel-Windows-x64.zip`
+            - **Windows (ARM64, Preview)**: `SSHPanel-Windows-arm64.zip`
             - **Linux Relay / Node Binaries**: `sp-relay-linux-*.gz`, `sp-node-linux-*.gz`
 
             > **macOS Gatekeeper Note**: Open-source builds are currently unsigned. Open the `.dmg`, drag `SSHPanel.app` into `Applications`, and run once in Terminal:
             > ```bash
             > xattr -cr /Applications/SSHPanel.app
             > ```
-            > **Windows Note**: Extract all files (`SSHPanel.exe`, `sp.exe`, and `relay/`) into the same folder before running `SSHPanel.exe`.
+            > **Windows Note (Preview)**: Windows builds are CI-compiled and have not yet been deeply tested on real hardware. Extract all files (`SSHPanel.exe`, `sp.exe`, and `relay/`) into the same folder before running `SSHPanel.exe`. Bug reports are welcome!

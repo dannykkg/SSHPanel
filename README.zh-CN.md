@@ -6,11 +6,11 @@
 
 **按运行的服务管理你的服务器。**
 
-面向 **macOS** 与 **Windows** 的本地优先图形化云主机工作台、独立加密 SSH Vault 与 AI Agent 零泄露鉴权网关。
+面向 **macOS**（并提供 **Windows 预览版**）的本地优先图形化云主机工作台、独立加密 SSH Vault 与 AI Agent 零泄露鉴权网关。
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPLv3-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/dannykkg/SSHPanel?include_prereleases)](https://github.com/dannykkg/SSHPanel/releases)
-[![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-lightgrey)](#下载与安装)
+[![Platforms](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20(Preview)-lightgrey)](#下载与安装)
 [![Website](https://img.shields.io/badge/官网-SSHPanel-6c5cf6)](https://dannykkg.github.io/SSHPanel/)
 
 [English](README.md) · **简体中文** · [官方网站](https://dannykkg.github.io/SSHPanel/) · [下载 Release](https://github.com/dannykkg/SSHPanel/releases/latest)
@@ -67,7 +67,11 @@
    ```
 4. *（可选）* 在应用内 **AI Agent** 页面一键安装 `sp` 命令行软链（或手动软链 `/Applications/SSHPanel.app/Contents/MacOS/sp` 到 `PATH`）。
 
-### Windows（x64 / ARM64）
+### Windows（x64 / ARM64 · 预览版）
+
+> **实验性说明**：目前主力开发与日常重度使用均在 macOS 上完成，Windows 预编译包由 GitHub Actions 自动构建，尚未在真机上完成深度测试，欢迎 Windows 用户体验并提交 Issue 反馈。
+>
+> **当前平台差异**：本机终端 PTY、Touch ID 解锁与绕过本机 TUN 目前仅支持 macOS。
 
 1. 下载 `SSHPanel-Windows-x64.zip`（或 `SSHPanel-Windows-arm64.zip`）。
 2. 解压到任意目录（保持 `SSHPanel.exe`、`sp.exe` 和 `relay/` 文件夹同目录），双击运行 `SSHPanel.exe`。
@@ -124,3 +128,5 @@
 ## 开源协议
 
 本项目基于 **[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE)** 协议开源。
+
+> 个人与企业日常自用均完全免费；仅当你修改源码并重新分发或对外提供网络服务时，才需要按 AGPL-3.0 开源对应修改。

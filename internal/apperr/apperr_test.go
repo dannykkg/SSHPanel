@@ -1,6 +1,7 @@
 package apperr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -57,5 +58,28 @@ func TestRenderPlural(t *testing.T) {
 	}
 	if got := Render(tmpl, map[string]any{"count": 3}); got != "3 items" {
 		t.Fatalf("plural = %q", got)
+	}
+}
+
+func TestFormatterReturnsJSONPayloadString(t *testing.T) {
+	inner := errors.New("ssh: unable to authenticate")
+	err := Wrap(inner, "sshpool.auth_failed", "SSH authentication failed")
+	formatted := Formatter(err)
+	raw, ok := formatted.(string)
+	if !ok {
+		t.Fatalf("Formatter returned %T, want JSON string so Wails v2.17 new Error(message.error) does not turn it into [object Object]", formatted)
+	}
+	var p Payload
+	if uerr := json.Unmarshal([]byte(raw), &p); uerr != nil {
+		t.Fatalf("Formatter string is not valid JSON: %v (raw=%q)", uerr, raw)
+	}
+	if p.Code != "sshpool.auth_failed" || p.Message != "SSH authentication failed" {
+		t.Fatalf("unexpected decoded payload: %+v", p)
+	}
+	if p.Cause == nil || p.Cause.Message != "ssh: unable to authenticate" {
+		t.Fatalf("unexpected decoded cause: %+v", p.Cause)
+	}
+	if got := Formatter(nil); got != "" {
+		t.Fatalf("Formatter(nil) = %#v, want empty string", got)
 	}
 }

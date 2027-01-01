@@ -11,7 +11,7 @@
   },
   "info": {
     "productName": "SSHPanel",
-    "productVersion": "1.0.0",
-    "comments": "macOS 个人图形化云主机工作台 & 本地加密 SSH Vault"
+    "productVersion": "0.11.1",
+    "comments": "图形化云主机工作台与本地加密 SSH Vault"
   }
 }

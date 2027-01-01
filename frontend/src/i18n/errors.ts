@@ -15,6 +15,17 @@ const errorDicts = { 'zh-CN': zhErrors, en: enErrors } as const;
 const isPayload = (v: unknown): v is ErrorPayload =>
   !!v && typeof v === 'object' && !(v instanceof Error) && typeof (v as ErrorPayload).message === 'string';
 
+function parsePayloadString(s: string): ErrorPayload | null {
+  const trimmed = s.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return isPayload(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Render a backend error payload (and its cause chain) in the current language. */
 export function renderErrorPayload(p: ErrorPayload): string {
   const tmpl = p.code ? errorDicts[getLang()][p.code] : undefined;
@@ -38,18 +49,23 @@ export class AppError extends Error {
 
 /** Normalize whatever a backend call rejected with into an Error with a translated message. */
 export function toAppError(e: unknown): Error {
-  if (e instanceof Error) return e;
+  if (e instanceof AppError) return e;
+  if (e instanceof Error) {
+    // Wails v2.17+ wraps ErrorFormatter output with `new Error(message.error)`.
+    const parsed = parsePayloadString(e.message);
+    return parsed ? new AppError(parsed) : e;
+  }
   if (isPayload(e)) return new AppError(e);
   if (typeof e === 'string') {
-    if (e.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(e);
-        if (isPayload(parsed)) return new AppError(parsed);
-      } catch {
-        /* not JSON */
-      }
+    const parsed = parsePayloadString(e);
+    return parsed ? new AppError(parsed) : new AppError({ message: e });
+  }
+  if (e && typeof e === 'object') {
+    try {
+      return new AppError({ message: JSON.stringify(e) });
+    } catch {
+      /* fall through */
     }
-    return new AppError({ message: e });
   }
   return new AppError({ message: String(e) });
 }
@@ -66,21 +82,24 @@ export function errorText(e: unknown, fallback = ''): string {
  * machine checks on marker strings the backend embeds, never for display.
  */
 export function rawErrorText(e: unknown): string {
-  if (e instanceof AppError) {
+  const normalized = e instanceof AppError || isPayload(e) ? e : e != null ? toAppError(e) : e;
+  if (normalized instanceof AppError) {
     const parts: string[] = [];
-    for (let p: ErrorPayload | undefined = e.payload; p; p = p.cause) {
+    for (let p: ErrorPayload | undefined = normalized.payload; p; p = p.cause) {
       if (p.code) parts.push(p.code);
       parts.push(p.message);
     }
     return parts.join(' ');
   }
-  if (isPayload(e)) return rawErrorText(new AppError(e));
-  return String((e as any)?.message || e || '');
+  if (isPayload(normalized)) return rawErrorText(new AppError(normalized));
+  return String((normalized as any)?.message || normalized || '');
 }
 
 /** True if any error in the chain (an Error or a raw payload) has the given backend code. */
 export function hasErrorCode(e: unknown, code: string): boolean {
-  let p: ErrorPayload | undefined = e instanceof AppError ? e.payload : isPayload(e) ? e : undefined;
+  const normalized = e instanceof AppError || isPayload(e) ? e : e != null ? toAppError(e) : undefined;
+  let p: ErrorPayload | undefined =
+    normalized instanceof AppError ? normalized.payload : isPayload(normalized) ? normalized : undefined;
   for (; p; p = p.cause) if (p.code === code) return true;
   return false;
 }

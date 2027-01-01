@@ -267,7 +267,13 @@ export const HostModal: React.FC<{
         msg: t('modals.host.testOk', { os: res.osName, wsl: wslHint, ms: res.latencyMs }),
       });
     } catch (err: any) {
-      setTestBanner({ ok: false, msg: errorText(err), keyMismatch: hasErrorCode(err, 'sshpool.host_key_mismatch') });
+      setTestBanner({
+        ok: false,
+        msg: errorText(err),
+        keyMismatch:
+          hasErrorCode(err, 'sshpool.host_key_mismatch') ||
+          hasErrorCode(err, 'sshpool.host_key_changed'),
+      });
     } finally {
       setTesting(false);
     }

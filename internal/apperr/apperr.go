@@ -8,6 +8,7 @@
 package apperr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -130,7 +131,18 @@ func ToPayload(err error) *Payload {
 	return &Payload{Message: err.Error()}
 }
 
-// Formatter plugs into options.App.ErrorFormatter so bound methods reject with a Payload.
+// Formatter plugs into options.App.ErrorFormatter so bound methods reject with a
+// JSON-encoded Payload string. Wails v2.17+ wraps non-Error rejections with
+// `new Error(message.error)` in its JS runtime; returning a struct/object causes
+// JS to stringify it to "[object Object]" and discard the payload.
 func Formatter(err error) any {
-	return ToPayload(err)
+	p := ToPayload(err)
+	if p == nil {
+		return ""
+	}
+	b, merr := json.Marshal(p)
+	if merr != nil {
+		return p.Message
+	}
+	return string(b)
 }

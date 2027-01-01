@@ -4,6 +4,7 @@ package netdial
 
 import (
 	"context"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -271,6 +272,29 @@ func isLikelyOverlayOrForeignPrivate(ip net.IP, physSubnet string) bool {
 	return false
 }
 
+func isLocalNetworkPermissionError(err error, targetIP net.IP) bool {
+	if err == nil || targetIP == nil {
+		return false
+	}
+	if !targetIP.IsPrivate() && !targetIP.IsLinkLocalUnicast() {
+		return false
+	}
+	return errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EPERM)
+}
+
+func dialTargetIP(host string, err error) net.IP {
+	if ip := net.ParseIP(host); ip != nil {
+		return ip
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Addr != nil {
+		if tcpAddr, ok := opErr.Addr.(*net.TCPAddr); ok && tcpAddr.IP != nil {
+			return tcpAddr.IP
+		}
+	}
+	return nil
+}
+
 // DialContext opens a TCP connection to host:port. When bypassTun is true, it resolves DNS
 // directly through the active physical interface (avoiding Fake-IP) and binds the TCP socket
 // via Darwin IP_BOUND_IF / IPV6_BOUND_IF to bypass local utun virtual interfaces.
@@ -280,7 +304,14 @@ func DialContext(ctx context.Context, host string, port int, bypassTun bool) (ne
 			Timeout:   8 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}
-		return d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+		if err != nil {
+			if ip := dialTargetIP(host, err); isLocalNetworkPermissionError(err, ip) {
+				return nil, apperr.Wrap(err, "netdial.macos_local_network_denied", "cannot reach LAN host {ip}:{port}; on macOS 15+, check System Settings -> Privacy & Security -> Local Network and enable SSHPanel (or toggle it off/on after rebuilding)", "ip", ip.String(), "port", port)
+			}
+			return nil, err
+		}
+		return conn, nil
 	}
 
 	st := DetectLocalNetStatus()
@@ -320,6 +351,9 @@ func DialContext(ctx context.Context, host string, port int, bypassTun bool) (ne
 	if err != nil {
 		if isLikelyOverlayOrForeignPrivate(targetIP, st.PhysSubnet) {
 			return nil, apperr.Wrap(err, "netdial.overlay_dial_failed", "direct connection to {ip} failed; the target may be an overlay network or VPN private address, try turning off \"Bypass TUN\" for this host", "ip", targetIP.String())
+		}
+		if isLocalNetworkPermissionError(err, targetIP) {
+			return nil, apperr.Wrap(err, "netdial.macos_local_network_denied", "cannot reach LAN host {ip}:{port}; on macOS 15+, check System Settings -> Privacy & Security -> Local Network and enable SSHPanel (or toggle it off/on after rebuilding)", "ip", targetIP.String(), "port", port)
 		}
 		return nil, apperr.Wrap(err, "netdial.dial_failed", "failed to connect directly to {ip}:{port} via physical interface {iface}", "iface", st.PhysIface, "ip", targetIP.String(), "port", port)
 	}

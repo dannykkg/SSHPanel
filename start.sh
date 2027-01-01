@@ -32,6 +32,34 @@ refresh_mac_icon_cache() {
   fi
 }
 
+sign_mac_app() {
+  local bundle="$1"
+  [[ "$(uname -s)" == "Darwin" && -d "$bundle" ]] || return 0
+  local identity="${SSHPANEL_SIGN_IDENTITY:-}"
+  if [[ -z "$identity" ]]; then
+    identity="$(security find-identity -v -p codesigning 2>/dev/null \
+      | awk -F'"' '/Developer ID Application:/ {print $2; exit}')"
+  fi
+  if [[ -z "$identity" ]]; then
+    identity="$(security find-identity -v -p codesigning 2>/dev/null \
+      | awk -F'"' '/Apple Development:/ {print $2; exit}')"
+  fi
+  if [[ -n "$identity" ]]; then
+    echo "==> 使用本机证书签名应用: $identity"
+    local sign_opts=(--force --sign "$identity")
+    if [[ "$identity" == Developer\ ID\ Application:* ]]; then
+      sign_opts+=(--options runtime --timestamp)
+    fi
+    if [[ -f "$bundle/Contents/MacOS/sp" ]]; then
+      codesign "${sign_opts[@]}" "$bundle/Contents/MacOS/sp"
+    fi
+    codesign "${sign_opts[@]}" "$bundle"
+  else
+    echo "==> 使用 ad-hoc 签名并绑定 Info.plist (com.wails.sshpanel) ..."
+    codesign --force --deep --sign - --identifier com.wails.sshpanel "$bundle"
+  fi
+}
+
 build_relay_assets() {
   echo "==> 交叉编译并压缩 sp-relay 与 sp-node (linux/amd64, linux/arm64)..."
   mkdir -p "$ROOT_DIR/bin/relay"
@@ -60,6 +88,7 @@ do_build() {
   chmod +x "$APP_PATH/Contents/MacOS/sp"
   mkdir -p "$APP_PATH/Contents/Resources/relay"
   cp "$ROOT_DIR/bin/relay/"*.gz "$APP_PATH/Contents/Resources/relay/"
+  sign_mac_app "$APP_PATH"
   refresh_mac_icon_cache "$APP_PATH"
   echo "==> 构建完成："
   echo "    应用  : $APP_PATH"
